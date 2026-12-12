@@ -1,0 +1,59 @@
+name: Run coverage report
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout modelrunner
+        uses: actions/checkout@v4
+        with:
+          path: modelrunner
+      # go.mod has `replace gpuer => ../gpuer` — a local relative path this
+      # repo depends on until Phase 6 splits gpuer out with a real, tagged
+      # module version. Until then, CI needs gpuer checked out as a
+      # sibling directory to build at all.
+      - name: Checkout gpuer (sibling, for the local replace directive)
+        uses: actions/checkout@v4
+        with:
+          repository: siherrmann/gpuer
+          path: gpuer
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Build
+        working-directory: modelrunner
+        run: go build -v ./...
+      - name: Test
+        # core/modalities/... still loads real multi-GB GGUF model weights from
+        # .cache/ (gitignored, fetched manually) and needs real GPU
+        # hardware today — see Makefile's test-modalities comment for how
+        # that shrinks as the test restructuring lands. tests/... is gated
+        # behind the `integration` build tag (see TESTING.md) and a plain
+        # `go test ./...` already skips it without the grep below; the grep
+        # stays for clarity and to keep this in sync with the Makefile's
+        # `test` target. Those paths stay a local/manual gate (see AGENTS.md's
+        # fluent-English requirement); this measures the Linux- and
+        # hardware-independent core (core/formats, core/graph, core/media,
+        # core/templates, core/pipeline, core, cmd).
+        working-directory: modelrunner
+        run: go test -v -coverprofile coverage.out $(go list ./... | grep -v modelrunner/core/modalities | grep -v modelrunner/tests)
+      - name: Strip generated code from coverage
+        # core/formats/onnx/onnx.pb.go is protoc-generated (3,567 of the
+        # package's ~4,100 lines) and dominates that package's number
+        # without reflecting anything hand-written.
+        working-directory: modelrunner
+        run: grep -v 'onnx.pb.go' coverage.out > coverage.out.tmp && mv coverage.out.tmp coverage.out
+      - name: Update coverage report
+        uses: ncruces/go-coverage-report@v0
+        with:
+          coverage-file: modelrunner/coverage.out
+          report: true
+          chart: true
+          amend: true

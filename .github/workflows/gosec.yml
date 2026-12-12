@@ -1,0 +1,34 @@
+name: Run Gosec
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    env:
+      GO111MODULE: on
+    steps:
+      - name: Checkout modelrunner
+        uses: actions/checkout@v4
+        with:
+          path: modelrunner
+      # See coverage.yml: go.mod's `replace gpuer => ../gpuer` needs gpuer
+      # checked out as a sibling until Phase 6's real module path split.
+      - name: Checkout gpuer (sibling, for the local replace directive)
+        uses: actions/checkout@v4
+        with:
+          repository: siherrmann/gpuer
+          path: gpuer
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install Gosec
+        run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+      - name: Run Gosec Security Scanner
+        working-directory: modelrunner
+        run: gosec ./...

@@ -1,0 +1,36 @@
+# Ignore build files
+*
+!*/
+!*.*
+!Makefile
+!LICENSE
+
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool
+*.out
+
+# Go workspace file
+go.work
+go.work.sum
+
+# env file
+.env
+
+# OS cruft
+.DS_Store
+
+# Model weights / caches — never committed, fetched separately
+.cache/
+
+# Stray test-run artifacts
+output.png
+/bin/

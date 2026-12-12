@@ -1,0 +1,47 @@
+all: false
+dir: '{{.InterfaceDir}}/mocks'
+filename: '{{.InterfaceName}}.go'
+force-file-write: true
+formatter: goimports
+log-level: info
+structname: 'Mock{{.InterfaceName}}'
+pkgname: mocks
+recursive: false
+require-template-schema-exists: true
+template: testify
+template-schema: '{{.Template}}.schema.json'
+packages:
+  github.com/siherrmann/modelrunner:
+    interfaces:
+      API: {}
+  github.com/siherrmann/modelrunner/core:
+    config:
+      all: true
+  github.com/siherrmann/modelrunner/core/formats:
+    config:
+      all: true
+  github.com/siherrmann/modelrunner/core/formats/resolver:
+    config:
+      all: true
+  github.com/siherrmann/modelrunner/core/formats/safetensors:
+    config:
+      all: true
+  github.com/siherrmann/modelrunner/core/media/text:
+    config:
+      all: true
+  github.com/siherrmann/modelrunner/core/media/text/tokenmask:
+    config:
+      all: true
+  github.com/siherrmann/modelrunner/core/media/image:
+    config:
+      all: true
+  github.com/siherrmann/modelrunner/core/templates:
+    config:
+      all: true
+# Unexported interfaces (llm.windowProposer/kvQuantConverter/maxBufferReporter,
+# encoder.modelTokenizer, diffusion.moduleProvider) need in-package generation
+# (dir/pkgname matching the source package, since an unexported type can't be
+# referenced from an external mocks package) -- left for the batch that
+# migrates each of those packages, since interpackage config wants each
+# interface named explicitly rather than swept with `all: true` alongside
+# other exported types in the same package.
