@@ -337,65 +337,63 @@ runner --memory-dir ./mem list checkpoint --principal team
 
 # 🧩 Supported models
 
-What loads today, by kind. A model whose checkpoint is listed here was run on this machine for the
-tables below; the others are covered by the tests named in [`tests/`](tests).
+What loads today, by kind. A model whose checkpoint is listed here was run on real hardware;
+the others are covered by the tests named in [`tests/`](tests). Decode is the fastest mean decode
+rate measured on each platform of [Settings](#-settings) (Apple M2 Pro, RX 9070 XT, Ryzen 9 9950X)
+with `runner bench completion --batches 1 -n 64`, in tokens per second.
 
-| Kind | Architecture | Checkpoints | Formats |
+| Kind | Checkpoints | Formats | Decode (tok/s): Metal / ROCm / CPU |
 | :--- | :--- | :--- | :--- |
-| Completion | Gemma 4 (E2B, E4B, with per-layer embeddings) | `gemma-4-E2B-it`, `gemma-4-E4B-it` | GGUF, safetensors (`q4_k` on load) |
-| Completion | Llama family: Llama, Mistral, Qwen 2 and 3, SmolLM 2, Phi | `SmolLM2-360M-Instruct`, `Qwen3-0.6B` | GGUF, safetensors |
-| Completion | Qwen 3.5 hybrid (gated DeltaNet plus attention) | Qwen3.8-27B, Ternary Bonsai 2 27B (`pq2_0`, Hadamard-folded) | GGUF |
-| Completion | Inkling 2 (looped routed experts) | `Inkling-2-Mini` | GGUF |
-| Completion | Qwen 4 MoE (hyper-connections, n-gram embeddings, gated DeltaNet, QSA sparse attention) | `Qwen4-35B-A3B-FP8`, `T-Qwen4-35B-A3B-GGUF` (TernaryNet: experts native `t3_2`/`p5_1`, Hadamard-folded) | safetensors (FP8; experts `q4_1` on load), GGUF (two-file split) |
-| Completion | Flint (routed experts) | synthetic checkpoints in the tests | GGUF |
-| Completion | Block diffusion (`a2d-` checkpoints) | `Qwen3-0.6B-diffusion-bd3lm` | safetensors (`BlockSize`, `BlockSteps`) |
-| Completion + image | SmolVLM | `SmolVLM-256M-Instruct` + mmproj | GGUF |
-| Completion + image | olmOCR 2 / Qwen2.5-VL | `olmocr-2-7b-1025` + mmproj | GGUF, safetensors |
-| Completion + image | Gemma 4 vision | `gemma-4-E4B-it` + mmproj | GGUF, safetensors |
-| Image | Stable Diffusion 1.5 (ControlNet, adapters), SDXL, FLUX | `v1-5-pruned`, `segmind tiny-sd` | GGUF, safetensors, diffusers |
-| Transcription | FastConformer CTC, Nemotron 3.5 RNNT | `parakeet-ctc-0.6b`, `nemotron-3.5-asr-streaming-0.6b` | GGUF |
-| Speech | Kyutai Pocket TTS | `pocket-tts` | safetensors |
-| Embedding | BERT family, EmbeddingGemma | `all-MiniLM-L6-v2` | safetensors |
-| Ranking, classification | BERT-family cross-encoders | `ms-marco-MiniLM-L6-v2` | safetensors |
-| Extraction | GLiNER (DeBERTa v3), GLiREL | `gliner_small-v2.1`, `glirel_beta` | safetensors |
-| Segmentation | SaT (XLM-RoBERTa) | `sat-3l-sm` | safetensors |
-| Prediction | tabular MLP | trained by `CreatePredictor` | modelrunner's own |
+| Completion | `google/gemma-4-E2B-it`, `google/gemma-4-E4B-it` | GGUF, safetensors (`q4_k` on load) | E2B: TODO / 126.1 / 18.7<br>E4B: 35.0 / 94.0 / 10.8 |
+| Completion | `HuggingFaceTB/SmolLM2-360M-Instruct`, `Qwen/Qwen3-0.6B` | GGUF, safetensors | SmolLM2: TODO / 250.2 / 61.1<br>Qwen3: TODO / 269.6 / 47.3 |
+| Completion | `Qwen/Qwen3.8-27B`, `prism-ml/Ternary-Bonsai-2-27B-gguf` | GGUF | Qwen3.8: TODO / 4.8 / 2.3<br>Bonsai: TODO / 53.4 / 2.7 |
+| Completion | `thinkingmachines/Inkling-2-Mini` | GGUF | TODO / 47.2 / 5.0 |
+| Completion | `Qwen/Qwen4-35B-A3B-FP8`, `TernaryNet/T-Qwen4-35B-A3B-GGUF` | safetensors (FP8; experts `q4_1` on load), GGUF (two-file split) | Qwen4 FP8: TODO / 44.6 / 6.7<br>T-Qwen4: TODO / 49.1 / 4.9 |
+| Completion | `dllm-hub/Qwen3-0.6B-diffusion-bd3lm-v0.1` | safetensors (`BlockSize`, `BlockSteps`) | TODO / 42.2 / 20.5 (8 passes per block of 32) |
+| Completion + image | `HuggingFaceTB/SmolVLM-256M-Instruct` | GGUF | TODO / 328.2 / 123.0 |
+| Completion + image | `allenai/olmOCR-2-7B-1025` | GGUF, safetensors | TODO / 93.1 / 7.9 |
+| Completion + image | `google/gemma-4-E4B-it` | GGUF, safetensors | 35.0 / 94.0 / 10.8 |
+| Image | `stable-diffusion-v1-5/stable-diffusion-v1-5`, `segmind/tiny-sd` | GGUF, safetensors, diffusers | |
+| Transcription | `nvidia/parakeet-ctc-0.6b`, `nvidia/nemotron-3.5-asr-streaming-0.6b` | GGUF | |
+| Speech | `kyutai/pocket-tts` | safetensors | |
+| Embedding | `sentence-transformers/all-MiniLM-L6-v2` | safetensors | |
+| Ranking, classification | `cross-encoder/ms-marco-MiniLM-L6-v2` | safetensors | |
+| Extraction | `urchade/gliner_small-v2.1`, `jackboyla/glirel_beta` | safetensors | |
+| Segmentation | `segment-any-text/sat-3l-sm` | safetensors | |
+| Prediction | – | modelrunner's own | |
 
 ---
 
-# 📊 Settings on the Mac
+# 📊 Settings
 
-What every load setting costs and buys, measured on an Apple M2 Pro (32 GB unified memory) with
-Gemma 4 E4B (`gemma-4-E4B-it-Q4_K_M.gguf`; 42 layers, 2.3 GB of layer weights beside the
-per-layer embeddings) through `runner bench completion --batches 1 -n 64`. Prefill is the
-361-token prompt, decode the mean of the 39-, 109- and 361-token prompts. Every row ran twice,
-the second time in reverse order, because this machine slows down as it heats up; the numbers
-are the mean. Memory is the peak footprint of the process, which on unified memory includes what
-the device holds.
+What every load setting costs and buys on each platform, measured with Gemma 4 E4B
+(`gemma-4-E4B-it-Q4_K_M.gguf`; 42 layers, 2.3 GB of layer weights beside the per-layer embeddings)
+through `runner bench completion --batches 1 -n 64`. Prefill is the 361-token prompt, decode the
+mean of the 39-, 109- and 361-token prompts. Every row ran twice, the second time in reverse order;
+the numbers are the mean. "On the device" is what the loader kept in device memory under the limit;
+the rest streams.
 
-| Setting | Flags | Layers on the device | Prefill (tok/s) | Decode (tok/s) | Memory |
+## Metal
+
+Apple M2 Pro, 32 GB unified memory. This machine slows down as it heats up, which is why the order
+was reversed. Memory is the peak footprint of the process, which on unified memory includes what
+the device holds. The pinned rows were measured for decode only.
+
+| Setting | Flags | On the device | Prefill (tok/s) | Decode (tok/s) | Memory |
 | :--- | :--- | :--- | ---: | ---: | ---: |
-| Fully resident | (default) | 42 / 42 | 295 | 34.7 | 7.0 GB |
-| KV cache fp32 | `-k fp32` | 42 / 42 | 301 | 35.0 | 7.5 GB |
-| KV cache 4 bit | `-k q4_0` / `-k q4_1` | 42 / 42 | 290 | 33.6 | 7.4 GB |
-| KV cache in a file | `--kv-offload disk` | 42 / 42 | 295 | 34.4 | 5.7 GB |
-| Weights streamed from RAM | `--gpu-limit-mb 2048` | 35 / 42 | 284 | 32.2 | 6.5 GB |
-| | `--gpu-limit-mb 1536` | 25 / 42 | 295 | 32.1 | 6.9 GB |
-| | `--gpu-limit-mb 1024` | 16 / 42 | 294 | 32.2 | 7.4 GB |
-| Weights streamed from the SSD | `--gpu-limit-mb 2048 --offload disk` | 35 / 42 | 295 | 32.4 | 5.8 GB |
-| | `--gpu-limit-mb 1536 --offload disk` | 25 / 42 | 295 | 32.3 | 5.2 GB |
-| Weights streamed, KV cache in a file | `--gpu-limit-mb 1024 --offload disk --kv-offload disk` | 16 / 42 | 290 | 32.1 | 4.2 GB |
-
-Pinned rows, measured in the same series against the same limit:
-
-| Setting | Flags | On the device | Decode (tok/s) | Memory |
-| :--- | :--- | :--- | ---: | ---: |
-| No pinned rows | `--gpu-limit-mb 1536` | 25 layers | 32.0 | 7.0 GB |
-| Half the FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 0.5` | 9 layers + 896 MB of rows | 31.9 | 8.7 GB |
-| All FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 1` | 1 layer + 1350 MB of rows | 31.4 | 9.8 GB |
-| From the SSD, half pinned | `--gpu-limit-mb 1536 --offload disk --pinned-ratio 0.5` | 9 layers + 896 MB of rows | 32.2 | 5.1 GB |
-
-What the numbers say:
+| Fully resident | (default) | 42 / 42 layers | 295 | 34.7 | 7.0 GB |
+| KV cache fp32 | `-k fp32` | 42 / 42 layers | 301 | 35.0 | 7.5 GB |
+| KV cache 4 bit | `-k q4_0` / `-k q4_1` | 42 / 42 layers | 290 | 33.6 | 7.4 GB |
+| KV cache in a file | `--kv-offload disk` | 42 / 42 layers | 295 | 34.4 | 5.7 GB |
+| Weights streamed from RAM | `--gpu-limit-mb 2048` | 35 / 42 layers | 284 | 32.2 | 6.5 GB |
+| | `--gpu-limit-mb 1536` | 25 / 42 layers | 295 | 32.1 | 6.9 GB |
+| | `--gpu-limit-mb 1024` | 16 / 42 layers | 294 | 32.2 | 7.4 GB |
+| Weights streamed from the SSD | `--gpu-limit-mb 2048 --offload disk` | 35 / 42 layers | 295 | 32.4 | 5.8 GB |
+| | `--gpu-limit-mb 1536 --offload disk` | 25 / 42 layers | 295 | 32.3 | 5.2 GB |
+| Streamed, KV cache in a file | `--gpu-limit-mb 1024 --offload disk --kv-offload disk` | 16 / 42 layers | 290 | 32.1 | 4.2 GB |
+| Half the FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 0.5` | 9 layers + 896 MB of rows | – | 31.9 | 8.7 GB |
+| All FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 1` | 1 layer + 1350 MB of rows | – | 31.4 | 9.8 GB |
+| From the SSD, half pinned | `--gpu-limit-mb 1536 --offload disk --pinned-ratio 0.5` | 9 layers + 896 MB of rows | – | 32.2 | 5.1 GB |
 
 - **Streaming costs about 7 % of decode and almost no prefill.** On unified memory a streamed
   layer is not copied over a bus, so 26 streamed layers cost no more than 7.
@@ -409,79 +407,112 @@ What the numbers say:
   cost in speed and saves 1.3 GB.
 - **Pinned rows do not pay on a Mac.** They take the place of resident layers and cost memory,
   while streaming a layer is nearly free: half the rows pinned decode as fast as none and take
-  1.7 GB more. They are for devices that copy streamed layers over PCIe.
+  1.7 GB more.
 - **The persistent KV chunk store** (`--chunk-store DIR`) reuses whole chunks of 256 tokens: the
   second run of an 873-token prompt took 768 tokens from the store and prefilled in 0.58 s
   instead of 3.1 s.
 
+> [!TIP]
+> **Highest performance:** fully resident with the default flags: 295 tok/s prefill, 34.7 tok/s
+> decode, 7.0 GB.<br>
+> **Best compromise:** `--kv-offload disk`: 295 tok/s prefill, 34.4 tok/s decode, 5.7 GB.<br>
+> **Lowest hardware:** `--gpu-limit-mb 1024 --offload disk --kv-offload disk`: 290 tok/s prefill,
+> 32.1 tok/s decode, 4.2 GB.
+
+## ROCm
+
+AMD Radeon RX 9070 XT (16 GB, gfx1201) on PCIe, AMD Ryzen 9 9950X, 64 GB RAM, Windows 11. Memory
+is the peak resident memory of the process in host RAM; device memory is separate here.
+
+| Setting | Flags | On the device | Prefill (tok/s) | Decode (tok/s) | Host RAM |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| Fully resident | (default) | 42 / 42 layers | 2699 | 94.0 | 1.7 GB |
+| KV cache fp32 | `-k fp32` | 42 / 42 layers | 2516 | 93.1 | 2.2 GB |
+| KV cache 4 bit | `-k q4_0` / `-k q4_1` | 42 / 42 layers | 2604 | 92.0 | 2.0 GB |
+| KV cache in a file | `--kv-offload disk` | 42 / 42 layers | 1615 | 81.6 | 2.8 GB |
+| Weights streamed from RAM | `--gpu-limit-mb 2048` | 35 / 42 layers | 1802 | 74.0 | 3.8 GB |
+| | `--gpu-limit-mb 1536` | 25 / 42 layers | 1613 | 74.2 | 5.0 GB |
+| | `--gpu-limit-mb 1024` | 16 / 42 layers | 1492 | 76.4 | 5.7 GB |
+| Weights streamed from the SSD | `--gpu-limit-mb 2048 --offload disk` | 35 / 42 layers | 1480 | 68.8 | 4.4 GB |
+| | `--gpu-limit-mb 1536 --offload disk` | 25 / 42 layers | 1388 | 71.1 | 5.3 GB |
+| Streamed, KV cache in a file | `--gpu-limit-mb 1024 --offload disk --kv-offload disk` | 16 / 42 layers | 1158 | 67.9 | 7.9 GB |
+| Half the FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 0.5` | 9 layers + 896 MB of rows | 1416 | 74.7 | 6.8 GB |
+| All FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 1` | 1 layer + 1350 MB of rows | 1280 | 74.0 | 8.1 GB |
+| From the SSD, half pinned | `--gpu-limit-mb 1536 --offload disk --pinned-ratio 0.5` | 9 layers + 896 MB of rows | 1186 | 69.7 | 6.9 GB |
+
+- **Streaming costs about a fifth of decode and a third to more than half of prefill.**
+  A streamed layer crosses PCIe on every step, unlike on unified memory. How many layers stream matters little:
+  7 and 26 streamed layers decode at the same speed.
+- **`--offload disk` saves no host RAM here**: the resident memory of the process grows instead,
+  and decode drops by another 4 to 7 %.
+- **The KV cache format changes speed by at most 2 %.** As on the Mac, the 4-bit formats are for
+  long contexts.
+- **Pinned rows do not pay here either.** Decode stays at 74 tok/s with none, half or all of the
+  rows pinned, while prefill drops and host RAM grows by up to 3 GB.
+- **`--kv-offload disk` costs about 13 % of decode here and saves no host RAM.** The file is
+  registered with the GPU, which keeps it in host RAM, and every KV read and write crosses PCIe.
+
+> [!TIP]
+> **Highest performance:** fully resident with the default flags: 2699 tok/s prefill, 94.0 tok/s
+> decode, 1.7 GB host RAM.<br>
+> **Best compromise:** `--gpu-limit-mb 2048`: 2 GB of device memory, 1802 tok/s prefill,
+> 74.0 tok/s decode, 3.8 GB host RAM.<br>
+> **Lowest hardware:** `--gpu-limit-mb 1024`: 1 GB of device memory, 1492 tok/s prefill,
+> 76.4 tok/s decode, 5.7 GB host RAM.
+
+## CPU
+
+The same AMD Ryzen 9 9950X (16 cores), 64 GB RAM, Windows 11, with `-p cpu`. Memory is the peak
+resident memory of the process.
+
+| Setting | Flags | On the device | Prefill (tok/s) | Decode (tok/s) | Memory |
+| :--- | :--- | :--- | ---: | ---: | ---: |
+| Fully resident | (default) | 42 / 42 layers | 86 | 9.9 | 13.4 GB |
+| KV cache fp32 | `-k fp32` | 42 / 42 layers | 91 | 10.8 | 13.3 GB |
+| KV cache 4 bit | `-k q4_0` / `-k q4_1` | 42 / 42 layers | 79 | 9.9 | 13.0 GB |
+| KV cache in a file | `--kv-offload disk` | 42 / 42 layers | 88 | 9.6 | 12.4 GB |
+| Weights streamed from RAM | `--gpu-limit-mb 2048` | 35 / 42 layers | 86 | 8.0 | 13.9 GB |
+| | `--gpu-limit-mb 1536` | 25 / 42 layers | 85 | 6.6 | 14.7 GB |
+| | `--gpu-limit-mb 1024` | 16 / 42 layers | 77 | 5.7 | 14.8 GB |
+| Weights streamed from the SSD | `--gpu-limit-mb 2048 --offload disk` | 35 / 42 layers | 84 | 7.3 | 14.6 GB |
+| | `--gpu-limit-mb 1536 --offload disk` | 25 / 42 layers | 81 | 5.5 | 14.6 GB |
+| Streamed, KV cache in a file | `--gpu-limit-mb 1024 --offload disk --kv-offload disk` | 16 / 42 layers | 84 | 4.5 | 15.9 GB |
+| Half the FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 0.5` | 9 layers + 896 MB of rows | 86 | 4.9 | 16.7 GB |
+| All FFN rows pinned | `--gpu-limit-mb 1536 --pinned-ratio 1` | 1 layer + 1350 MB of rows | 84 | 4.4 | 18.8 GB |
+| From the SSD, half pinned | `--gpu-limit-mb 1536 --offload disk --pinned-ratio 0.5` | 9 layers + 896 MB of rows | 85 | 3.9 | 16.3 GB |
+
+- **On the CPU the device is the host RAM**, so the limit only adds copies: decode falls with
+  every streamed layer and memory grows. Run the CPU fully resident; the streaming and pinning
+  rows are here to complete the overview.
+- **The fp32 KV cache is the fastest format on the CPU** (about 9 % more decode than `q8_0`), at
+  this context for no memory.
+
+> [!TIP]
+> **Highest performance:** `-k fp32`: 91 tok/s prefill, 10.8 tok/s decode, 13.3 GB.<br>
+> **Best compromise:** `--kv-offload disk`: 88 tok/s prefill, 9.6 tok/s decode, 12.4 GB, the least
+> memory Gemma 4 E4B runs in here.<br>
+> **Lowest hardware:** the smaller Gemma 4 E2B (`gemma-4-E2B-it-Q4_K_M.gguf`) with the default
+> flags: 175 tok/s prefill, 17.4 tok/s decode, 8.9 GB. On the CPU neither streaming nor a 4-bit KV
+> cache lowers the memory of E4B further.
+
 ## Every setting on every model
 
-Each model answered the same prompt greedily (40 tokens) in every setting, with an image for the
-vision-language models; the chunk store answered a 1000-token prompt twice. ✓ means the setting
-works and answers as it should:
+On the Mac, every completion model with a checkpoint here (Gemma 4 E4B and E2B, SmolLM2 360M,
+Qwen3 0.6B, Inkling 2 Mini, and SmolVLM 256M, Gemma 4 E4B and olmOCR 2 7B with an image) answered
+the same prompt in every setting above, plus the chunk store, `jacobi` and a batch of 2. The
+lossless settings (streaming, pinned rows, the KV cache in a file, the chunk store, `jacobi`, a
+batch) gave the same text as the fully resident run, byte for byte; the KV formats, which change
+the numbers on purpose, gave a coherent answer with the same content.
 
-- **Lossless settings** (streaming, pinned rows, the KV cache in a file, the chunk store, a
-  batch): the same text as the fully resident run, byte for byte. The second chunk-store run took
-  1536 to 2304 tokens from the store, the vision models included.
-- **KV formats**, which change the numbers on purpose: a coherent answer with the same content.
-  `fp32` is the reference the default `q8_0` approximates, so where the two differ, `fp32` is the
-  more exact run.
+The one exception is **pinned rows on Inkling 2 Mini** (and Flint). Pinned rows keep the leading
+rows of a dense FFN on the device, the rows every token reads. These models route every token
+through a few of 128 experts, so there are no such rows; they refuse `--pinned-ratio` at load and
+stream their layers whole.
 
-— means the setting does not apply to the model.
-The streamed runs kept between 25 % and 75 % of the layers on the device.
-
-| Model | Stream from RAM / SSD | Pinned rows | KV `q4_1` | KV `fp32` | KV in a file | Chunk store | `jacobi` | Batch of 2 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Gemma 4 E4B | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Gemma 4 E2B | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| SmolLM2 360M | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Qwen3 0.6B | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Inkling 2 Mini | ✓ | — | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| SmolVLM 256M + image | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Gemma 4 E4B + image | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| olmOCR 2 7B + image | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-
-- **Pinned rows on routed experts (—):** pinned rows keep the leading rows of a dense FFN on the
-  device, the rows every token reads. Inkling 2 (and Flint) route every token through a few of 128
-  experts, so there are no rows every token reads; such a model refuses `--pinned-ratio` at load
-  and streams its layers whole.
-- **4-bit KV cache:** before the cache is written, queries, keys and values are rotated by a
-  32-wide Hadamard transform and the keys are centred on their projection bias; the attention
-  output is rotated back. In exact arithmetic this changes nothing (a rotation keeps dot products,
-  and a shift common to all keys cancels in the softmax), but it spreads outlier channels over the
-  block and so shrinks the 4-bit rounding error. Without it Qwen3 0.6B and olmOCR 2 fell into
-  repetition on 3 to 5 of 8 prompts; with it on none.
-- **`jacobi` and batches:** a speculative round and a batch give every sequence the same text as
-  running it alone, bit for bit. The batched GEMV rounds a row exactly as the one-row GEMV does,
-  and the decode attention splits a row's keys by that row's own length, not by the batch. Over 8
-  prompts on Gemma 4 E4B, `jacobi` and a batch of 8 both matched the plain runs on all 8. This holds
-  up to 16 rows a step. A larger batch runs its projections as a matrix multiplication, whose sums
-  run in another order, so a near tie can flip a token there.
-- **Vision-language models** take `jacobi` and the chunk store like the text models. The store
-  keys an image by its embedding, so a cached image is reused only for the same image.
-- **Flint and Qwen 3.5 hybrid were not run here**, for lack of a checkpoint on this machine.
-  - Flint has no layer-by-layer graph, so it has to fit: a streamed generation fails with an
-    error.
-  - Qwen 3.5 streams and pins rows. Its recurrent state stays in device memory under
-    `--kv-offload disk`. Every driver (Metal, CUDA, ROCm, CPU) skips a padded row, so a batch
-    reuses its rows' chunks and `jacobi` takes back a rejected guess from the recurrent state. On a
-    random-weight Qwen 3.5 checkpoint on Metal, a ragged batch, `jacobi` and rows resuming from the
-    prefix cache gave every sequence the same text as running it alone; a real checkpoint is still
-    to be checked.
-
-## Other platforms
-
-Prefill and decode throughput without speculative decoding (`--speculative off`), a shared
-~140-token prompt and 24-48 generated tokens per run (`runner bench completion` measures the same):
-
-| Model | Platform | Prefill (tok/s) | Decode (tok/s) | Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| Gemma-4 E4B (Q4_K_M) | ROCm | 497.2 | 59.9 | hipBLAS unavailable, custom GEMM fallback |
-| Gemma-4 E4B (Q4_K_M) | CPU | 104.0 | 15.0 | |
-| Qwen3.8-27B (Q4_0) | ROCm | 90.2 | 7.3 | requantized to Q4_K at load; the K-quant GEMV path is slow on ROCm without hipBLAS |
-| Qwen3.8-27B (Q4_0) | CPU | 15.8 | 2.9 | |
-| Ternary Bonsai 2 27B (PQ2_0, Hadamard-folded) | ROCm | 142.6 | 44.0 | hipBLAS unavailable, custom GEMM fallback |
-| Ternary Bonsai 2 27B (PQ2_0, Hadamard-folded) | CPU | 16.5 | 3.5 | |
+The 4-bit KV formats rotate queries, keys and values by a 32-wide Hadamard transform before the
+cache is written, and rotate the attention output back. That changes nothing in exact arithmetic
+but spreads outlier channels over the block, which shrinks the 4-bit rounding error: without it
+Qwen3 0.6B and olmOCR 2 fell into repetition on 3 to 5 of 8 prompts, with it on none.
 
 ---
 
