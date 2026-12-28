@@ -3,7 +3,7 @@ package store
 import (
 	"unsafe"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // vocab.go (W3.5): the vocabulary of a structure in a compact form. The Go map[string]uint32 + []string it replaces cost ~100 bytes per word (two string

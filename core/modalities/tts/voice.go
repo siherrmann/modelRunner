@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 const (

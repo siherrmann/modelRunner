@@ -15,10 +15,10 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/core/spec/draftindex"
 	"github.com/siherrmann/gpuer/core/spec/tree"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // treeProposer is implemented by proposers that can draft a tree.

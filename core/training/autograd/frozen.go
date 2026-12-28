@@ -6,7 +6,7 @@ import (
 	"math"
 	"sync"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
 

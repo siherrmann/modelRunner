@@ -93,6 +93,9 @@ func (e *Endless) activateText(user string) error { return e.activateTextAs(user
 // activateTextAs activates user acting as the given group principals (explicit: the call names the acting set; otherwise the
 // current set is kept for the same user and empty for a new one).
 func (e *Endless) activateTextAs(user string, groups []string, explicit bool) error {
+	if user == "" {
+		return fmt.Errorf("activate: no user: %w", models.ErrDenied)
+	}
 	e.mu.Lock()
 	cur := e.user
 	e.mu.Unlock()

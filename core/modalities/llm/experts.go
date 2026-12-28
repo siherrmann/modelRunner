@@ -11,9 +11,9 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
-	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 // expertStore holds the routed experts of a mixture-of-experts model outside the per-layer weight blobs (Recursive Flint: 47 layers x 256 experts, ~23 GB

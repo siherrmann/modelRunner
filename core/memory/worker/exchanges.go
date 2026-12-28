@@ -80,11 +80,12 @@ func (l *ExchangeLog) ResolveImplicit(user, next string, member uint32) {
 func (l *ExchangeLog) Mark(user string, v Verdict, member uint32) error {
 	l.mu.Lock()
 	ex := l.last
-	if ex != nil {
+	own := ex != nil && ex.User == user
+	if own {
 		ex.Marked = true
 	}
 	l.mu.Unlock()
-	if ex == nil || ex.User != user {
+	if !own {
 		return fmt.Errorf("endless memory: no exchange to rate")
 	}
 	return l.log(ex, v, member)

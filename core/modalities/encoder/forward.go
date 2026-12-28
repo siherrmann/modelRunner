@@ -7,8 +7,8 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // The encoder forward pass is a compiled program (gpuer/backend/program.go): for every sequence length the whole

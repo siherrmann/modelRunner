@@ -3,7 +3,7 @@ package ops
 import (
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Attention on the device is batched matrix products over chunks of query rows

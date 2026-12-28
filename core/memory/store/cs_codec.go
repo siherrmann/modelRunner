@@ -5,7 +5,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // cs_codec.go: the small byte codec of the store/2 run files and of the private WAL sub-records (uvarint / zigzag varint / length-prefixed strings,

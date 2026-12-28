@@ -17,7 +17,7 @@
 // sides or writes land in the wrong layer's region.
 package kvlayout
 
-import "github.com/siherrmann/modelrunner/core/intconv"
+import "github.com/siherrmann/gpuer/core/intconv"
 
 // Spec describes how one model's KV cache should be laid out.
 //

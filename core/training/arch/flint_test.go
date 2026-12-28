@@ -9,6 +9,8 @@ import (
 	"github.com/siherrmann/modelrunner/core/training/internal/gradcheck"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 	"github.com/siherrmann/modelrunner/core/training/weights/weightstest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // flintMeta is a tiny Recursive Flint: 5 layers, two leading dense, NoPE global layers 0,1,4 and sliding-window RoPE layers 2,3,
@@ -159,4 +161,24 @@ func abs(x float64) float64 {
 		return -x
 	}
 	return x
+}
+
+func Test_flint(t *testing.T) {
+	for key, want := range map[string]string{
+		"flint.attention.rope_pattern":           "no rope_pattern for 5 layers",
+		"flint.attention.sliding_window_pattern": "no sliding_window_pattern for 5 layers",
+		"flint.expert_used_count":                "lacks the expert geometry (count 6, used 0, width 8)",
+	} {
+		t.Run("refuses metadata without "+key, func(t *testing.T) {
+			m := flintMeta()
+			delete(m, key)
+			_, err := weightstest.Spec(t, m, 24)
+			assert.ErrorContains(t, err, want)
+		})
+	}
+	t.Run("reports every damaged tensor", func(t *testing.T) {
+		spec, err := weightstest.Spec(t, flintMeta(), 24)
+		require.NoError(t, err)
+		requireEveryTensor(t, spec)
+	})
 }

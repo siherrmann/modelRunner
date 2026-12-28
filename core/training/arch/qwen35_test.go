@@ -10,6 +10,8 @@ import (
 	"github.com/siherrmann/modelrunner/core/training/internal/gradcheck"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 	"github.com/siherrmann/modelrunner/core/training/weights/weightstest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // qwen35Meta describes a tiny hybrid: layers 1 and 3 are full attention, 0 and 2
@@ -173,5 +175,21 @@ func TestQwen35InitialLossNearUniform(t *testing.T) {
 	r, _ := m.Graph.Forward(in, []string{arch.OutLoss}, autograd.Options{})
 	if mean := float64(r.Value(arch.OutLoss).Data[0]) / float64(n); math.Abs(mean-math.Log(64)) > 0.3 {
 		t.Fatalf("initial mean loss %.3f, want about ln(64)=%.3f", mean, math.Log(64))
+	}
+}
+
+func Test_qwen35(t *testing.T) {
+	t.Run("refuses value heads that do not fill the inner size", func(t *testing.T) {
+		m := qwen35Meta(false)
+		m["qwen35.ssm.inner_size"] = 24
+		_, err := weightstest.Spec(t, m, 24)
+		assert.ErrorContains(t, err, "inconsistent ssm metadata (group_count=2 state_size=8 time_step_rank=4 inner_size=24)")
+	})
+	for _, rotated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "hadamard"}[rotated]+" reports every damaged tensor", func(t *testing.T) {
+			spec, err := weightstest.Spec(t, qwen35Meta(rotated), 24)
+			require.NoError(t, err)
+			requireEveryTensor(t, spec)
+		})
 	}
 }

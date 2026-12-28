@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 )
 

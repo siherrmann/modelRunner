@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // expertLayer holds the experts of one routed layer: the first hot places are in VRAM, the next warm ones in host memory that the GPU reads in place;

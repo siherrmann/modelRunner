@@ -43,7 +43,7 @@ test-integration:
 # same bytes CI reports on.
 cover:
 	go test -coverprofile=coverage.out $$(go list ./... | grep -v modelrunner/core/modalities | grep -v modelrunner/tests) | sed 's/[[:space:]]*coverage:.*//'
-	grep -v 'onnx.pb.go' coverage.out > coverage.out.tmp && mv coverage.out.tmp coverage.out
+	grep -v -e 'onnx.pb.go' -e '/mocks/' coverage.out > coverage.out.tmp && mv coverage.out.tmp coverage.out
 	@echo
 	@echo "per-package coverage (generated code excluded, as CI reports it):"
 	@awk 'NR>1 { \

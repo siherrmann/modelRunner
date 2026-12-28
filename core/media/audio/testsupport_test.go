@@ -44,6 +44,9 @@ func createCustomWAV(sampleRate uint32, numChannels uint16, bitsPerSample uint16
 		case 16:
 			val := int16(s * 32767.0)
 			binary.Write(&buf, binary.LittleEndian, val)
+		case 24:
+			val := int32(s * 8388607.0)
+			buf.Write([]byte{byte(val), byte(val >> 8), byte(val >> 16)})
 		case 32:
 			if audioFormat == 3 {
 				binary.Write(&buf, binary.LittleEndian, s)
@@ -226,4 +229,49 @@ func nemoReference(t *testing.T, name string, nMels int) [][]float32 {
 		out[m] = flat[m*frames : (m+1)*frames]
 	}
 	return out
+}
+
+// failingDriver counts the live allocations of the driver it wraps and fails the failOn-th one (1-based, 0: none).
+type failingDriver struct {
+	backend.GPUDriver
+	backend.StreamGraphCapturer // the compiled path of the wrapped driver
+	failOn, allocs, live        int
+}
+
+func (d *failingDriver) Alloc(size int64) (backend.DevicePtr, error) {
+	d.allocs++
+	if d.allocs == d.failOn {
+		return nil, errors.New("out of device memory")
+	}
+	p, err := d.GPUDriver.Alloc(size)
+	if err == nil {
+		d.live++
+	}
+	return p, err
+}
+
+func (d *failingDriver) Free(p backend.DevicePtr) error {
+	d.live--
+	return d.GPUDriver.Free(p)
+}
+
+// requireNoLeak runs a function that compiles a program once to count its allocations, then again for each of them failing: every run
+// has to report the failure and give all of its memory back.
+func requireNoLeak(t *testing.T, ctx backend.DriverContext, run func(ctx backend.DriverContext) error) {
+	t.Helper()
+	probe := countAllocs(ctx.Driver, 0)
+	ctx.Driver = probe
+	require.NoError(t, run(ctx))
+	require.Positive(t, probe.allocs)
+	require.Zero(t, probe.live, "a run that succeeds and is released")
+	for n := 1; n <= probe.allocs; n++ {
+		d := countAllocs(probe.GPUDriver, n)
+		ctx.Driver = d
+		require.ErrorContains(t, run(ctx), "out of device memory", "allocation %d", n)
+		require.Zero(t, d.live, "live buffers after allocation %d of %d failed", n, probe.allocs)
+	}
+}
+
+func countAllocs(drv backend.GPUDriver, failOn int) *failingDriver {
+	return &failingDriver{GPUDriver: drv, StreamGraphCapturer: drv.(backend.StreamGraphCapturer), failOn: failOn}
 }

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // turnfacts.go (W9): the time axis and the measures of a person's stream. A history ("my diary", "our chat of the last year") is asked for counts, averages and
@@ -105,6 +105,7 @@ func init() {
 		monthNames[en[i]] = m
 		monthNames[de[i]] = m
 		monthNames[en[i][:3]] = m
+		monthNames[string([]rune(de[i])[:3])] = m
 	}
 	monthNames["maerz"] = time.March
 	monthNames["sept"] = time.September

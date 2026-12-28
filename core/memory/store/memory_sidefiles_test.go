@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/modelrunner/core/memory/models"
@@ -149,5 +150,158 @@ func TestTitleFile_read(t *testing.T) {
 	t.Run("an unknown ref", func(t *testing.T) {
 		_, ok := f.read(4)
 		require.False(t, ok)
+	})
+}
+
+func Test_lineRef(t *testing.T) {
+	cases := []struct {
+		name, line string
+		want       uint64
+		ok         bool
+	}{
+		{"ref in front", `{"r":123,"t":"x"}`, 123, true},
+		{"ref behind the title", `{"t":"x","r":5}`, 5, true},
+		{"no number", `{"r":"x"}`, 0, false},
+		{"no record", `garbage`, 0, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := lineRef([]byte(c.line))
+			assert.Equal(t, c.ok, ok)
+			assert.Equal(t, c.want, got)
+		})
+	}
+}
+
+func TestTitleFile_scan(t *testing.T) {
+	t.Run("the first line of a ref wins over a later one", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "titles.jsonl")
+		jsonLines(t, p, titleRec{Ref: 5, Title: "five"}, titleRec{Ref: 6, Title: "six"}, titleRec{Ref: 3, Title: "three"}, titleRec{Ref: 6, Title: "late"})
+		b := newTitleBook()
+		b.load(p, true)
+		for ref, want := range map[models.Ref]string{3: "three", 5: "five", 6: "six", 7: ""} {
+			assert.Equal(t, want, b.Title(ref))
+		}
+	})
+}
+
+func TestTitleBook_Of(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "titles.jsonl")
+	jsonLines(t, p, titleRec{Ref: 5, Title: "doc", Ctx: "func A() {"})
+	b := newTitleBook()
+	b.load(p, true)
+	t.Run("title and structure line", func(t *testing.T) {
+		title, ctx := b.Of(5)
+		assert.Equal(t, "doc", title)
+		assert.Equal(t, "func A() {", ctx)
+	})
+	t.Run("a file that is gone", func(t *testing.T) {
+		require.NoError(t, os.Remove(p))
+		title, ctx := b.Of(5)
+		assert.Empty(t, title)
+		assert.Empty(t, ctx)
+	})
+}
+
+func TestMemory_AppendSummaries(t *testing.T) {
+	t.Run("a missing directory", func(t *testing.T) {
+		pm := &Memory{Kind: models.User, Dir: filepath.Join(t.TempDir(), "none")}
+		assert.Error(t, pm.AppendSummaries([]models.SummaryRec{{Text: "x"}}))
+	})
+}
+
+func TestMemory_RunSummaries(t *testing.T) {
+	run := func(t *testing.T, dir string) (*Memory, []models.SummaryRec, error, int) {
+		pm := ramMem()
+		pm.Dir = dir
+		feedBlocks(pm, 0, synthBlocks(120))
+		calls := 0
+		recs, err := pm.RunSummaries(&fakeSum{}, 2, func() { calls++ })
+		return pm, recs, err, calls
+	}
+	t.Run("the summaries are written down", func(t *testing.T) {
+		pm, recs, err, calls := run(t, t.TempDir())
+		require.NoError(t, err)
+		require.NotEmpty(t, recs)
+		assert.Equal(t, 1, calls)
+		b, err := os.ReadFile(pm.File("summaries.jsonl"))
+		require.NoError(t, err)
+		assert.Len(t, splitLines(b), len(recs))
+	})
+	t.Run("a file that cannot be written", func(t *testing.T) {
+		_, recs, err, _ := run(t, filepath.Join(t.TempDir(), "none"))
+		assert.Error(t, err)
+		assert.NotEmpty(t, recs)
+	})
+}
+
+func TestMemories_OpenGlobalIndex(t *testing.T) {
+	t.Run("a store filled without a structure is fed and its summaries come back", func(t *testing.T) {
+		m, dir := open(t, testCfg())
+		_, err := Documents(m.Global(), corpusDocs(5, 0, 7, 40), weaveToy, 1)
+		require.NoError(t, err)
+		refs := m.Global().allRefs()
+		require.Greater(t, len(refs), 256)
+		jsonLines(t, filepath.Join(dir, "global-summaries.jsonl"), models.SummaryRec{Text: "w105 w110 story", Members: []uint64{uint64(refs[0])}}, models.SummaryRec{})
+		ms := NewMemories(m, dir, structText)
+		require.NoError(t, ms.OpenGlobalIndex())
+		s := ms.Global().ReadView()
+		defer s.Close()
+		assert.Equal(t, len(refs), s.Len())
+		assert.Len(t, ms.Global().idx.bi.M.sumUnits, 1)
+		x := ms.Global().idx
+		require.NoError(t, ms.OpenGlobalIndex())
+		assert.Same(t, x, ms.Global().idx, "the second call changes nothing")
+	})
+	t.Run("blocks written while no structure was open are fed later", func(t *testing.T) {
+		dir := t.TempDir()
+		e := openStructEnv(t, dir, testCfg())
+		e.ingest(t, corpusDocs(5, 0, 7, 40))
+		n := e.m.Global().Blocks()
+		require.NoError(t, e.m.Close())
+		m, err := OpenManager(dir, testCfg())
+		require.NoError(t, err)
+		_, err = Documents(m.Global(), corpusDocs(6, 7, 1, 4), weaveToy, 1)
+		require.NoError(t, err)
+		require.NoError(t, m.Close())
+		e = openStructEnv(t, dir, testCfg())
+		defer e.m.Close()
+		s := e.pm.ReadView()
+		defer s.Close()
+		assert.Equal(t, int(n)+4, s.Len())
+	})
+}
+
+func TestMemories_AttachPerson(t *testing.T) {
+	t.Run("a document the person ingests gets a card", func(t *testing.T) {
+		m, dir := open(t, testCfg())
+		sc := contextOf(t, m, "alice").UserScope()
+		pm, err := NewMemories(m, dir, structText).AttachPerson("alice", sc, true)
+		require.NoError(t, err)
+		_, err = Documents(sc, corpusDocs(5, 0, 1, 4), weaveToy, 1)
+		require.NoError(t, err)
+		_, ok := pm.cardIndex().Card("doc0", nil)
+		assert.True(t, ok)
+	})
+}
+
+func TestMemories_Group(t *testing.T) {
+	t.Run("only for members", func(t *testing.T) {
+		m, _ := teamContext(t)
+		ms := NewMemories(m, m.Root(), structText)
+		_, err := ms.Group(contextOf(t, m, "bob"), "group:team")
+		assert.ErrorIs(t, err, models.ErrDenied)
+		assert.Nil(t, ms.CachedGroup("group:team"))
+	})
+	t.Run("a group a member has opened stays closed to others", func(t *testing.T) {
+		m, alice := teamContext(t)
+		ms := NewMemories(m, m.Root(), structText)
+		opened, err := ms.Group(alice, "group:team")
+		require.NoError(t, err)
+		again, err := ms.Group(alice, "group:team")
+		require.NoError(t, err)
+		assert.Same(t, opened, again)
+		_, err = ms.Group(contextOf(t, m, "bob"), "group:team")
+		assert.ErrorIs(t, err, models.ErrDenied)
 	})
 }

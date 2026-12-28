@@ -2,6 +2,7 @@ package brain
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"github.com/siherrmann/modelrunner/core/memory/models"
@@ -63,6 +64,9 @@ func OpenEndlessStatsOf(e *Endless, user string) (models.Stats, error) { return 
 
 // userStats summarises the scope of a user's stream.
 func userStats(mgr *store.Manager, user string) (models.Stats, error) {
+	if user == "" {
+		return models.Stats{}, fmt.Errorf("stats: no user: %w", models.ErrDenied)
+	}
 	c, err := mgr.Context(models.Principal{User: user})
 	if err != nil {
 		return models.Stats{}, err

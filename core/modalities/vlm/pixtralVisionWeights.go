@@ -5,9 +5,9 @@ import (
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // PixtralVisionConfig is the shape of a Pixtral tower with the patch merger of Mistral 3 and later.

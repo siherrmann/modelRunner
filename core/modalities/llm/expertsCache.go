@@ -14,7 +14,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // expertsCache.go: the repacked cache file. A checkpoint stores the experts matrix by matrix, the GPU wants a unit per expert. The first load of a large

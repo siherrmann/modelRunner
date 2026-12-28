@@ -7,8 +7,8 @@ import (
 	"math"
 	"os"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 const (

@@ -7,25 +7,29 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/siherrmann/modelrunner/core/modalities/extract"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// fakeMany answers every text with the word spans it has for it; err, when set, is returned by every call, short drops the last result, closed counts Close.
+// fakeMany answers every text with the word spans it has for it; err, when set, is returned by every call, short drops the last result, closed counts Close, wait is the time a call takes.
 type fakeMany struct {
 	words  map[string][]extract.EntitySpan
 	err    error
 	short  bool
 	calls  *int
 	closed *int
+	wait   time.Duration
 }
 
 func (f fakeMany) CreateExtraction(_ context.Context, in extract.ExtractInput) ([]extract.ExtractResult, error) {
 	if f.calls != nil {
 		*f.calls++
 	}
+	time.Sleep(f.wait)
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -96,12 +100,14 @@ func Test_newModel(t *testing.T) {
 
 func TestModel_load(t *testing.T) {
 	t.Run("OnceAndTimed", func(t *testing.T) {
-		calls := 0
-		m := newModel(fakeMany{calls: &calls}, Options{Dir: "d"})
-		require.NoError(t, m.load())
-		require.NoError(t, m.load())
-		assert.Equal(t, 1, calls, "the warm-up runs once")
-		assert.Greater(t, int64(m.LoadDur), int64(0))
+		synctest.Test(t, func(t *testing.T) { // its clock moves only while the fake sleeps
+			calls := 0
+			m := newModel(fakeMany{calls: &calls, wait: time.Second}, Options{Dir: "d"})
+			require.NoError(t, m.load())
+			require.NoError(t, m.load())
+			assert.Equal(t, 1, calls, "the warm-up runs once")
+			assert.Equal(t, time.Second, m.LoadDur)
+		})
 	})
 	t.Run("ErrorIsKept", func(t *testing.T) {
 		boom := errors.New("boom")

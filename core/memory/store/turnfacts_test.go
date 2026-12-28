@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -115,4 +116,200 @@ func TestTurnFactsAnswerCountsAveragesAndPatterns(t *testing.T) {
 	s.Turns = s.Turns[:50]
 	require.Equal(t, 50, s.Facts().NumTurns())
 	require.Empty(t, s.Facts().Turns(MonthOf(2022, 3)))
+}
+
+// factsOf builds the index of the given turns.
+func factsOf(turns ...string) *TurnFacts {
+	s := &Stream{}
+	for _, u := range turns {
+		s.Turns = append(s.Turns, Turn{U: u})
+	}
+	return s.Facts()
+}
+
+func TestStream_Facts(t *testing.T) {
+	t.Run("a cut-back stream reads the texts it has now", func(t *testing.T) {
+		s := diaryStream()
+		s.Facts()
+		s.Turns = s.Turns[:1]
+		f := s.Facts()
+		assert.Equal(t, 1, f.NumTurns())
+		assert.Contains(t, f.text(0), "January 1, 2022")
+	})
+}
+
+func TestMonthByName(t *testing.T) {
+	for w, want := range map[string]time.Month{"MARCH": 3, "märz": 3, "maerz": 3, "Sept.": 9, "Dezember": 12, "oct": 10, "Mär.": 3, "Okt": 10, "Dez.": 12} {
+		t.Run(w, func(t *testing.T) {
+			m, ok := MonthByName(w)
+			assert.True(t, ok)
+			assert.Equal(t, want, m)
+		})
+	}
+	t.Run("another word", func(t *testing.T) {
+		_, ok := MonthByName("monday")
+		assert.False(t, ok)
+	})
+}
+
+func Test_firstDate(t *testing.T) {
+	t.Run("the first of several with its place", func(t *testing.T) {
+		d, a, b, ok := firstDate("on 2022-03-05 and 2023-01-01")
+		require.True(t, ok)
+		assert.Equal(t, time.Date(2022, 3, 5, 0, 0, 0, 0, time.UTC), d)
+		assert.Equal(t, "2022-03-05", "on 2022-03-05 and 2023-01-01"[a:b])
+	})
+	t.Run("no date", func(t *testing.T) {
+		_, _, _, ok := firstDate("no date here, 12 of them")
+		assert.False(t, ok)
+	})
+}
+
+func Test_mkDate(t *testing.T) {
+	cases := []struct {
+		name    string
+		y, m, d int
+		ok      bool
+	}{{"leap day", 2024, 2, 29, true}, {"no leap year", 2023, 2, 29, false}, {"month 13", 2022, 13, 1, false}, {"month 0", 2022, 0, 1, false}, {"day 0", 2022, 1, 0, false}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, ok := mkDate(c.y, c.m, c.d)
+			assert.Equal(t, c.ok, ok)
+		})
+	}
+}
+
+func TestPeriod_has(t *testing.T) {
+	day := int32(time.Date(2022, 5, 1, 0, 0, 0, 0, time.UTC).Unix() / 86400)
+	t.Run("half-open range", func(t *testing.T) {
+		assert.True(t, MonthOf(2022, 5).has(day))
+		assert.False(t, MonthOf(2022, 4).has(day))
+	})
+	t.Run("always contains every date but not a missing one", func(t *testing.T) {
+		assert.True(t, Period{}.has(day))
+		assert.False(t, Period{}.has(noDay))
+	})
+}
+
+func TestTurnFacts_DateOf(t *testing.T) {
+	f := factsOf("March 5, 2022\nfine", "no date")
+	t.Run("the date a turn names", func(t *testing.T) {
+		d, ok := f.DateOf(0)
+		assert.True(t, ok)
+		assert.Equal(t, time.Date(2022, 3, 5, 0, 0, 0, 0, time.UTC), d)
+	})
+	for _, turn := range []int{-1, 1, 2} {
+		t.Run(fmt.Sprintf("turn %d has none", turn), func(t *testing.T) {
+			_, ok := f.DateOf(turn)
+			assert.False(t, ok)
+		})
+	}
+}
+
+func TestTurnFacts_MeasuresOf(t *testing.T) {
+	f := factsOf("March 5, 2022\nI slept 4.5 hours.")
+	t.Run("the date line is no measure", func(t *testing.T) {
+		assert.Equal(t, []Measure{{Label: "hours", V: 4.5, Ctx: "I slept 4.5 hours."}}, f.MeasuresOf(0))
+	})
+	t.Run("outside the stream", func(t *testing.T) {
+		assert.Nil(t, f.MeasuresOf(-1))
+		assert.Nil(t, f.MeasuresOf(1))
+	})
+}
+
+func TestTurnFacts_Labels(t *testing.T) {
+	f := factsOf("March 5, 2022\n2 cups and 4 cups, 3 pages", "March 6, 2022\n6 cups", "April 1, 2022\n9 cups")
+	t.Run("the first value of a turn counts, frequent labels first", func(t *testing.T) {
+		assert.Equal(t, []LabelStat{
+			{Label: "cups", N: 2, Avg: 4, Min: 2, Max: 6},
+			{Label: "pages", N: 1, Avg: 3, Min: 3, Max: 3},
+		}, f.Labels(MonthOf(2022, 3), 1))
+	})
+	t.Run("rare labels are left out", func(t *testing.T) {
+		got := f.Labels(Period{}, 2)
+		require.Len(t, got, 1)
+		assert.Equal(t, "cups", got[0].Label)
+	})
+}
+
+func TestTurnFacts_CountWhere(t *testing.T) {
+	f := factsOf("March 1, 2022\n4 cups", "March 2, 2022\n5 cups", "March 3, 2022\n5 cups", "March 4, 2022\n6 cups", "April 1, 2022\n5 cups")
+	for _, c := range []struct {
+		name string
+		cmp  Compare
+		want int
+	}{{"below", Below, 1}, {"at most", AtMost, 3}, {"above", Above, 1}, {"at least", AtLeast, 3}, {"equal", Equal, 2}, {"unknown comparison", Compare(99), 0}} {
+		t.Run(c.name, func(t *testing.T) { assert.Equal(t, c.want, f.CountWhere(MonthOf(2022, 3), "cups", c.cmp, 5)) })
+	}
+}
+
+func TestTurnFacts_ByMonth(t *testing.T) {
+	t.Run("time order inside the period", func(t *testing.T) {
+		f := factsOf("April 1, 2022\n9 cups", "March 5, 2022\n2 cups", "March 6, 2022\n4 cups", "March 7, 2023\n1 cups")
+		assert.Equal(t, []PeriodStat{{Key: "2022-03", N: 2, Avg: 3}, {Key: "2022-04", N: 1, Avg: 9}}, f.ByMonth(Year(2022), "cups"))
+	})
+}
+
+func TestTurnFacts_ByWeekday(t *testing.T) {
+	t.Run("named weekdays, Sunday first", func(t *testing.T) {
+		f := factsOf("March 5, 2022\n2 cups", "March 6, 2022\n4 cups", "March 12, 2022\n6 cups")
+		assert.Equal(t, []PeriodStat{{Key: "Sunday", N: 1, Avg: 4}, {Key: "Saturday", N: 2, Avg: 4}}, f.ByWeekday(Period{}, "cups"))
+	})
+}
+
+func TestTurnFacts_Associations(t *testing.T) {
+	// 40 days in January and February; the visits lie in five of the January days and cost points, the rain in five others and costs fewer
+	var turns []string
+	start := time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 40; i++ {
+		pts, extra := 8, ""
+		switch {
+		case i >= 5 && i < 10:
+			pts, extra = 1, " Marta had a migraine."
+			if i == 7 {
+				pts, extra = 0, " Poor Marta, the migraine was bad."
+			}
+		case i >= 15 && i < 20:
+			pts, extra = 2, " Heavy rainfall."
+		case i == 25:
+			extra = " A picnic."
+		}
+		turns = append(turns, fmt.Sprintf("%s\nThe day got %d points.%s", start.AddDate(0, 0, i).Format("January 2, 2006"), pts, extra))
+	}
+	f := factsOf(turns...)
+	t.Run("words of low turns, strongest first, with the words of the same turns and the lowest example", func(t *testing.T) {
+		mean, got := f.Associations(Period{}, "points", 3, 10)
+		assert.InDelta(t, (30*8+4*1+0+5*2)/40.0, mean, 1e-9)
+		require.Len(t, got, 2)
+		assert.Equal(t, "migraine", got[0].Word)
+		assert.Equal(t, []string{"marta"}, got[0].Also)
+		assert.Equal(t, 5, got[0].N)
+		assert.InDelta(t, 0.8, got[0].Avg, 1e-9)
+		assert.Equal(t, "Poor Marta, the migraine was bad.", got[0].Example)
+		assert.Equal(t, "rainfall", got[1].Word)
+		assert.Greater(t, got[0].Z, got[1].Z)
+	})
+	t.Run("the list is cut", func(t *testing.T) {
+		_, got := f.Associations(Period{}, "points", 3, 1)
+		assert.Len(t, got, 1)
+	})
+	t.Run("too few turns say nothing", func(t *testing.T) {
+		mean, got := f.Associations(Period{}, "points", 21, 10)
+		assert.Zero(t, mean)
+		assert.Nil(t, got)
+	})
+	t.Run("values that never change say nothing", func(t *testing.T) {
+		_, got := factsOf("March 1, 2022\n4 cups alpha", "March 2, 2022\n4 cups", "March 3, 2022\n4 cups").Associations(Period{}, "cups", 1, 10)
+		assert.Empty(t, got)
+	})
+}
+
+func TestTurnFacts_LowCells(t *testing.T) {
+	t.Run("cells with too few turns are left out", func(t *testing.T) {
+		f := diaryStream().Facts()
+		for _, c := range f.LowCells(Period{}, "out of 10", 15) {
+			assert.GreaterOrEqual(t, c.N, 15)
+		}
+		assert.Empty(t, f.LowCells(Period{}, "out of 10", 200))
+	})
 }

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // This file implements just enough of Python's pickle protocol to parse the
@@ -63,6 +63,9 @@ func parsePyTorchStateDict(data []byte) (map[string]*ptTensor, error) {
 
 	readByte := func() (byte, error) { return r.ReadByte() }
 	readN := func(n int) ([]byte, error) {
+		if n > len(data) { // a damaged length must not reserve memory
+			return nil, io.ErrUnexpectedEOF
+		}
 		buf := make([]byte, n)
 		if _, err := io.ReadFull(r, buf); err != nil {
 			return nil, err

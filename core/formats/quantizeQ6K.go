@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // QuantizeQ6_K packs src (whole blocks of 256 values) into Q6_K: 6-bit codes with an 8-bit scale per 16 values.

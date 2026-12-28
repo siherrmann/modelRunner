@@ -89,7 +89,8 @@ func (b *stageRunner) adapters(p *models.RollbackPlan) error {
 	invalid := map[string]bool{}
 	for _, c := range all {
 		m, err := b.reg.Manifest(role, c.ID)
-		if err != nil {
+		if err != nil { // nothing says what it was trained from, so it must not stay active
+			invalid[c.ID] = true
 			continue
 		}
 		if !adapterValid(m, p) {

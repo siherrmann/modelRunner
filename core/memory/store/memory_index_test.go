@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/modelrunner/core/memory/models"
@@ -68,4 +69,63 @@ func TestSideFileNames(t *testing.T) {
 	require.Equal(t, filepath.Join(dir, "global-outcomes"), g.OutcomeLog().dir)
 	require.Equal(t, filepath.Join(dir, "outcomes"), u.OutcomeLog().dir)
 	require.Equal(t, filepath.Join(dir, "global-titles.jsonl"), g.File("titles.jsonl"))
+}
+
+func Test_newIndex(t *testing.T) {
+	t.Run("the scan policy of the configuration, else the default", func(t *testing.T) {
+		c := newIndex(&Config{ScanAll: 3, LinkPages: 5}, 16).bi.M.cfg
+		assert.Equal(t, 3, c.ScanAll)
+		assert.Equal(t, 5, c.LinkPages)
+		assert.Equal(t, DefaultStructConfig().QueryPages, c.QueryPages)
+		assert.Equal(t, 7, newIndex(&Config{QueryPages: 7}, 16).bi.M.cfg.QueryPages)
+	})
+}
+
+func TestMemory_Owns(t *testing.T) {
+	t.Run("results of the same kind, for a group of the same group", func(t *testing.T) {
+		g := &Memory{Kind: models.Group, PID: "group:a"}
+		assert.True(t, g.Owns(models.Result{Kind: models.Group, Principal: "group:a"}))
+		assert.False(t, g.Owns(models.Result{Kind: models.Group, Principal: "group:b"}))
+		assert.False(t, g.Owns(models.Result{Kind: models.User}))
+		assert.True(t, (&Memory{Kind: models.Global}).Owns(models.Result{Kind: models.Global}))
+	})
+}
+
+func TestMemories_DropPerson(t *testing.T) {
+	t.Run("the index goes, the memory stays", func(t *testing.T) {
+		m, dir := open(t, testCfg())
+		ms := NewMemories(m, dir, structText)
+		sc := contextOf(t, m, "alice").UserScope()
+		pm, err := ms.AttachPerson("alice", sc, true)
+		require.NoError(t, err)
+		require.True(t, pm.HasIndex())
+		ms.DropPerson("alice")
+		ms.DropPerson("nobody")
+		assert.False(t, pm.HasIndex())
+		assert.Same(t, pm, ms.Person("alice"))
+	})
+}
+
+func TestMemories_memoryOf(t *testing.T) {
+	t.Run("global, person and unknown scopes", func(t *testing.T) {
+		m, dir := open(t, testCfg())
+		ms := NewMemories(m, dir, structText)
+		sc := contextOf(t, m, "alice").UserScope()
+		assert.Nil(t, ms.memoryOf(sc))
+		pm, err := ms.AttachPerson("alice", sc, false)
+		require.NoError(t, err)
+		assert.Same(t, pm, ms.memoryOf(sc))
+		assert.Same(t, ms.Global(), ms.memoryOf(m.Global()))
+	})
+}
+
+func TestMemories_refeed(t *testing.T) {
+	e := twoTopicEnv(t)
+	sc := e.m.Global()
+	t.Run("a block that is gone is an error", func(t *testing.T) {
+		assert.Error(t, e.ms.refeed(map[*Scope][]models.Ref{sc: {models.RefOf(0, 9999)}}))
+	})
+	t.Run("a scope without a memory is skipped", func(t *testing.T) {
+		assert.NoError(t, e.ms.refeed(map[*Scope][]models.Ref{contextOf(t, e.m, "alice").UserScope(): {1}}))
+	})
 }

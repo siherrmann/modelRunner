@@ -35,6 +35,11 @@ type Drafter struct {
 	global bool            // the global tenant is built
 }
 
+// newDraftIndex opens an empty draft index that lives in memory.
+func newDraftIndex() (*draftindex.Index, error) {
+	return draftindex.Open(draftindex.Options{MemoryCold: true, HotCap: 1 << 22, Synchronous: true})
+}
+
 // Enable creates the draft index; created is false when it already existed.
 func (d *Drafter) Enable() (created bool, err error) {
 	d.mu.Lock()
@@ -42,7 +47,7 @@ func (d *Drafter) Enable() (created bool, err error) {
 	if d.ix != nil {
 		return false, nil
 	}
-	ix, err := draftindex.Open(draftindex.Options{MemoryCold: true, HotCap: 1 << 22, Synchronous: true})
+	ix, err := newDraftIndex()
 	if err != nil {
 		return false, err
 	}
@@ -70,13 +75,16 @@ func (d *Drafter) ObserveGlobal(tokens []int32) {
 	}
 }
 
-// Forget drops the built user tenant (after a rollback of that user's store): it is rebuilt from the stored log by the next draft request.
+// Forget drops everything drafted from user (after a rollback of that user's store). The index cannot remove tokens, so an empty one takes its place; the
+// next draft request rebuilds the tenants it needs from the stored logs. Without a new index nothing is drafted.
 func (d *Drafter) Forget(user string) {
 	d.mu.Lock()
-	if d.loaded != nil {
-		delete(d.loaded, user)
+	defer d.mu.Unlock()
+	if !d.loaded[user] {
+		return
 	}
-	d.mu.Unlock()
+	d.ix, _ = newDraftIndex()
+	d.loaded, d.global = map[string]bool{}, false
 }
 
 // ensure builds the tenants the first draft request needs: the active user's from its stored stream log and the global one from the blocks of the

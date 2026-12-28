@@ -10,8 +10,8 @@ import (
 	gengine "github.com/siherrmann/gpuer/core/engine"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/templates"
 )

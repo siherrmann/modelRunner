@@ -3,7 +3,7 @@ package vlm
 import (
 	"fmt"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Window attention index computation for Qwen2-VL/Qwen2.5-VL's vision

@@ -6,7 +6,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The ternary GGUF types of the TernaryNet llama.cpp fork (ggml-common.h there): every weight is a small integer code

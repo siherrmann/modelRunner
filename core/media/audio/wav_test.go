@@ -3,6 +3,8 @@ package audio
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,10 +43,34 @@ func TestReadWAVFile(t *testing.T) {
 	})
 }
 
+func Test_readChunk(t *testing.T) {
+	t.Run("reads the chunk and leaves the rest", func(t *testing.T) {
+		r := bytes.NewReader([]byte("abcd"))
+		b, err := readChunk(r, 3)
+		require.NoError(t, err)
+		assert.Equal(t, []byte("abc"), b)
+		assert.Equal(t, 1, r.Len())
+	})
+
+	t.Run("a size beyond the file reserves only what is there", func(t *testing.T) {
+		b, err := readChunk(bytes.NewReader([]byte("ab")), math.MaxUint32)
+		assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		assert.Equal(t, []byte("ab"), b)
+		assert.Less(t, cap(b), 1<<16)
+	})
+
+	t.Run("a chunk without any byte is EOF, an empty one is not", func(t *testing.T) {
+		_, err := readChunk(bytes.NewReader(nil), 4)
+		assert.ErrorIs(t, err, io.EOF)
+		_, err = readChunk(bytes.NewReader(nil), 0)
+		assert.NoError(t, err)
+	})
+}
+
 func TestDecodeWAVNative(t *testing.T) {
 	samples := []float32{0.0, 0.5, -0.5, 0.8}
 
-	t.Run("8-bit, 16-bit, 32-bit int and 32-bit float PCM", func(t *testing.T) {
+	t.Run("8-bit, 16-bit, 24-bit, 32-bit int and 32-bit float PCM", func(t *testing.T) {
 		cases := []struct {
 			name   string
 			bits   uint16
@@ -53,6 +79,7 @@ func TestDecodeWAVNative(t *testing.T) {
 		}{
 			{"8-bit", 8, 1, 0.02},
 			{"16-bit", 16, 1, 0.001},
+			{"24-bit", 24, 1, 0.0001},
 			{"32-bit int", 32, 1, 0.0001},
 			{"32-bit float", 32, 3, 0.0001},
 		}
@@ -67,6 +94,24 @@ func TestDecodeWAVNative(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("an odd chunk before the samples is skipped with its pad byte", func(t *testing.T) {
+		plain := createCustomWAV(16000, 1, 16, 1, samples)
+		want, _, err := DecodeWAVNative(bytes.NewReader(plain))
+		require.NoError(t, err)
+		const riffHeader = 12
+		wav := append([]byte(nil), plain[:riffHeader]...)
+		wav = append(wav, 'L', 'I', 'S', 'T', 3, 0, 0, 0, 'a', 'b', 'c', 0)
+		wav = append(wav, plain[riffHeader:]...)
+		got, _, err := DecodeWAVNative(bytes.NewReader(wav))
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("an unknown sample size is an error, not silence", func(t *testing.T) {
+		_, _, err := DecodeWAVNative(bytes.NewReader(createCustomWAV(16000, 1, 12, 1, nil)))
+		assert.ErrorContains(t, err, "12 bits per sample")
 	})
 
 	t.Run("stereo is averaged to mono", func(t *testing.T) {
@@ -96,7 +141,7 @@ func TestDecodeWAVNative(t *testing.T) {
 		wav := createCustomWAV(16000, 1, 16, 1, []float32{0.1, 0.2, 0.3, 0.4})
 		pcm, _, err := DecodeWAVNative(bytes.NewReader(wav[:len(wav)-4]))
 		require.NoError(t, err)
-		assert.Len(t, pcm, 4) // data buffer is zero-padded to its declared size
+		assert.InDeltaSlice(t, []float32{0.1, 0.2}, pcm, 0.001, "no silence for what is missing")
 	})
 
 	t.Run("empty data chunk yields no samples", func(t *testing.T) {

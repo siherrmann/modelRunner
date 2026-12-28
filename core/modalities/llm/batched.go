@@ -16,11 +16,11 @@ import (
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/gpuer/core/spec/tree"
 
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
-	"github.com/siherrmann/modelrunner/core/membytes"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 

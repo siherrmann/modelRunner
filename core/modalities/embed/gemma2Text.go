@@ -6,8 +6,8 @@ import (
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // gemma2Layer holds the device weights of one EmbeddingGemma 2 encoder layer.

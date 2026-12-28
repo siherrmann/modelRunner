@@ -134,6 +134,19 @@ func TestNetwork_Gradients(t *testing.T) {
 	n, _ := NewNetwork(NewCPU(), m, 1, false)
 	_, _, err := n.Gradients()
 	assert.Error(t, err)
+	t.Run("reports whichever device operation fails", func(t *testing.T) {
+		m, err := NewMLP(smallSpec(model.TABULAR_REGRESSION, model.TABULAR_ACT_RELU, 1), 1)
+		require.NoError(t, err)
+		requireEveryFailureReported(t, func(dev Device) error {
+			n, err := NewNetwork(dev, m, 1, true)
+			if err != nil {
+				return err
+			}
+			defer n.Close()
+			_, _, err = n.Gradients()
+			return err
+		})
+	})
 }
 
 func TestNetwork_CopyTo(t *testing.T) {
@@ -154,6 +167,17 @@ func TestNetwork_Predict(t *testing.T) {
 	for _, v := range p {
 		assert.True(t, v > 0 && v < 1)
 	}
+	t.Run("reports whichever device operation fails", func(t *testing.T) {
+		requireEveryFailureReported(t, func(dev Device) error {
+			n, err := NewNetwork(dev, m, 2, false)
+			if err != nil {
+				return err
+			}
+			defer n.Close()
+			_, err = n.Predict(m, randRows(3, 3, 1))
+			return err
+		})
+	})
 }
 
 func TestNetwork_Close(t *testing.T) {

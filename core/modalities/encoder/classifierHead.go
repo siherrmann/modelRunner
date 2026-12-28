@@ -6,9 +6,9 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"sync"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // ClassifierHead is a small linear head on top of an encoder's [CLS]

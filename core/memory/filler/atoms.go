@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 	"github.com/siherrmann/modelrunner/core/memory/store"
 )

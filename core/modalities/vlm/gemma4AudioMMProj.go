@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Gemma4AudioMMProjMapping is the canonical(HF) -> stored(mmproj GGUF)

@@ -4,7 +4,7 @@ import (
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // AddLoRA appends the low-rank adapter branch of one projection,

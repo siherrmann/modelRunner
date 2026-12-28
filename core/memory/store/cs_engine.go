@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/lsm"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 

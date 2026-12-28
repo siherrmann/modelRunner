@@ -8,9 +8,9 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/agg"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/page"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 

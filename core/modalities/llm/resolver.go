@@ -6,9 +6,9 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TODO: add comment

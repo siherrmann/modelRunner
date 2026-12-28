@@ -5,7 +5,7 @@ package store
 import (
 	"syscall"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // processAlive reports whether a process with this pid exists (a stale LOCK file left by a crashed process names a dead pid).

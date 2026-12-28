@@ -5,7 +5,7 @@ import (
 	"runtime"
 
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The audio front end on the compiled path (plan platform-unification T6d, migration B1): the log-mel pipeline and the resampler

@@ -6,7 +6,7 @@ import (
 	"os"
 	"syscall"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // openDirectFile opens path with ordinary buffered I/O (no unbuffered mode is wired up on this platform).

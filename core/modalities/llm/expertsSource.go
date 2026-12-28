@@ -8,10 +8,10 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // expertSource is a checkpoint seen as routed experts. Whatever tensors it keeps them in, every expert consists of the same parts, and the store

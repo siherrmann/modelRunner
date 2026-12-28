@@ -5,9 +5,9 @@ import (
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // PerLayerEmbedder manages the auxiliary Per-Layer Embedding tables (PLE) introduced in

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // QuantizeF32ToQ4_1Blocks quantizes src (a whole number of 32-value blocks) to ggml block_q4_1 into dst

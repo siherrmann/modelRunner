@@ -36,6 +36,14 @@ func TestLoadedModel_Close(t *testing.T) {
 		lm.Close() // repeatable: cleanups already ran
 		assert.Equal(t, []int{2, 1}, order)
 	})
+	t.Run("releases the pipeline", func(t *testing.T) {
+		lm := tinyModel(t, llm.NewSharedWeightArena())
+		var live error
+		lm.OnClose(func() { live = lm.Pipe.ClaimArena(context.Background()) })
+		lm.Close()
+		assert.NoError(t, live, "the cleanups run on a live pipeline")
+		assert.ErrorIs(t, lm.Pipe.ClaimArena(context.Background()), llm.ErrRunnerClosed)
+	})
 }
 
 func TestLoadedModel_OnClose(t *testing.T) {
@@ -98,6 +106,11 @@ func TestLoadedModel_stopPromote(t *testing.T) {
 // failing load initialises the GPU backend, which can keep the test process
 // alive, so it must not run in the default unit run.
 func TestLoadModelAtFloor(t *testing.T) {
+	t.Run("an unknown KV offload is refused before anything is loaded", func(t *testing.T) {
+		lm, err := LoadModelAtFloor(context.Background(), model.Model{ID: "x", Path: "x.gguf", KVOffload: "tape"}, llm.NewSharedWeightArena(), nil, "")
+		assert.ErrorContains(t, err, "failed to load x.gguf")
+		assert.Nil(t, lm)
+	})
 	if os.Getenv("CODER_E2E") != "1" {
 		t.Skip("set CODER_E2E=1 to run hardware-bound model loads")
 	}

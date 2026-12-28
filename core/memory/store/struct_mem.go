@@ -7,7 +7,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/graph/affinity"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 

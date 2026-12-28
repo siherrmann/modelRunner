@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/core/fp16"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Content WAL of store/2 (memory V2, W4.3; design 3.4, plan 3A.4, measurement baseline/W4-0-measure.md).

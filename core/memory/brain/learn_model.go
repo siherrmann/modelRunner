@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/siherrmann/gpuer"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/core/learn/adapter"
 	"github.com/siherrmann/gpuer/core/learn/gate"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/worker"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/finetune"

@@ -3,7 +3,7 @@ package image
 import (
 	"errors"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // This file is a bit-exact port of the libjpeg / libjpeg-turbo decode path that

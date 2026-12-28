@@ -9,9 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/seglog"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 

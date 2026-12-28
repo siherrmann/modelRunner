@@ -5,7 +5,7 @@ import (
 	"math/rand"
 	"strings"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // needle.go: synthetic data of the endless-memory evaluation: unguessable personal facts stated inside a long realistic conversation,

@@ -29,9 +29,9 @@ import (
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Qwen4Config carries the Qwen4 architecture facts of one dispatch.

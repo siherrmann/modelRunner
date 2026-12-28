@@ -80,7 +80,7 @@ func ExtractSymbols(name, src string) *FileSymbols {
 		_ = printer.Fprint(&sb, fset, &ast.FuncDecl{Recv: fd.Recv, Name: fd.Name, Type: fd.Type})
 		s.Sig = strings.Join(strings.Fields(sb.String()), " ")
 		if len(s.Sig) > 140 {
-			s.Sig = s.Sig[:140] + "..."
+			s.Sig = cutRunes(s.Sig, 140) + "..."
 		}
 		if fd.Doc != nil {
 			s.Doc = firstSentence(fd.Doc.Text())
@@ -129,10 +129,7 @@ func firstSentence(s string) string {
 	if i := strings.Index(s, ". "); i > 0 {
 		s = s[:i+1]
 	}
-	if len(s) > 160 {
-		s = s[:160]
-	}
-	return s
+	return cutRunes(s, 160)
 }
 
 // SymRef is a symbol with the source it lives in.

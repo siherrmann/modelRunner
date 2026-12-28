@@ -3,8 +3,8 @@ package vlm
 import (
 	"fmt"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/model"
 )
 

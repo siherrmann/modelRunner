@@ -5,8 +5,8 @@ import (
 	"sync/atomic"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // lazyWeightIDs hands out the unique pseudo addresses of lazy weights. They start

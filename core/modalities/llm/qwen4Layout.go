@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 

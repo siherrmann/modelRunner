@@ -7,10 +7,10 @@ import (
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // NemoChonk (Mistral 5 Nano): a hybrid of gated delta products (a linear recurrence) and full attention in which

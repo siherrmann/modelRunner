@@ -5,8 +5,8 @@ import (
 	"strings"
 
 	"github.com/siherrmann/gpuer/core/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/core/vec"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 

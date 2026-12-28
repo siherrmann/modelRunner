@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/modelrunner/core/memory/models"
@@ -228,4 +229,83 @@ func (w wordTok) Decode(toks []int32) (string, error) {
 		ws[i] = w.v.str[t-1000]
 	}
 	return strings.Join(ws, " "), nil
+}
+
+func TestCaller_text(t *testing.T) {
+	t.Run("tokens that cannot be decoded give no text", func(t *testing.T) {
+		assert.Empty(t, (&Caller{Tok: brokenTok{}}).text([]int32{1}))
+	})
+}
+
+func TestView_GlobalIndex(t *testing.T) {
+	t.Run("only with the structure on", func(t *testing.T) {
+		off, on := newTeamView(t, toyDocs, nil, false), newTeamView(t, toyDocs, nil, true)
+		assert.Nil(t, off.GlobalIndex())
+		assert.Same(t, on.Mem.Global(), on.GlobalIndex())
+	})
+}
+
+func TestView_UserIndex(t *testing.T) {
+	t.Run("only with the structure on", func(t *testing.T) {
+		off, on := newTeamView(t, nil, nil, false), newTeamView(t, nil, nil, true)
+		assert.Nil(t, off.UserIndex())
+		assert.Same(t, on.UserMem, on.UserIndex())
+	})
+}
+
+func TestView_GroupSides(t *testing.T) {
+	v := newTeamView(t, nil, map[string]string{"a": "text"}, true)
+	t.Run("the acting group", func(t *testing.T) {
+		gs := v.GroupSides()
+		require.Len(t, gs, 1)
+		assert.Equal(t, "group:team", gs[0].PID)
+	})
+	t.Run("a group the request does not act as or that does not exist is left out", func(t *testing.T) {
+		w := v.View
+		w.Acting = []string{"group:other"}
+		assert.Empty(t, w.GroupSides())
+	})
+	t.Run("without a request context there is no group", func(t *testing.T) {
+		w := v.View
+		w.Ctx = nil
+		assert.Empty(t, w.GroupSides())
+	})
+}
+
+func TestView_HasStored(t *testing.T) {
+	t.Run("nothing anywhere", func(t *testing.T) { assert.False(t, newTeamView(t, nil, nil, false).HasStored()) })
+	t.Run("only the group has a document", func(t *testing.T) {
+		v := newTeamView(t, nil, map[string]string{"a": "text"}, false)
+		assert.True(t, v.HasStored())
+		v.Acting = nil
+		assert.False(t, v.HasStored())
+	})
+	t.Run("only the user has a history", func(t *testing.T) {
+		v := newTeamView(t, nil, nil, false)
+		v.say(t, "hello")
+		assert.True(t, v.HasStored())
+	})
+}
+
+func TestView_StreamLog(t *testing.T) {
+	t.Run("no stream", func(t *testing.T) { assert.Nil(t, View{}.StreamLog()) })
+}
+
+func TestView_StreamBlockTokens(t *testing.T) {
+	v := newTeamView(t, nil, nil, false)
+	v.say(t, "one")
+	two := v.say(t, "two")
+	t.Run("the tokens of the block", func(t *testing.T) {
+		toks, ok := v.StreamBlockTokens(models.Result{Ref: two, Kind: models.User})
+		require.True(t, ok)
+		require.Len(t, toks, models.StreamBlockTokens)
+		assert.Equal(t, v.enc(t, "two")[0], toks[0])
+	})
+	t.Run("a block of another scope or outside the log", func(t *testing.T) {
+		_, ok := v.StreamBlockTokens(models.Result{Ref: two, Kind: models.Global})
+		assert.False(t, ok)
+		v.Stream.Log = v.Stream.Log[:models.StreamBlockTokens+5]
+		_, ok = v.StreamBlockTokens(models.Result{Ref: two, Kind: models.User})
+		assert.False(t, ok)
+	})
 }

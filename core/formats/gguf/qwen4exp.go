@@ -6,8 +6,8 @@ import (
 	"math"
 	"strings"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // GGUFs of Qwen4 (llama.cpp architecture "qwen4exp"). An ordinary one has every tensor in a ggml type of its own. The

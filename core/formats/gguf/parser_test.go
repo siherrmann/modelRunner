@@ -595,6 +595,13 @@ func Test_tensorSizeInBytes(t *testing.T) {
 		_, err := tensorSizeInBytes(32, 999)
 		assert.ErrorContains(t, err, "unknown/unsupported")
 	})
+	t.Run("MXFP4 stores 32 elements in 17 bytes", func(t *testing.T) {
+		got, err := tensorSizeInBytes(64, 39)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(34), got)
+		_, err = tensorSizeInBytes(33, 39)
+		assert.ErrorContains(t, err, "multiple of 32")
+	})
 }
 
 func TestReader_GetMetadataString(t *testing.T) {

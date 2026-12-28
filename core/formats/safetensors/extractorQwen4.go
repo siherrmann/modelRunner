@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // qwen4TextConfigJSON is the text part of a Qwen4 MoE config.json (text_config of model_type "qwen4_moe").

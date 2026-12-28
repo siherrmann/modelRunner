@@ -1,10 +1,13 @@
 package data_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/siherrmann/modelrunner/core/training/data"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // spEncoder mimics a SentencePiece tokenizer: words are tokens, and every string
@@ -81,4 +84,25 @@ func TestFromTextReportsBoundaryInsideToken(t *testing.T) {
 	if err == nil {
 		t.Fatal("a boundary inside a token must be reported")
 	}
+}
+
+// failingEncoder is a tokenizer that always fails.
+type failingEncoder struct{}
+
+func (failingEncoder) Encode(string, bool, bool) ([]int32, error) {
+	return nil, errors.New("no vocabulary")
+}
+
+func TestFromText(t *testing.T) {
+	t.Run("passes a tokenizer error on", func(t *testing.T) {
+		e, err := data.FromText(failingEncoder{}, false, data.TextSegment{Text: "a"})
+		assert.ErrorContains(t, err, "no vocabulary")
+		assert.Empty(t, e.Tokens)
+	})
+	t.Run("uses the stated weight of a trained segment", func(t *testing.T) {
+		e, err := data.FromText(mergingEncoder{}, false, data.TextSegment{Text: "x", Weight: 9}, data.TextSegment{Text: "y", Train: true, Weight: 0.5})
+		require.NoError(t, err)
+		assert.Equal(t, []int32{'x', 'y'}, e.Tokens)
+		assert.Equal(t, []float32{0, 0.5}, e.Weights)
+	})
 }

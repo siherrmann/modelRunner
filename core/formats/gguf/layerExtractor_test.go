@@ -349,6 +349,24 @@ func TestNewGGUFExtractor(t *testing.T) {
 			}
 		})
 	})
+	t.Run("routed experts with sinks and a rope pattern", func(t *testing.T) {
+		router := func(i string) syntheticTensor {
+			return syntheticTensor{Name: "blk." + i + ".ffn_gate_inp.weight", Dims: []uint64{1}, Data: f32Bytes(1)}
+		}
+		cfg := cfgOf(t, map[string]any{
+			"general.architecture": "flint", "flint.block_count": uint32(3), "flint.feed_forward_length": uint32(40), "flint.leading_dense_block_count": uint32(1),
+			"flint.expert_count": uint32(16), "flint.expert_used_count": uint32(6), "flint.expert_feed_forward_length": uint32(8), "flint.expert_shared_feed_forward_length": uint32(24),
+			"flint.expert_gating_func": uint32(2), "flint.expert_weights_norm": true, "flint.expert_weights_scale": float32(2.5),
+			"flint.attention.rope_pattern": []bool{true, false, true}, "flint.attention.sliding_window_pattern": []bool{true, false, true},
+		}, []syntheticTensor{router("0"), router("2"), {Name: "blk.0.attn_sinks.weight", Dims: []uint64{1}, Data: f32Bytes(1)}})
+		assert.Equal(t, [4]uint32{16, 6, 8, 24}, [4]uint32{cfg.RoutedExperts, cfg.RoutedExpertsUsed, cfg.RoutedExpertFF, cfg.SharedExpertFF})
+		assert.True(t, cfg.RouterSigmoid && cfg.RouterRenorm && cfg.HasAttnSinks)
+		assert.Equal(t, float32(2.5), cfg.RouterScale)
+		assert.Equal(t, []bool{false, false, true}, cfg.LayerIsMoE, "a leading dense block and a block without a router are dense")
+		assert.Equal(t, []uint32{40, 40, 24}, cfg.LayerIntermediateDims)
+		assert.Equal(t, []bool{false, true, false}, cfg.LayerNoRoPE)
+		assert.Equal(t, []bool{true, false, true}, cfg.LayerIsSWA)
+	})
 }
 
 func TestGGUFExtractor_Reader(t *testing.T) {
@@ -487,5 +505,59 @@ func TestGGUFExtractor_GetTensorInfo(t *testing.T) {
 		info, ok := ext.GetTensorInfo("nonexistent")
 		assert.False(t, ok)
 		assert.Equal(t, formats.TensorInfo{}, info)
+	})
+}
+
+func Test_readInklingConfig(t *testing.T) {
+	meta := func(more map[string]any) map[string]any {
+		m := map[string]any{
+			"general.architecture": "inkling2", "inkling2.block_count": uint32(2), "inkling2.embedding_length": uint32(64),
+			"inkling2.attention.head_count": []uint32{4, 8}, "inkling2.attention.head_count_kv": []uint32{2, 4}, "inkling2.attention.key_length": uint32(16),
+			"inkling2.vocab_size": uint32(128), "inkling2.vocab_size_unpadded": uint32(100),
+			"inkling2.expert_count": uint32(4), "inkling2.expert_used_count": uint32(2), "inkling2.expert_feed_forward_length": uint32(96),
+			"inkling2.attn_res.block_size": uint32(6), "inkling2.shortconv.l_cache": uint32(4), "inkling2.attention.relative_length": uint32(12),
+			"inkling2.attention.relative_extent": uint32(1024), "inkling2.attention.qk_clip": float32(1.5), "inkling2.attention.relative_clip": float32(2.5),
+			"inkling2.attention.log_scale_floor": uint32(3), "inkling2.attention.log_scale_alpha": float32(0.25),
+			"inkling2.activation.situ_beta": float32(5), "inkling2.activation.situ_linear_beta": float32(7),
+		}
+		for k, v := range more {
+			m[k] = v
+		}
+		return m
+	}
+	want := formats.InklingConfig{
+		BlockSize: 6, ConvKernel: 4, RelLength: 12, RelExtent: 1024, QKClip: 1.5, RelClip: 2.5, LogFloor: 3, LogAlpha: 0.25,
+		SituBeta: 5, SituLinBeta: 7, VocabPadded: 128, VocabUnpadded: 100,
+	}
+	t.Run("reads every key", func(t *testing.T) {
+		assert.Equal(t, &want, readInklingConfig(parseSynthetic(t, meta(nil), nil), "inkling2"))
+	})
+	t.Run("accepts the log scale floor as a float", func(t *testing.T) {
+		c := want
+		c.LogFloor = 0.5
+		assert.Equal(t, &c, readInklingConfig(parseSynthetic(t, meta(map[string]any{"inkling2.attention.log_scale_floor": float32(0.5)}), nil), "inkling2"))
+	})
+	t.Run("reads the looped core", func(t *testing.T) {
+		c := want
+		c.Loop, c.LoopStart, c.LoopEnd, c.LoopPass, c.GateRank = true, 1, 2, 3, 8
+		assert.Equal(t, &c, readInklingConfig(parseSynthetic(t, meta(map[string]any{
+			"inkling2.loop.start": uint32(1), "inkling2.loop.end": uint32(2), "inkling2.loop.count": uint32(3), "inkling2.loop.gate_rank": uint32(8),
+		}), nil), "inkling2"))
+	})
+	t.Run("shapes the model config", func(t *testing.T) {
+		matrix := func(name string, rows int) syntheticTensor {
+			return syntheticTensor{Name: name, Dims: []uint64{64, uint64(rows)}, Data: make([]byte, 4*64*rows)}
+		}
+		cfg := cfgOf(t, meta(nil), []syntheticTensor{ // the projections state the heads: rows / 16
+			matrix("blk.0.attn_q.weight", 64), matrix("blk.0.attn_k.weight", 32), matrix("blk.1.attn_q.weight", 128), matrix("blk.1.attn_k.weight", 64),
+		})
+		assert.Equal(t, &want, cfg.Inkling)
+		assert.Equal(t, uint32(100), cfg.VocabularySize, "the real vocabulary, not the padded rows")
+		assert.Equal(t, [2]uint32{4, 2}, [2]uint32{cfg.HeadCount, cfg.KVHeadCount}, "the heads of the first layer")
+		assert.Equal(t, []uint32{4, 8}, cfg.LayerHeadCounts)
+		assert.Equal(t, []uint32{2, 4}, cfg.LayerKVHeadCounts)
+		assert.True(t, cfg.RouterSigmoid && cfg.RouterRenorm)
+		assert.Equal(t, uint32(96), cfg.IntermediateDim)
+		assert.Equal(t, []uint32{96, 96}, cfg.LayerIntermediateDims)
 	})
 }

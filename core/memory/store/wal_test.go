@@ -453,7 +453,7 @@ func TestReplayNeverLinks(t *testing.T) {
 		"blockIndex": true, "Flush": true, "Settle": true, "Scope": true, "Manager": true}
 	allowedImport := map[string]bool{"errors": true, "fmt": true, "sort": true, "sync": true, "io/fs": true, "path/filepath": true, "os": true, "strconv": true, "strings": true,
 		"github.com/siherrmann/gpuer/storage/seglog": true, "github.com/siherrmann/gpuer/storage/lsm": true, "github.com/siherrmann/modelrunner/core/memory/models": true,
-		"github.com/siherrmann/modelrunner/core/intconv": true}
+		"github.com/siherrmann/gpuer/core/intconv": true}
 	for _, f := range []string{"wal.go", "wal_replay.go", "format.go"} {
 		fset := token.NewFileSet()
 		af, err := parser.ParseFile(fset, f, nil, 0)

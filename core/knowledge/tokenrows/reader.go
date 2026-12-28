@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/siherrmann/modelrunner/core/membytes"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
 )
 

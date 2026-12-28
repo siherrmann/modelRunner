@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
+	"github.com/siherrmann/modelrunner/core/modalities/llm/llmtest"
 	"github.com/siherrmann/modelrunner/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -321,6 +322,24 @@ func TestManager_ActivateModel(t *testing.T) {
 		require.NoError(t, m.ActivateModel(ctx, "b"))
 		assert.EqualValues(t, 2, m.seq.Load(), "a no-op selection does not bump it")
 	})
+	t.Run("a model that is switched back to continues from its parked prefix", func(t *testing.T) {
+		paths := map[string]string{"a": llmtest.WriteTinyQwen35GGUF(t, tinyLayers, 3), "b": llmtest.WriteTinyQwen35GGUF(t, tinyLayers, 4)}
+		m := newTestManager(t, Options{Logf: (&logRec{}).logf, Loader: func(c context.Context, p model.Model, arena *llm.SharedWeightArena, pk *llm.ParkedKV) (*LoadedModel, error) {
+			return tinyLoaded(c, p, paths[p.ID], arena, pk)
+		}})
+		prompt := []int32{4, 5, 6, 7, 4, 5, 6, 7, 5}
+		require.NoError(t, m.ActivateModel(ctx, "a"))
+		first := m.loaded["a"]
+		assert.Zero(t, generate(t, first, prompt...).CachedTokens)
+		require.NoError(t, m.ActivateModel(ctx, "b"))
+		assert.ErrorIs(t, first.Pipe.ClaimArena(ctx), llm.ErrRunnerClosed, "the previous pipeline is released")
+		assert.Contains(t, m.parked, "a")
+		m.loaded["b"].promoting.Wait()
+		assert.Equal(t, tinyLayers, m.loaded["b"].Pipe.ResidencePlan().NumResident, "the arena was handed on")
+		require.NoError(t, m.ActivateModel(ctx, "a"))
+		assert.NotContains(t, m.parked, "a")
+		assert.Positive(t, generate(t, m.loaded["a"], append(prompt, 6, 7, 5)...).CachedTokens)
+	})
 }
 
 func TestManager_setLastErr(t *testing.T) {
@@ -542,6 +561,37 @@ func TestManager_promote(t *testing.T) {
 		assert.Empty(t, rec.all())
 		assert.NoError(t, lm.promoteCtx.Err())
 	})
+	t.Run("grows a model from its floor to full residency", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		lm := tinyModel(t, m.arena)
+		require.Less(t, lm.Pipe.ResidencePlan().NumResident, tinyLayers)
+		m.promote(0, lm)
+		assert.Equal(t, tinyLayers, lm.Pipe.ResidencePlan().NumResident)
+		assert.True(t, rec.has(fmt.Sprintf("promoted to %d/%d layers resident", tinyLayers, tinyLayers)))
+		assert.False(t, rec.has("fit in VRAM"))
+	})
+	t.Run("an arena that is too small leaves the rest streaming and says so", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		lm := tinyModel(t, m.arena)
+		m.arena.SetMaxBytes(1 << 20)
+		floor := lm.Pipe.ResidencePlan().NumResident
+		m.promote(0, lm)
+		n := lm.Pipe.ResidencePlan().NumResident
+		assert.Equal(t, floor, n, "the cold layers of the toy are one arena chunk, which does not fit")
+		assert.True(t, rec.has(fmt.Sprintf("only %d of %d layers fit in VRAM -- the remaining %d stream", n, tinyLayers, tinyLayers-n)))
+	})
+	t.Run("an arena another model holds is logged and leaves the floor", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		owner, lm := tinyModel(t, m.arena), tinyModel(t, m.arena)
+		require.NoError(t, owner.Pipe.ClaimArena(context.Background()))
+		floor := lm.Pipe.ResidencePlan().NumResident
+		m.promote(0, lm)
+		assert.True(t, rec.has("claim arena"))
+		assert.Equal(t, floor, lm.Pipe.ResidencePlan().NumResident)
+	})
 }
 
 func TestManager_park(t *testing.T) {
@@ -552,10 +602,69 @@ func TestManager_park(t *testing.T) {
 		assert.Empty(t, m.parked)
 		assert.Empty(t, rec.all())
 	})
-	// SEAM: the eviction in park (parkedBudgetBytes, drop the entry with the
-	// fewest tokens, never the just-parked id) needs lm.Pipe.ParkKV()
-	// to return a ParkedKV, i.e. a real runner. It needs a seam (for example a
-	// parkKV func field on Manager or LoadedModel) to be tested hermetically.
+	t.Run("a model without a cached prefix parks nothing", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		m.park("a", tinyModel(t, m.arena))
+		assert.Empty(t, m.parked)
+		assert.Empty(t, rec.all())
+	})
+	t.Run("keeps the cached prefix and logs it", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		lm := tinyModel(t, m.arena)
+		generate(t, lm, 4, 5, 6, 7, 4, 5)
+		m.park("a", lm)
+		require.Contains(t, m.parked, "a")
+		assert.GreaterOrEqual(t, m.parked["a"].Tokens(), 6)
+		assert.Positive(t, m.parked["a"].Bytes())
+		assert.True(t, rec.has(fmt.Sprintf("parked a KV cache: %d cached tokens", m.parked["a"].Tokens())))
+	})
+	t.Run("a cache that cannot be read is logged and dropped", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		lm := tinyModel(t, m.arena)
+		generate(t, lm, 4, 5, 6, 7)
+		useDriver(t, lm, memDriver{syncErr: assert.AnError})
+		m.park("a", lm)
+		assert.Empty(t, m.parked)
+		assert.True(t, rec.has("could not park a KV cache: "+assert.AnError.Error()))
+	})
+	t.Run("above the budget the caches with the fewest tokens go, never the new one", func(t *testing.T) {
+		m := newTestManager(t, Options{Logf: (&logRec{}).logf})
+		short, long, fresh := tinyModel(t, m.arena), tinyModel(t, m.arena), tinyModel(t, m.arena)
+		generate(t, fresh, 4, 5)
+		generate(t, short, 4, 5, 6, 7)
+		generate(t, long, 4, 5, 6, 7, 4, 5, 6, 7, 5, 5)
+		m.park("short", short)
+		m.park("long", long)
+		s, l := m.parked["short"], m.parked["long"]
+		require.Less(t, s.Tokens(), l.Tokens())
+		// the entries share two real copies: ten short ones and as many long ones as the budget still holds
+		m.parked = map[string]*llm.ParkedKV{}
+		total := int64(0)
+		for i := 0; i < 10; i++ {
+			m.parked[fmt.Sprintf("short%d", i)] = s
+			total += s.Bytes()
+		}
+		longs := 0
+		for ; total+l.Bytes() <= parkedBudgetBytes; longs++ {
+			m.parked[fmt.Sprintf("long%d", longs)] = l
+			total += l.Bytes()
+		}
+		m.park("fresh", fresh)
+		require.Contains(t, m.parked, "fresh")
+		assert.Less(t, m.parked["fresh"].Tokens(), s.Tokens(), "the new cache is the smallest one and still stays")
+		left, bytes := map[string]int{}, int64(0)
+		for id, p := range m.parked {
+			left[strings.TrimRight(id, "0123456789")]++
+			bytes += p.Bytes()
+		}
+		assert.LessOrEqual(t, bytes, int64(parkedBudgetBytes))
+		assert.Equal(t, longs, left["long"])
+		assert.Less(t, left["short"], 10)
+		assert.Positive(t, left["short"], "no more is dropped than needed")
+	})
 }
 
 func TestManager_startPromote(t *testing.T) {
@@ -608,6 +717,36 @@ func TestManager_sizeArenaFor(t *testing.T) {
 		assert.Same(t, arena, m.arena)
 		assert.Equal(t, before, m.arena.Size())
 		assert.Empty(t, rec.all())
+	})
+	t.Run("a driver that does not report its memory leaves the arena alone", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		m.sizeArenaFor(tinyModel(t, m.arena))
+		assert.Empty(t, rec.all())
+	})
+	t.Run("a model that fits is planned fully resident next to the small models", func(t *testing.T) {
+		rec := &logRec{}
+		small := []llm.VRAMSmall{{Name: "embedder", Bytes: 1 << 30}, {Name: "entities", Bytes: 2 << 30, Loaded: true}}
+		m := newTestManager(t, Options{Logf: rec.logf, VRAMSafetyMB: 512, SmallModels: func() []llm.VRAMSmall { return small }})
+		lm := tinyModel(t, m.arena)
+		lm.KVBudgetBytes = 1 << 40 // the ceiling; the pool of the model is much smaller
+		useDriver(t, lm, memDriver{free: 12 << 30, total: 16 << 30})
+		m.sizeArenaFor(lm)
+		require.Len(t, rec.all(), 1)
+		line := rec.all()[0]
+		assert.Contains(t, line, "free 12.00 of 16.00 GB, safety 0.50 GB")
+		assert.Contains(t, line, "embedder 1.00 GB reserved, entities 2.00 GB loaded")
+		assert.Contains(t, line, fmt.Sprintf("%d/%d layers resident", tinyLayers, tinyLayers))
+		assert.Contains(t, line, "weight arena capped at 0.06 GB", "the arena never gets less than 64 MB")
+	})
+	t.Run("a card without room is a warning and the smallest arena", func(t *testing.T) {
+		rec := &logRec{}
+		m := newTestManager(t, Options{Logf: rec.logf})
+		lm := tinyModel(t, m.arena)
+		useDriver(t, lm, memDriver{free: 1 << 20, total: 16 << 30})
+		m.sizeArenaFor(lm)
+		assert.True(t, rec.has("⚠️ [Switch] "+llm.ErrVRAMPlan.Error()))
+		assert.True(t, rec.has("weight arena capped at 0.06 GB"))
 	})
 }
 

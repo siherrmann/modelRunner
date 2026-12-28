@@ -5,7 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // recurrentRegionIO moves one sequence region of a recurrent model's state between the device pools and host

@@ -6,8 +6,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 func main() {

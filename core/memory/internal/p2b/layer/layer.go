@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Source is one ingested document (file) with its aggregate statistics.
@@ -204,6 +204,9 @@ func (l *Layer) resolve(s *Source, ref string) (string, bool) {
 
 // OutRefs aggregates, for directory p (subtree), how often its sources name other directories.
 func (l *Layer) OutRefs(p string) []DirRef {
+	if l.Dirs[p] == nil {
+		return nil
+	}
 	cnt := map[string]int{}
 	dom, domN := "", 0
 	for e, n := range l.Dirs[p].Ext {

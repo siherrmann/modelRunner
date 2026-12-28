@@ -34,6 +34,10 @@ func (s ModelSummarizer) Summarize(parts []string) (string, error) {
 	words := 0
 	for _, p := range parts {
 		w := strings.Fields(p)
+		if words == 0 && len(w) > 900 { // a single long passage: its start
+			w = w[:900]
+			p = strings.Join(w, " ")
+		}
 		if words+len(w) > 900 {
 			break
 		}
@@ -51,7 +55,7 @@ func (s ModelSummarizer) Summarize(parts []string) (string, error) {
 	if r == "" { // the model reasoned instead of summarising: keep the start of the group so the unit still carries its words
 		r = strings.Join(strings.Fields(parts[0]), " ")
 		if len(r) > 300 {
-			r = r[:300]
+			r = strings.ToValidUTF8(r[:300], "") // a character may be cut at the end
 		}
 	}
 	if s.FactLines {

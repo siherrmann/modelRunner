@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/core/vec"
-	"github.com/siherrmann/modelrunner/core/intconv"
 
 	"github.com/siherrmann/modelrunner/core/memory/eval"
 	"github.com/siherrmann/modelrunner/core/memory/models"

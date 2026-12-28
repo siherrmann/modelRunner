@@ -9,10 +9,10 @@ import (
 	"strings"
 
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // vrambudget.go (baseline/StreamAttn-report.md, part 2): the ONE rule that decides how much of the largest model lives in VRAM.

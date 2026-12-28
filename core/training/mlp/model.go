@@ -46,24 +46,27 @@ func NewMLP(spec model.TabularSpec, seed int64) (*MLP, error) {
 	return m, nil
 }
 
-// FitStandardization sets Mean/Std from rows (constant features get Std 1).
+// FitStandardization sets Mean/Std from the finite values of rows (constant features get Std 1).
 func (m *MLP) FitStandardization(x [][]float32) {
-	n := float64(len(x))
-	if n == 0 {
+	if len(x) == 0 {
 		return
 	}
 	for j := 0; j < m.Spec.Inputs; j++ {
-		var s, ss float64
+		var s, ss, n float64
 		for _, r := range x {
-			s += float64(r[j])
+			if v := float64(r[j]); finite(v) {
+				s += v
+				n++
+			}
 		}
-		mean := s / n
+		mean := s / max(n, 1)
 		for _, r := range x {
-			d := float64(r[j]) - mean
-			ss += d * d
+			if v := float64(r[j]); finite(v) {
+				ss += (v - mean) * (v - mean)
+			}
 		}
-		sd := math.Sqrt(ss / n)
-		if sd < 1e-12 || math.IsNaN(sd) {
+		sd := math.Sqrt(ss / max(n, 1))
+		if sd < 1e-12 {
 			sd = 1
 		}
 		m.Mean[j], m.Std[j] = float32(mean), float32(sd)
@@ -77,13 +80,16 @@ func (m *MLP) Standardize(x [][]float32, dst []float32) {
 	for i, r := range x {
 		for j := 0; j < in; j++ {
 			v := (r[j] - m.Mean[j]) / m.Std[j]
-			if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			if !finite(float64(v)) {
 				v = 0
 			}
 			dst[i*in+j] = v
 		}
 	}
 }
+
+// finite reports whether v is neither NaN nor an infinity.
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // Params returns the total number of trainable parameters.
 func (m *MLP) Params() int {

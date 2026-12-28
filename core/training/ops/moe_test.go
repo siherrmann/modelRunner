@@ -7,6 +7,8 @@ import (
 	"github.com/siherrmann/modelrunner/core/training/internal/gradcheck"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func denseW(rng *rand.Rand, std float64, out, in int) ops.Weight {
@@ -62,4 +64,62 @@ func TestMoETokenIndependence(t *testing.T) {
 			t.Fatalf("token 2 differs when processed alone: %v vs %v", full.Data[2*6+j], solo.Data[j])
 		}
 	}
+}
+
+func TestMoE_Kind(t *testing.T) {
+	t.Run("is moe", func(t *testing.T) {
+		assert.Equal(t, "moe", (&ops.MoE{}).Kind())
+	})
+}
+
+func TestMoE_Forward(t *testing.T) {
+	rng := rand.New(rand.NewSource(24))
+	x := gradcheck.Randn(rng, 1, 3, 6)
+	t.Run("no stated scale means 1", func(t *testing.T) {
+		m := tinyMoE(rng, true, true, 1, true, false)
+		want, _ := m.Forward([]*tensor.T{x})
+		m.Scale = 0
+		got, _ := m.Forward([]*tensor.T{x})
+		assert.Equal(t, want.Data, got.Data)
+	})
+	t.Run("refuses another input width", func(t *testing.T) {
+		requirePanic(t, `moe "moe": input width 5, want 6`, func() { tinyMoE(rng, true, true, 1, false, false).Forward([]*tensor.T{tensor.New(1, 5)}) })
+	})
+	t.Run("refuses missing expert weights", func(t *testing.T) {
+		m := tinyMoE(rng, true, true, 1, false, false)
+		m.Up = m.Up[:3]
+		requirePanic(t, "5/3/5 expert weights for 5 experts", func() { m.Forward([]*tensor.T{x}) })
+	})
+}
+
+func TestMoE_Backward(t *testing.T) {
+	rng := rand.New(rand.NewSource(25))
+	x := gradcheck.Randn(rng, 1, 5, 6)
+	back := func(m *ops.MoE, saved any) []float32 {
+		y, sv := m.Forward([]*tensor.T{x})
+		if saved != nil {
+			sv = nil
+		}
+		return m.Backward(&ops.BackCtx{In: []*tensor.T{x}, Out: y, Saved: sv, NeedIn: []bool{true}}, y)[0].Data
+	}
+	t.Run("skips a gradient nobody needs", func(t *testing.T) {
+		assertNoInputGrad(t, tinyMoE(rng, true, true, 1, false, false), x)
+	})
+	t.Run("routes again when the routing was not kept", func(t *testing.T) {
+		m := tinyMoE(rng, false, true, 1, true, false)
+		assert.Equal(t, back(m, nil), back(m, "drop"))
+	})
+	t.Run("a stopped router gradient is exact where the routing weights are constant", func(t *testing.T) {
+		m := tinyMoE(rng, true, true, 1, true, true)
+		m.TopK = 1 // one renormalised score is always 1
+		gradcheck.Op(t, "stopgrad", m, []*tensor.T{x}, gradcheck.Options{Eps: 1e-3, ATol: 2e-3, RTol: 3e-2, MaxElems: -1})
+	})
+	t.Run("a stopped router gradient misses the routing weights elsewhere", func(t *testing.T) {
+		m := tinyMoE(rng, true, false, 1, false, false)
+		full := back(m, nil)
+		m.RouterStopGrad = true
+		stopped := back(m, nil)
+		require.Len(t, stopped, len(full))
+		assert.NotEqual(t, full, stopped)
+	})
 }

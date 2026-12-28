@@ -8,9 +8,9 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // expertsFormat.go: in which weight format the routed experts live. The rule is the same for every checkpoint and platform: experts keep the format

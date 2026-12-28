@@ -3,7 +3,7 @@ package vlm
 import (
 	"fmt"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // M-RoPE (multimodal rotary position embedding) position assignment for the

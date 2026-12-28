@@ -1,6 +1,10 @@
 package layer
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
 
 func TestLayerBasics(t *testing.T) {
 	l := New()
@@ -30,4 +34,19 @@ func TestLayerBasics(t *testing.T) {
 	if tt := l.TopTerms("app/tier", 3); len(tt) != 3 {
 		t.Fatalf("terms %v", tt)
 	}
+}
+
+func TestLayer_OutRefs(t *testing.T) {
+	l := New()
+	l.AddSource("app/tier/cache.go", "package tier\nimport \"example.com/app/fp16\"\n")
+	l.AddSource("app/fp16/fp16.go", "package fp16\n")
+	t.Run("a directory names the ones it imports", func(t *testing.T) {
+		refs := l.OutRefs("app/tier")
+		if assert.Len(t, refs, 1) {
+			assert.Equal(t, "app/fp16", refs[0].Dir)
+		}
+	})
+	t.Run("an unknown directory names none", func(t *testing.T) {
+		assert.Nil(t, l.OutRefs("app/none"))
+	})
 }

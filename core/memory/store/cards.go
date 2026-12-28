@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // cards.go (W9): the source cards -- the persistent, incremental aggregates behind the overview questions ("how many files are in D", "which directories

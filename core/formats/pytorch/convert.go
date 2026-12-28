@@ -18,10 +18,11 @@ import (
 	"io"
 	"math"
 	"path"
+	"slices"
 	"strings"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // ptDTypeInfo maps a torch storage dtype name (ptStorageRef.DType, e.g.
@@ -148,20 +149,35 @@ func readZipFile(f *zip.File) ([]byte, error) {
 
 // TODO: add comment
 func extractTensorBytes(storage []byte, elemSize int, storageOffset int64, shape, stride []int64) ([]byte, error) {
-	numel := int64(1)
-	for _, s := range shape {
-		numel *= s
+	if len(shape) != len(stride) {
+		return nil, fmt.Errorf("shape %v and stride %v differ in length", shape, stride)
 	}
-	if numel == 0 {
+	if slices.Contains(shape, 0) {
 		return []byte{}, nil
+	}
+	// A damaged file must neither reserve memory nor read outside its storage: the last element has to lie inside before anything is allocated.
+	elems := int64(len(storage) / elemSize)
+	if storageOffset < 0 || storageOffset >= elems {
+		return nil, fmt.Errorf("element %d exceeds storage length %d", storageOffset, len(storage))
+	}
+	numel, last := int64(1), storageOffset
+	for d, s := range shape {
+		if s < 0 || stride[d] < 0 || numel > math.MaxInt64/int64(elemSize)/s {
+			return nil, fmt.Errorf("shape %v with stride %v is not valid", shape, stride)
+		}
+		numel *= s
+		if stride[d] > 0 && s-1 > elems/stride[d] {
+			return nil, fmt.Errorf("shape %v with stride %v exceeds storage length %d", shape, stride, len(storage))
+		}
+		last += (s - 1) * stride[d]
+		if last >= elems {
+			return nil, fmt.Errorf("shape %v with stride %v at element %d exceeds storage length %d", shape, stride, storageOffset, len(storage))
+		}
 	}
 
 	if isContiguous(shape, stride) {
 		start := storageOffset * int64(elemSize)
 		end := start + numel*int64(elemSize)
-		if end > int64(len(storage)) {
-			return nil, fmt.Errorf("contiguous slice [%d:%d] exceeds storage length %d", start, end, len(storage))
-		}
 		out := make([]byte, end-start)
 		copy(out, storage[start:end])
 		return out, nil
@@ -176,9 +192,6 @@ func extractTensorBytes(storage []byte, elemSize int, storageOffset int64, shape
 		}
 		srcStart := srcElem * int64(elemSize)
 		srcEnd := srcStart + int64(elemSize)
-		if srcEnd > int64(len(storage)) {
-			return nil, fmt.Errorf("strided element at storage offset %d exceeds storage length %d", srcStart, len(storage))
-		}
 		dstStart := outPos * int64(elemSize)
 		copy(out[dstStart:dstStart+int64(elemSize)], storage[srcStart:srcEnd])
 

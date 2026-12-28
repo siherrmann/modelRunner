@@ -4,8 +4,8 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // memhead.go (W13): the model side of the memory head (backend.MemoryHead). The head itself (gpuer/core/memhead) lives below llm; llm only

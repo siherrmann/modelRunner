@@ -69,6 +69,19 @@ func TestMLP_FitStandardization(t *testing.T) {
 	m.FitStandardization([][]float32{{1, 5}, {3, 5}})
 	assert.Equal(t, []float32{2, 5}, m.Mean)
 	assert.Equal(t, []float32{1, 1}, m.Std, "constant feature keeps std 1")
+	t.Run("a broken value does not count", func(t *testing.T) {
+		nan, inf := float32(math.NaN()), float32(math.Inf(1))
+		m, err := NewMLP(model.TabularSpec{Inputs: 2, Outputs: 1}, 1)
+		require.NoError(t, err)
+		m.FitStandardization([][]float32{{1, nan}, {nan, inf}, {3, nan}})
+		assert.Equal(t, []float32{2, 0}, m.Mean)
+		assert.Equal(t, []float32{1, 1}, m.Std)
+	})
+	t.Run("without rows keeps what is there", func(t *testing.T) {
+		m.FitStandardization(nil)
+		assert.Equal(t, []float32{2, 5}, m.Mean)
+		assert.Equal(t, []float32{1, 1}, m.Std)
+	})
 }
 
 func TestMLP_Standardize(t *testing.T) {
@@ -77,6 +90,15 @@ func TestMLP_Standardize(t *testing.T) {
 	dst := make([]float32, 4)
 	m.Standardize([][]float32{{3, 1}, {float32(math.NaN()), float32(math.Inf(1))}}, dst)
 	assert.Equal(t, []float32{1, 1, 0, 0}, dst, "non-finite inputs become the mean")
+}
+
+func Test_finite(t *testing.T) {
+	t.Run("a number is", func(t *testing.T) { assert.True(t, finite(-1.5)) })
+	t.Run("NaN and the infinities are not", func(t *testing.T) {
+		assert.False(t, finite(math.NaN()))
+		assert.False(t, finite(math.Inf(1)))
+		assert.False(t, finite(math.Inf(-1)))
+	})
 }
 
 func TestMLP_Params(t *testing.T) {
@@ -91,6 +113,12 @@ func TestMLP_Clone(t *testing.T) {
 	c.Spec.Hidden[0] = 99
 	assert.NotEqual(t, float32(99), m.W[0][0])
 	assert.Equal(t, 5, m.Spec.Hidden[0])
+	t.Run("copies the metadata", func(t *testing.T) {
+		m.Meta["features"] = "a"
+		c := m.Clone()
+		c.Meta["features"] = "b"
+		assert.Equal(t, "a", m.Meta["features"])
+	})
 }
 
 func TestOutputTransform(t *testing.T) {

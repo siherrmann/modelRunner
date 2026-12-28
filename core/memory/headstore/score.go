@@ -10,8 +10,8 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/modelrunner/core/media/text"
-	"github.com/siherrmann/modelrunner/core/membytes"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
 )
 

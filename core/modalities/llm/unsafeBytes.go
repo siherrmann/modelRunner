@@ -1,7 +1,7 @@
 package llm
 
 import (
-	"github.com/siherrmann/modelrunner/core/membytes"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // TODO: add comment

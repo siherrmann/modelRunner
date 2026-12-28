@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // weightFormat.go: THE rule that decides in which format a weight lives in device memory (baseline/WeightFormats-report.md).

@@ -227,7 +227,7 @@ func Test_corpus2Root(t *testing.T) {
 	t.Run("the parent of the repository", func(t *testing.T) {
 		env := NewEnv(nil)
 		env.Opts.Root = "/x/repo"
-		assert.Equal(t, "/x", corpus2Root(env))
+		assert.Equal(t, filepath.FromSlash("/x"), corpus2Root(env))
 	})
 }
 

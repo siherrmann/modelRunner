@@ -6,8 +6,8 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Plan is a Builder that also owns the device memory its program needs: a lifetime-packed scratch arena for the

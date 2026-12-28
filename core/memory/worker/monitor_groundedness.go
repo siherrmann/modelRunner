@@ -99,9 +99,6 @@ func Claims(answer string) []gate.Claim {
 	for _, sent := range sentences(taken) {
 		for _, loc := range nameRe.FindAllStringIndex(sent, -1) {
 			name := sent[loc[0]:loc[1]]
-			if seen[name] {
-				continue
-			}
 			words := strings.Fields(name)
 			if loc[0] == 0 || strings.HasSuffix(strings.TrimSpace(sent[:loc[0]]), ":") { // sentence-initial capital: only a claim when it is not a common word
 				if len(words) == 1 && commonStarters[strings.ToLower(words[0])] {
@@ -115,7 +112,7 @@ func Claims(answer string) []gate.Claim {
 				}
 				name = strings.Join(words, " ")
 			}
-			if len([]rune(name)) < 3 || commonStarters[strings.ToLower(name)] {
+			if seen[name] || len([]rune(name)) < 3 || commonStarters[strings.ToLower(name)] {
 				continue
 			}
 			seen[name] = true

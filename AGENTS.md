@@ -95,9 +95,6 @@ under one folder (`core/modalities/<modality>`, `core/formats/<format>`).
     training engine).
   - `memory`: the endless memory (`brain`, `store`, `worker`, `eval`, ...); `knowledge`: what the
     knowledge workspace of a host needs from a model (embedder, entities, head sync).
-  - `intconv` (integer conversion: `To` panics on a value that does not fit, `Try` reports it, for
-    values from outside, `Wrap` is for bit patterns) and `membytes` (Go slices as raw bytes for a
-    device copy). Both import only the standard library.
 - `example/`: compiled by CI, the shortest working library programs.
 - `tests/`: the black-box suites on real hardware and real checkpoints (see TESTING.md).
 - No `helper`, `util`, `common` package: a function lives next to its callers.

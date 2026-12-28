@@ -24,9 +24,9 @@ import (
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // InklingConfig carries the Inkling 2 architecture facts the per-layer layouts do not.

@@ -10,10 +10,10 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gcompile "github.com/siherrmann/gpuer/core/engine/compile"
 	ggraph "github.com/siherrmann/gpuer/core/engine/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/modalities/diffusion/graphs"
 )

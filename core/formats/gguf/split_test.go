@@ -122,4 +122,10 @@ func TestReader_JoinDraft(t *testing.T) {
 	t.Run("no such file", func(t *testing.T) {
 		assert.ErrorContains(t, open(t).JoinDraft("missing.gguf"), "draft head")
 	})
+	t.Run("refuses a tensor the model already has", func(t *testing.T) {
+		r, err := ParseFile(write(map[string]any{"nemochonk.block_count": uint32(2)}, "blk.0.a", "blk.2.a"))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = r.Close() })
+		assert.ErrorContains(t, r.JoinDraft(write(blocks(3, 1), "blk.2.a")), "the model already has blk.2.a")
+	})
 }

@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"io"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -361,37 +360,6 @@ func TestExportGroup(t *testing.T) {
 	}
 }
 
-func TestManager_ExportPrincipal(t *testing.T) {
-	cfg := testCfg()
-	m, _ := open(t, cfg)
-	r := rand.New(rand.NewSource(9))
-	require.NoError(t, m.CreatePrincipal(admin(), "exp", "alice"))
-	ac, err := m.Context(models.Principal{User: "alice"})
-	require.NoError(t, err)
-	addTopic(t, ac, "exp", &cfg, r, 1, 10, 3)
-
-	t.Run("a group by its id or bare name", func(t *testing.T) {
-		for _, id := range []string{"group:exp", "exp"} {
-			var buf bytes.Buffer
-			require.NoError(t, m.ExportPrincipal(admin(), id, &buf))
-			assert.Positive(t, buf.Len(), id)
-		}
-	})
-	t.Run("a person", func(t *testing.T) {
-		var buf bytes.Buffer
-		require.NoError(t, m.ExportPrincipal(models.Principal{User: "alice"}, "user:alice", &buf))
-		assert.Positive(t, buf.Len())
-	})
-	t.Run("another member's principal is denied", func(t *testing.T) {
-		var buf bytes.Buffer
-		assert.ErrorIs(t, m.ExportPrincipal(models.Principal{User: "bob"}, "group:exp", &buf), models.ErrDenied)
-		assert.ErrorIs(t, m.ExportPrincipal(models.Principal{User: "bob"}, "user:alice", &buf), models.ErrDenied)
-	})
-	t.Run("an invalid id", func(t *testing.T) {
-		assert.ErrorIs(t, m.ExportPrincipal(admin(), "user:", io.Discard), models.ErrBadID)
-	})
-}
-
 func TestProvenanceEpochsSurviveReopen(t *testing.T) {
 	cfg := testCfg()
 	dir := t.TempDir()
@@ -415,4 +383,69 @@ func TestProvenanceEpochsSurviveReopen(t *testing.T) {
 	if c2.UserScope().WriteEpoch() != e1+1 {
 		t.Fatalf("epoch continues: %d", c2.UserScope().WriteEpoch())
 	}
+}
+
+func TestManager_loadPrincipals(t *testing.T) {
+	t.Run("an empty table is usable", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "principals.json"), []byte("{}"), 0o600))
+		m := &Manager{root: dir}
+		require.NoError(t, m.loadPrincipals())
+		id, err := m.EnsurePerson("alice")
+		require.NoError(t, err)
+		assert.Equal(t, uint32(1), id)
+	})
+	t.Run("a table that cannot be read", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "principals.json"), 0o750))
+		assert.Error(t, (&Manager{root: dir}).loadPrincipals())
+	})
+}
+
+func TestManager_ListAudit(t *testing.T) {
+	t.Run("no log yet", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		log, err := m.ListAudit("")
+		require.NoError(t, err)
+		assert.Empty(t, log)
+	})
+	t.Run("one principal or all, oldest first", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		m.Audit("a", "one", "group:x", "")
+		m.Audit("b", "two", "group:y", "")
+		m.Audit("c", "three", "group:x", "")
+		log, err := m.ListAudit("group:x")
+		require.NoError(t, err)
+		require.Len(t, log, 2)
+		assert.Equal(t, "one", log[0].Action)
+		assert.Equal(t, "three", log[1].Action)
+		log, err = m.ListAudit("")
+		require.NoError(t, err)
+		assert.Len(t, log, 3)
+	})
+	t.Run("a log that cannot be written or read", func(t *testing.T) {
+		m, dir := open(t, testCfg())
+		require.NoError(t, os.Mkdir(filepath.Join(dir, "audit.jsonl"), 0o750))
+		m.Audit("a", "one", "group:x", "")
+		_, err := m.ListAudit("")
+		assert.Error(t, err)
+	})
+}
+
+func TestManager_MemberName(t *testing.T) {
+	t.Run("an unknown id has no name", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		id, err := m.EnsurePerson("alice")
+		require.NoError(t, err)
+		assert.Equal(t, "alice", m.MemberName(id))
+		assert.Empty(t, m.MemberName(id+1))
+	})
+}
+
+func TestManager_Role(t *testing.T) {
+	t.Run("nobody has a role in an unknown group", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		_, ok := m.Role("alice", "group:none")
+		assert.False(t, ok)
+	})
 }

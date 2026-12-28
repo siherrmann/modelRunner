@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/gpuer/core/graph/affinity"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 	ev "github.com/siherrmann/modelrunner/core/memory/eval"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
@@ -139,9 +139,21 @@ func Pairs(log []CoRetrieval) []Pair {
 	return ps
 }
 
+// hasOther reports whether the graph has an edge that is not in pos.
+func hasOther(view *affinity.View, pos map[Pair]bool) bool {
+	for u := range intconv.To[int32](view.N()) {
+		for _, e := range view.Neighbors(u) {
+			if !pos[Pair{min(u, e.To), max(u, e.To)}] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Samples builds combiner training samples over a graph view: positives are the co-retrieved grounded pairs of log (label 1), negatives equally many
 // pairs sampled from the graph's own edges that were NOT co-retrieved (label 0). X are the channel values of the edge in view (zeros when there is
-// no edge). Deterministic for a seed.
+// no edge). A graph whose edges were all co-retrieved gives no negatives. Deterministic for a seed.
 func Samples(view *affinity.View, log []CoRetrieval, seed int64) []affinity.Sample {
 	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	pos := map[Pair]bool{}
@@ -167,7 +179,11 @@ func Samples(view *affinity.View, log []CoRetrieval, seed int64) []affinity.Samp
 		out = append(out, affinity.Sample{X: xs(p.U, p.V), Y: 1})
 	}
 	n := view.N()
-	for neg := 0; neg < len(plist); {
+	negatives := len(plist)
+	if !hasOther(view, pos) {
+		negatives = 0
+	}
+	for neg := 0; neg < negatives; {
 		u := intconv.To[int32](rng.Intn(n))
 		nb := view.Neighbors(u)
 		if len(nb) == 0 {

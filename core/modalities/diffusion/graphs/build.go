@@ -7,7 +7,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	ggraph "github.com/siherrmann/gpuer/core/engine/graph"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/model"
 )
 

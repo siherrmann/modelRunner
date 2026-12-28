@@ -166,6 +166,40 @@ func TestFit(t *testing.T) {
 		_, err = Fit(NewCPU(), m, model.TabularDataset{X: [][]float32{{1, 2}}, Y: []float32{1}}, model.TabularDataset{}, Config{})
 		assert.Error(t, err)
 	})
+	t.Run("reports whichever device operation fails and keeps the weights", func(t *testing.T) {
+		for _, val := range []model.TabularDataset{{}, xorData(4, 2)} {
+			requireEveryFailureReported(t, func(dev Device) error {
+				m, err := NewMLP(smallSpec(model.TABULAR_BINARY, model.TABULAR_ACT_GELU, 1), 1)
+				require.NoError(t, err)
+				before := m.Clone()
+				cfg := DefaultConfig()
+				cfg.BatchSize, cfg.Epochs = 4, 2
+				_, err = Fit(dev, m, xorData(6, 1), val, cfg)
+				if err != nil {
+					require.Equal(t, before.W, m.W)
+					require.Equal(t, before.B, m.B)
+				}
+				return err
+			})
+		}
+	})
+	t.Run("refuses a validation set of another shape", func(t *testing.T) {
+		m, err := NewMLP(smallSpec(model.TABULAR_BINARY, model.TABULAR_ACT_GELU, 1), 1)
+		require.NoError(t, err)
+		_, err = Fit(NewCPU(), m, xorData(6, 1), model.TabularDataset{X: [][]float32{{1}}, Y: []float32{0}}, DefaultConfig())
+		assert.ErrorContains(t, err, "validation set: ")
+	})
+	t.Run("stops when the loss is not finite", func(t *testing.T) {
+		m, err := NewMLP(model.TabularSpec{Inputs: 1, Hidden: []int{4}, Outputs: 1, Act: model.TABULAR_ACT_RELU, Task: model.TABULAR_REGRESSION}, 1)
+		require.NoError(t, err)
+		before := m.Clone()
+		cfg := DefaultConfig()
+		cfg.Epochs = 3
+		_, err = Fit(NewCPU(), m, model.TabularDataset{X: [][]float32{{1}, {2}}, Y: []float32{math.MaxFloat32, math.MaxFloat32}}, model.TabularDataset{}, cfg)
+		if assert.ErrorContains(t, err, "loss became") {
+			assert.Equal(t, before.W, m.W)
+		}
+	})
 }
 
 func TestAUC(t *testing.T) {

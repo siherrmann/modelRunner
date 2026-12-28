@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )

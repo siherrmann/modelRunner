@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -92,7 +93,7 @@ func TestResource(t *testing.T) {
 			"--prompt", "a house", "--negative", "blur", "--width", "64", "--height", "32", "--steps", "4", "--guidance", "1.5",
 			"--seed", "3", "--scheduler", "ddim", "--control-image", "edges.png", "--control-scale", "0.8", "--out", out, "-o", "json")
 		require.NoError(t, err)
-		assert.Contains(t, stdout, `"out": "`+out+`"`)
+		assert.Contains(t, stdout, `"out": `+strconv.Quote(out))
 		assert.Contains(t, stdout, `"width": 3`)
 		assert.Contains(t, stdout, `"controlScale": 0.8`)
 		assert.NotContains(t, stdout, `"png"`)

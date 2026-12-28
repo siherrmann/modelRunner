@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // nemoChonkBound is the soft bound of the activation, which the metadata does not name.

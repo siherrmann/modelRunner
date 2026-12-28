@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -556,12 +556,12 @@ func (ms *Memories) AttachPerson(user string, sc *Scope, withIndex bool) (*Memor
 // Group returns the memory of a group the context may read (ACL checked by ScopeOf); the first call attaches its structure index from the group's store and
 // registers its ingest hook.
 func (ms *Memories) Group(c *Context, pid string) (*Memory, error) {
-	if g := ms.CachedGroup(pid); g != nil {
-		return g, nil
-	}
-	sc, err := c.ScopeOf(pid)
+	sc, err := c.ScopeOf(pid) // before the cache: another member may have opened the group
 	if err != nil {
 		return nil, err
+	}
+	if g := ms.CachedGroup(pid); g != nil {
+		return g, nil
 	}
 	dir, err := ms.mgr.PrincipalDir(pid)
 	if err != nil {

@@ -9,8 +9,8 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
-	"github.com/siherrmann/modelrunner/core/intconv"
-	"github.com/siherrmann/modelrunner/core/membytes"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // expertsCold.go: the third place for routed experts, for models whose experts fit neither into VRAM nor into the host memory the GPU can read. Such

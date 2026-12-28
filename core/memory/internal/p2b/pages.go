@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/siherrmann/gpuer/core/graph"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/storage/page"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // PageBytes is the page size of the layout experiments (64 KiB, design 3.5).

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // stitchFloorAndBeyondChunks plans a model's weight chunks with an explicit

@@ -1,6 +1,9 @@
 package pytorch
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -371,6 +374,18 @@ func Test_parsePyTorchStateDict(t *testing.T) {
 			require.Error(t, err)
 		})
 
+		t.Run("a string longer than the file reserves no memory", func(t *testing.T) {
+			data := []byte{0x80, 2, 'X', 0xff, 0xff, 0xff, 0xff, 'a'}
+			var err error
+			res := testing.Benchmark(func(b *testing.B) {
+				for range b.N {
+					_, err = parsePyTorchStateDict(data)
+				}
+			})
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			assert.Less(t, res.AllocedBytesPerOp(), int64(1<<20))
+		})
+
 		t.Run("unsupported opcode", func(t *testing.T) {
 			_, err := parsePyTorchStateDict([]byte{0x80, 2, 0xFF, '.'})
 			require.Error(t, err)
@@ -624,6 +639,40 @@ func Test_parsePyTorchStateDict(t *testing.T) {
 		for n := 1; n < len(full); n++ {
 			_, err := parsePyTorchStateDict(full[:n])
 			assert.Error(t, err, "truncated stream of length %d (out of %d)", n, len(full))
+		}
+	})
+
+	t.Run("an opcode without its operands on the stack is an error", func(t *testing.T) {
+		one := []byte{'K', 1}
+		for name, c := range map[string]struct {
+			op    []byte
+			needs int // operands the opcode takes from the stack
+		}{
+			"BINPUT": {[]byte{'q', 0}, 1}, "LONG_BINPUT": {[]byte{'r', 0, 0, 0, 0}, 1}, "MEMOIZE": {[]byte{0x94}, 1},
+			"STACK_GLOBAL": {[]byte{0x93}, 2}, "TUPLE1": {[]byte{0x85}, 1}, "TUPLE2": {[]byte{0x86}, 2}, "TUPLE3": {[]byte{0x87}, 3},
+			"BINPERSID": {[]byte{'Q'}, 1}, "REDUCE": {[]byte{'R'}, 2}, "SETITEM": {[]byte{'s'}, 3}, "BUILD": {[]byte{'b'}, 2}, "STOP": {[]byte{'.'}, 1},
+			"SETITEMS": {[]byte{'(', 'u'}, 1},
+		} {
+			for have := 0; have < c.needs; have++ {
+				_, err := parsePyTorchStateDict(append(bytes.Repeat(one, have), c.op...))
+				assert.ErrorContains(t, err, "empty stack", "%s with %d of %d operands", name, have, c.needs)
+			}
+		}
+		for _, op := range []byte{'t', 'u'} {
+			_, err := parsePyTorchStateDict([]byte{'K', 1, op})
+			assert.ErrorContains(t, err, "no MARK", "opcode %q", op)
+		}
+	})
+
+	t.Run("an opcode cut off within its argument is an error", func(t *testing.T) {
+		for name, data := range map[string]string{
+			"PROTO": "\x80", "BINUNICODE length": "X\x01\x00", "BINUNICODE text": "X\x02\x00\x00\x00a", "SHORT_BINUNICODE length": "\x8c", "SHORT_BINUNICODE text": "\x8c\x02a",
+			"BINPUT": "}q", "LONG_BINPUT": "}r\x00", "BINGET": "h", "LONG_BINGET": "j\x00", "GLOBAL module": "ctorch", "GLOBAL name": "ctorch\nFloat",
+			"BININT1": "K", "BININT2": "M\x01", "BININT": "J\x01\x02", "LONG1 length": "\x8a", "LONG1 payload": "\x8a\x02\x01",
+		} {
+			_, err := parsePyTorchStateDict([]byte(data))
+			require.Error(t, err, name)
+			assert.True(t, errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF), "%s: %v", name, err)
 		}
 	})
 }

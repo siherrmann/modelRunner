@@ -1,7 +1,7 @@
 package weights
 
 import (
-	"github.com/siherrmann/modelrunner/core/membytes"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // unsafeBytes views a float32 slice as bytes, the form the dequantizers write.

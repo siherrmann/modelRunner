@@ -15,6 +15,7 @@ import (
 	"github.com/siherrmann/gpuer/core/learn/adapter"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 	"github.com/siherrmann/modelrunner/core/memory/store"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -214,4 +215,95 @@ func endlessTextTinyPrincipalsRun(t *testing.T, plat gpuer.Platform) {
 	ps, err := e.PrincipalStats("group:acme")
 	require.NoError(t, err)
 	require.Greater(t, ps.Blocks, int64(2))
+}
+
+func Test_normGroups(t *testing.T) {
+	t.Run("names become ids, blanks and doubles go", func(t *testing.T) {
+		assert.Equal(t, []string{"group:crew", "group:lab"}, normGroups([]string{" crew ", "", "group:crew", "lab"}))
+		assert.Empty(t, normGroups(nil))
+	})
+}
+
+func Test_sameStrings(t *testing.T) {
+	t.Run("compares length, content and order", func(t *testing.T) {
+		assert.True(t, sameStrings(nil, []string{}))
+		assert.True(t, sameStrings([]string{"a", "b"}, []string{"a", "b"}))
+		assert.False(t, sameStrings([]string{"a", "b"}, []string{"b", "a"}))
+		assert.False(t, sameStrings([]string{"a"}, []string{"a", "b"}))
+	})
+}
+
+func TestEndless_ActivateAs(t *testing.T) {
+	t.Run("switching the groups keeps the stream", func(t *testing.T) {
+		e := tinyMemory(t)
+		createCrew(t, e)
+		require.NoError(t, e.AppendTurns("bob", [][2]string{{"hello", "world"}}))
+		log := append([]int32(nil), e.streamLog()...)
+		require.NoError(t, e.ActivateAs("bob", []string{"crew"}))
+		assert.Equal(t, []string{"group:crew"}, e.Acting())
+		assert.Equal(t, log, e.streamLog())
+		require.NoError(t, e.ActivateAs("bob", nil))
+		assert.Empty(t, e.Acting())
+	})
+	t.Run("a refused group leaves the active context as it was", func(t *testing.T) {
+		e := tinyMemory(t)
+		createCrew(t, e)
+		require.NoError(t, e.Activate("alice"))
+		assert.ErrorIs(t, e.ActivateAs("alice", []string{"crew"}), models.ErrDenied)
+		assert.Equal(t, "alice", e.ActingUser())
+		assert.Empty(t, e.Acting())
+	})
+	t.Run("a new user may not act as a foreign group either", func(t *testing.T) {
+		e := tinyMemory(t)
+		createCrew(t, e)
+		assert.ErrorIs(t, e.ActivateAs("carol", []string{"crew"}), models.ErrDenied)
+		assert.Empty(t, e.ActingUser())
+	})
+	t.Run("without the structure index the groups still act", func(t *testing.T) {
+		e := tinyMemory(t)
+		createCrew(t, e)
+		e.Struct = false
+		require.NoError(t, e.ActivateAs("bob", []string{"crew"}))
+		assert.Nil(t, e.mem.CachedGroup("group:crew"))
+		assert.Equal(t, []string{"group:crew", "user:bob"}, e.actingPrincipals())
+	})
+}
+
+func TestEndless_IngestPrincipal(t *testing.T) {
+	doc := []models.Document{{ID: "doc", Version: 1, Text: tinyWord(300, 9)}}
+	t.Run("a member writes, a stranger does not", func(t *testing.T) {
+		e := tinyMemory(t)
+		createCrew(t, e)
+		_, err := e.IngestPrincipal(context.Background(), "mallory", "crew", doc)
+		assert.ErrorIs(t, err, models.ErrDenied)
+		in, err := e.IngestPrincipal(context.Background(), "bob", "crew", doc)
+		require.NoError(t, err)
+		st, err := e.PrincipalStats("group:crew")
+		require.NoError(t, err)
+		assert.Equal(t, int64(in.NewBlocks), st.Blocks)
+		assert.Positive(t, st.Blocks)
+	})
+	t.Run("an unknown group is an error", func(t *testing.T) {
+		_, err := tinyMemory(t).IngestPrincipal(context.Background(), "bob", "none", doc)
+		assert.Error(t, err)
+	})
+}
+
+func TestEndless_IngestOwn(t *testing.T) {
+	doc := []models.Document{{ID: "doc", Version: 1, Text: tinyWord(300, 9)}}
+	t.Run("nobody active is an error", func(t *testing.T) {
+		_, err := tinyMemory(t).IngestOwn(context.Background(), doc)
+		assert.ErrorContains(t, err, "no active user")
+	})
+	t.Run("the blocks are in the personal store, not in the global one", func(t *testing.T) {
+		e := tinyMemory(t)
+		require.NoError(t, e.Activate("alice"))
+		in, err := e.IngestOwn(context.Background(), doc)
+		require.NoError(t, err)
+		require.Positive(t, in.NewBlocks)
+		st, err := e.PrincipalStats("user:alice")
+		require.NoError(t, err)
+		assert.Equal(t, int64(in.NewBlocks), st.Blocks)
+		assert.Zero(t, e.Manager().Global().Stats().Blocks)
+	})
 }

@@ -9,10 +9,10 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/gpuer/core/learn/adapter"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
-	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 // Low-rank adapters (LoRA) in the compiled inference path.

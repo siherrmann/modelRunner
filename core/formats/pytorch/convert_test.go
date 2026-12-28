@@ -2,6 +2,7 @@ package pytorch
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/binary"
 	"math"
 	"os"
@@ -152,6 +153,63 @@ func TestConvertBinToSafetensors(t *testing.T) {
 			require.Error(t, err)
 		})
 	})
+
+	storage := float32Storage(1, 2, 3, 4)
+	t.Run("tensors that share a storage", func(t *testing.T) {
+		b := &pickleBuilder{}
+		b.proto(2).emptyDict().mark()
+		b.tensorEntry("w", "0", "torch", "FloatStorage", 4, 0, 2, 2, 2, 1)
+		b.tensorEntry("transposed", "0", "torch", "FloatStorage", 4, 0, 2, 2, 1, 2)
+		b.setItems().stop()
+		out := filepath.Join(t.TempDir(), "out.safetensors")
+		require.NoError(t, ConvertBinToSafetensors(writeTestZip(t, []zipMember{{"m/data.pkl", b.bytes()}, {"m/data/0", storage}}), out))
+		r, err := safetensors.ParseFile(out)
+		require.NoError(t, err)
+		defer r.Close()
+		for name, want := range map[string][]float32{"w": {1, 2, 3, 4}, "transposed": {1, 3, 2, 4}} {
+			info, ok := r.GetTensorInfo(name)
+			require.True(t, ok, name)
+			for i, v := range want {
+				assert.Equal(t, v, float32At(info.Data, i), "%s[%d]", name, i)
+			}
+		}
+	})
+	t.Run("damaged archives", func(t *testing.T) {
+		pkl := singleTensorStateDict("w")
+		deflated := func(plain zipMember, packed string, data []byte) string {
+			p := filepath.Join(t.TempDir(), "packed.zip")
+			f, err := os.Create(p)
+			require.NoError(t, err)
+			zw := zip.NewWriter(f)
+			w, err := zw.CreateHeader(&zip.FileHeader{Name: plain.name})
+			require.NoError(t, err)
+			_, err = w.Write(plain.data)
+			require.NoError(t, err)
+			w, err = zw.Create(packed) // Create compresses
+			require.NoError(t, err)
+			_, err = w.Write(data)
+			require.NoError(t, err)
+			require.NoError(t, zw.Close())
+			require.NoError(t, f.Close())
+			return p
+		}
+		for name, c := range map[string]struct{ bin, want string }{
+			"compressed pickle":               {deflated(zipMember{"m/data/0", storage}, "m/data.pkl", pkl), `read m/data.pkl: zip entry "m/data.pkl" is compressed`},
+			"compressed storage":              {deflated(zipMember{"m/data.pkl", pkl}, "m/data/0", storage), `tensor "w": zip entry "m/data/0" is compressed`},
+			"cut off pickle":                  {writeTestZip(t, []zipMember{{"m/data.pkl", pkl[:20]}, {"m/data/0", storage}}), "EOF"},
+			"storage smaller than the tensor": {writeTestZip(t, []zipMember{{"m/data.pkl", pkl}, {"m/data/0", storage[:12]}}), `tensor "w": `},
+		} {
+			t.Run(name, func(t *testing.T) {
+				out := filepath.Join(t.TempDir(), "out.safetensors")
+				assert.ErrorContains(t, ConvertBinToSafetensors(c.bin, out), c.want)
+				assert.NoFileExists(t, out)
+			})
+		}
+	})
+	t.Run("a target that cannot be written", func(t *testing.T) {
+		bin := writeTestZip(t, []zipMember{{"m/data.pkl", singleTensorStateDict("w")}, {"m/data/0", storage}})
+		assert.ErrorContains(t, ConvertBinToSafetensors(bin, filepath.Join(t.TempDir(), "no", "such", "dir")), "pytorch convert: write ")
+	})
 }
 
 func TestIsContiguous(t *testing.T) {
@@ -196,6 +254,33 @@ func TestExtractTensorBytes(t *testing.T) {
 		_, err := extractTensorBytes(storage, 4, 0, []int64{2, 2}, []int64{2, 1})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "exceeds storage length")
+	})
+
+	t.Run("a damaged shape is an error before memory is reserved", func(t *testing.T) {
+		storage := f32(0, 1, 2, 3)
+		for name, c := range map[string]struct {
+			offset        int64
+			shape, stride []int64
+		}{
+			"huge":                    {0, []int64{1 << 40, 2}, []int64{1, 1}},
+			"product overflows":       {0, []int64{1 << 32, 1 << 32}, []int64{0, 0}},
+			"negative size":           {0, []int64{-2, -2}, []int64{1, 1}},
+			"negative stride":         {0, []int64{2}, []int64{-1}},
+			"negative offset":         {-1, []int64{2}, []int64{1}},
+			"scalar outside":          {4, nil, nil},
+			"stride of another shape": {0, []int64{2, 2}, []int64{1}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := extractTensorBytes(storage, 4, c.offset, c.shape, c.stride)
+				assert.Error(t, err)
+			})
+		}
+	})
+
+	t.Run("an expanded tensor repeats its element", func(t *testing.T) {
+		out, err := extractTensorBytes(f32(7), 4, 0, []int64{3}, []int64{0})
+		require.NoError(t, err)
+		assert.Equal(t, f32(7, 7, 7), out)
 	})
 
 	t.Run("non-contiguous (transposed) slice", func(t *testing.T) {
@@ -275,4 +360,36 @@ func Test_readZipFile(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, b)
 	})
+	t.Run("a size that does not fit into memory is refused", func(t *testing.T) {
+		_, err := readZipFile(&zip.File{FileHeader: zip.FileHeader{Name: "huge", UncompressedSize64: math.MaxUint64}})
+		assert.ErrorContains(t, err, `zip entry "huge" is too large`)
+	})
+	t.Run("damaged content fails the checksum", func(t *testing.T) {
+		p := writeTestZip(t, []zipMember{{"a", []byte("hello")}})
+		raw, err := os.ReadFile(p)
+		require.NoError(t, err)
+		raw[bytes.Index(raw, []byte("hello"))] = 'j'
+		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		require.NoError(t, err)
+		_, err = readZipFile(zr.File[0])
+		assert.ErrorIs(t, err, zip.ErrChecksum)
+	})
+	t.Run("an entry without its local header is refused", func(t *testing.T) {
+		raw, err := os.ReadFile(writeTestZip(t, []zipMember{{"a", []byte("hello")}}))
+		require.NoError(t, err)
+		raw[0] = 'X'
+		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		require.NoError(t, err)
+		_, err = readZipFile(zr.File[0])
+		assert.ErrorIs(t, err, zip.ErrFormat)
+	})
+}
+
+// float32Storage lays v out as a storage file does: little-endian fp32.
+func float32Storage(v ...float32) []byte {
+	var b []byte
+	for _, x := range v {
+		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(x))
+	}
+	return b
 }

@@ -131,11 +131,12 @@ func (r *AdapterRegistry) ActivateCheckpoint(role, id, reason string) error {
 	if err != nil {
 		return err
 	}
-	if cur, ok := st.Active(); ok && cur.ID != id {
-		_ = r.SetStatus(role, cur.ID, adapter.StatusRolledBack, "replaced by "+id, nil)
-	}
+	cur, ok := st.Active()
 	if err := st.Activate(id, reason); err != nil {
 		return err
+	}
+	if ok && cur.ID != id {
+		_ = r.SetStatus(role, cur.ID, adapter.StatusRolledBack, "replaced by "+id, nil)
 	}
 	return r.SetStatus(role, id, adapter.StatusPromoted, reason, nil)
 }

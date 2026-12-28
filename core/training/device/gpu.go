@@ -22,7 +22,7 @@ import (
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/membytes"
+	"github.com/siherrmann/gpuer/core/membytes"
 	"github.com/siherrmann/modelrunner/core/training/arch"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/weights"

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer"
@@ -162,4 +163,40 @@ func endlessTextTinyBrainDraftRun(t *testing.T, plat gpuer.Platform) {
 		return out[0]
 	}
 	require.Equal(t, run("off"), run("brain"))
+}
+
+func Test_tokenizerFingerprint(t *testing.T) {
+	t.Run("is stable for one tokenizer and differs between two", func(t *testing.T) {
+		a, err := tokenizerFingerprint(tinyFlint(t))
+		require.NoError(t, err)
+		b, err := tokenizerFingerprint(tinyFlint(t))
+		require.NoError(t, err)
+		assert.Equal(t, a, b)
+		c, err := tokenizerFingerprint(&llm.ModelRunner{Tokenizer: newTokenizer(t, []string{"a", "b"})})
+		require.NoError(t, err)
+		assert.NotEqual(t, a, c)
+	})
+}
+
+func TestOpenEndlessText(t *testing.T) {
+	t.Run("needs a loaded model", func(t *testing.T) {
+		for _, mr := range []*llm.ModelRunner{nil, {}} {
+			_, err := OpenEndlessText(mr, DefaultEndlessConfig(t.TempDir()))
+			assert.ErrorContains(t, err, "no model runner")
+		}
+	})
+	t.Run("a directory of another tokenizer is refused", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, testScopeManager(t, dir).Close())
+		_, err := OpenEndlessText(tinyFlint(t), DefaultEndlessConfig(dir))
+		assert.Error(t, err)
+	})
+}
+
+func TestEndless_AppendTurns(t *testing.T) {
+	t.Run("a closed store is an error", func(t *testing.T) {
+		e := openTinyText(t, tinyFlint(t), t.TempDir(), 0)
+		require.NoError(t, e.Close())
+		assert.Error(t, e.AppendTurns("alice", [][2]string{{"a", "b"}}))
+	})
 }

@@ -8,8 +8,8 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // weightQuant.go: in which format the weights of a model live, one rule for every architecture and every weight that is multiplied or looked up

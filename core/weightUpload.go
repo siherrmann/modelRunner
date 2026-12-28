@@ -5,7 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // weightUpload.go: the device-side half of the weight-format rule (weightFormat.go). UploadFormatted puts the bytes of a tensor as the

@@ -3,8 +3,8 @@ package formats
 import (
 	"math"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
-	"github.com/siherrmann/modelrunner/core/membytes"
+	"github.com/siherrmann/gpuer/core/intconv"
+	"github.com/siherrmann/gpuer/core/membytes"
 )
 
 // TODO: add comment

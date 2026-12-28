@@ -3,6 +3,7 @@ package fit
 import (
 	"context"
 	"fmt"
+	"math"
 	"math/rand"
 	"time"
 
@@ -12,6 +13,9 @@ import (
 	"github.com/siherrmann/modelrunner/core/training/optim"
 	"github.com/siherrmann/modelrunner/model"
 )
+
+// finite reports whether v is neither NaN nor an infinity.
+func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // Replay is a fixed-size reservoir of past training examples. Mixing it into
 // every update is what keeps one piece of feedback from overwriting what the
@@ -193,6 +197,8 @@ func (o *Online) Learn(ctx context.Context, fresh []data.Example) (model.LearnRe
 	rep.HoldoutAfter, rep.FreshAfter = ha.Loss, fa.Loss
 
 	switch {
+	case !finite(fa.Loss) || len(o.Gate.Holdout) > 0 && !finite(ha.Loss): // no comparison below holds for NaN
+		rollback(fmt.Sprintf("loss not finite: fresh %f, holdout %f", fa.Loss, ha.Loss))
 	case len(o.Gate.Holdout) > 0 && ha.Loss > hb.Loss+o.Gate.MaxRegress:
 		rollback(fmt.Sprintf("holdout regressed %.4f -> %.4f (limit +%.4f)", hb.Loss, ha.Loss, o.Gate.MaxRegress))
 	case fb.Loss-fa.Loss < o.Gate.MinGain:

@@ -1,15 +1,19 @@
 package arch_test
 
 import (
+	"errors"
 	"math"
 	"math/rand"
 	"testing"
 
 	"github.com/siherrmann/modelrunner/core/training/arch"
 	"github.com/siherrmann/modelrunner/core/training/autograd"
+	"github.com/siherrmann/modelrunner/core/training/data"
 	"github.com/siherrmann/modelrunner/core/training/internal/gradcheck"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func tiny(name string) arch.Spec {
@@ -207,4 +211,141 @@ func TestInitialLossNearUniform(t *testing.T) {
 	if math.Abs(mean-math.Log(64)) > 0.3 {
 		t.Fatalf("initial mean loss %.3f, want about ln(64)=%.3f", mean, math.Log(64))
 	}
+}
+
+func TestBuild(t *testing.T) {
+	for name, spec := range families() {
+		t.Run(name+" reports every damaged tensor", func(t *testing.T) {
+			requireEveryTensor(t, spec)
+		})
+	}
+	t.Run("learned sinks are read from the checkpoint", func(t *testing.T) {
+		spec := tiny("sinks")
+		spec.PerLayer = []arch.LayerSpec{{}, {Sinks: true}, {}}
+		requireEveryTensor(t, spec)
+	})
+	t.Run("the error of a hook ends the build", func(t *testing.T) {
+		broken := errors.New("hook failed")
+		for name, h := range map[string]arch.Hooks{
+			"after the embedding": {AfterEmbed: func(c *arch.Ctx, x string) string { c.Err = broken; return x }},
+			"in a layer":          {Layer: func(c *arch.Ctx, _ int, x string) (string, bool) { c.Err = broken; return x, true }},
+			"after a layer":       {AfterLayer: func(c *arch.Ctx, _ int, x string) string { c.Err = broken; return x }},
+			"before the head":     {BeforeHead: func(c *arch.Ctx, x string) string { c.Err = broken; return x }},
+		} {
+			spec := tiny("hooked")
+			spec.Hooks = h
+			_, err := arch.Build(spec, &arch.Random{Seed: 1})
+			assert.ErrorIs(t, err, broken, name)
+		}
+	})
+	t.Run("KV of a layer that computes none cannot be shared", func(t *testing.T) {
+		spec := tiny("shared")
+		spec.PerLayer = []arch.LayerSpec{{}, {ShareKV: true, ShareKVFrom: 0}, {}}
+		spec.Hooks.Layer = func(_ *arch.Ctx, i int, x string) (string, bool) { return x, i == 0 }
+		_, err := arch.Build(spec, &arch.Random{Seed: 1})
+		assert.ErrorContains(t, err, "layer 1 shares KV with layer 0, which has no K/V")
+	})
+	t.Run("an untied head reads its own matrix, a tied one the embedding", func(t *testing.T) {
+		for _, tied := range []bool{false, true} {
+			spec := tiny("head")
+			spec.TiedHead = tied
+			w := &arch.Random{Seed: 1}
+			m, err := arch.Build(spec, w)
+			require.NoError(t, err)
+			want, err := w.Matrix(map[bool]string{false: "output.weight", true: "token_embd.weight"}[tied], spec.Vocab, spec.Hidden)
+			require.NoError(t, err)
+			assert.Same(t, want, m.Head.W)
+		}
+	})
+}
+
+func TestCtx_Register(t *testing.T) {
+	t.Run("a projection of a hook becomes adaptable", func(t *testing.T) {
+		spec := tiny("hooked")
+		var mine *ops.Linear
+		spec.Hooks.BeforeHead = func(c *arch.Ctx, x string) string {
+			w, err := c.W.Matrix("extra.weight", c.Spec.Hidden, c.Spec.Hidden)
+			require.NoError(t, err)
+			mine = &ops.Linear{Name: "extra.weight", W: w}
+			c.Register(mine)
+			return c.B.Add(mine, "extra", x)
+		}
+		m, err := arch.Build(spec, &arch.Random{Seed: 1})
+		require.NoError(t, err)
+		require.Len(t, m.Linears, 3*7+1, "seven projections per layer and the registered one")
+		assert.Same(t, mine, m.Linears[len(m.Linears)-1])
+	})
+}
+
+func TestInputsOf(t *testing.T) {
+	e := data.Example{Tokens: []int32{1, 2, 3}, Weights: []float32{0, 1, 1}}
+	packed := e
+	packed.SegStart = []int32{0, 1, 1}
+	plain, packing := &arch.Model{}, &arch.Model{Spec: arch.Spec{Packing: true}}
+	t.Run("a packing model gets one segment for a single sequence", func(t *testing.T) {
+		assert.Equal(t, []int32{0, 0}, arch.InputsOf(packing, e)[arch.InSegs].IDs)
+	})
+	t.Run("a packing model gets the segments of a packed sequence", func(t *testing.T) {
+		assert.Equal(t, []int32{0, 1}, arch.InputsOf(packing, packed)[arch.InSegs].IDs)
+	})
+	t.Run("another model never sees segments", func(t *testing.T) {
+		in := arch.InputsOf(plain, packed)
+		assert.NotContains(t, in, arch.InSegs)
+		assert.Equal(t, []int32{1, 2}, in[arch.InIDs].IDs)
+		assert.Equal(t, []int32{2, 3}, in[arch.InTargets].IDs)
+	})
+}
+
+// cachedPass runs a forward pass of m through its frozen cache.
+func cachedPass(t *testing.T, m *arch.Model) {
+	t.Helper()
+	in, _ := batch(m.Spec.Vocab, 5)
+	r, err := m.Graph.Forward(in, []string{arch.OutLoss}, autograd.Options{Frozen: m.Frozen})
+	require.NoError(t, err)
+	r.Close()
+}
+
+func TestModel_EnableFrozenCache(t *testing.T) {
+	m, err := arch.Build(tiny("llama"), &arch.Random{Seed: 1})
+	require.NoError(t, err)
+	t.Run("a budget lets the second pass hit", func(t *testing.T) {
+		m.EnableFrozenCache(1)
+		require.NotNil(t, m.Frozen)
+		cachedPass(t, m)
+		cachedPass(t, m)
+		hits, misses := m.Frozen.Stats()
+		assert.Equal(t, []int{1, 1}, []int{hits, misses})
+	})
+	t.Run("zero empties the cache and turns it off", func(t *testing.T) {
+		old := m.Frozen
+		require.Positive(t, old.Bytes())
+		m.EnableFrozenCache(0)
+		assert.Nil(t, m.Frozen)
+		assert.Zero(t, old.Bytes())
+	})
+}
+
+func TestModel_EnableFrozenHostCache(t *testing.T) {
+	m, err := arch.Build(tiny("llama"), &arch.Random{Seed: 1})
+	require.NoError(t, err)
+	t.Run("no budget changes nothing", func(t *testing.T) {
+		m.EnableFrozenHostCache(0)
+		assert.Nil(t, m.Frozen)
+	})
+	t.Run("creates a cache that holds entries on the host only", func(t *testing.T) {
+		m.EnableFrozenHostCache(1)
+		require.NotNil(t, m.Frozen)
+		cachedPass(t, m)
+		cachedPass(t, m)
+		hits, misses := m.Frozen.Stats()
+		assert.Equal(t, []int{1, 1}, []int{hits, misses})
+		assert.Positive(t, m.Frozen.HostBytes())
+		assert.Zero(t, m.Frozen.Bytes())
+	})
+	t.Run("keeps an existing device tier", func(t *testing.T) {
+		m.EnableFrozenCache(1)
+		c := m.Frozen
+		m.EnableFrozenHostCache(1)
+		assert.Same(t, c, m.Frozen)
+	})
 }

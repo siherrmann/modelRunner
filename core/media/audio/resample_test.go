@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/siherrmann/gpuer/backend"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -120,5 +121,12 @@ func TestResample(t *testing.T) {
 	t.Run("unsupported rate pair errors", func(t *testing.T) {
 		_, err := Resample(ctx, eng, testTone(1000), 44101, 16000)
 		assert.Error(t, err)
+	})
+
+	t.Run("gives its memory back whichever allocation fails", func(t *testing.T) {
+		requireNoLeak(t, ctx, func(ctx backend.DriverContext) error {
+			_, err := Resample(ctx, eng, testTone(300), 24000, 16000)
+			return err
+		})
 	})
 }

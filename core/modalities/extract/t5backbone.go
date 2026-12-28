@@ -14,9 +14,9 @@ import (
 	"path/filepath"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
-	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 )
 

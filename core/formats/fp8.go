@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // TYPE_FP_8_B is FP8 (E4M3) behind one fp32 scale per 128 values: what the experts of an FP8 checkpoint with block scales become in memory,

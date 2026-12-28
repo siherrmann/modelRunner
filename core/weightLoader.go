@@ -8,7 +8,7 @@ import (
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // weightLoader.go: the loader entry points of the weight-format rule (weightFormat.go).

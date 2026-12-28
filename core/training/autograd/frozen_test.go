@@ -9,6 +9,8 @@ import (
 	"github.com/siherrmann/modelrunner/core/training/internal/torchtest"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // counted counts how often a node's forward ran.
@@ -202,4 +204,66 @@ func TestFrozenCacheHostTier(t *testing.T) {
 	if cache.HostBytes() > 400 {
 		t.Errorf("host tier holds %d bytes over its budget", cache.HostBytes())
 	}
+}
+
+func TestFrozenCache_SetHostBudget(t *testing.T) {
+	rng := rand.New(rand.NewSource(6))
+	n := build(rng)
+	seed := gradcheck.Randn(rng, 1, 7, 4)
+	cache := autograd.NewFrozenCache(0)
+	cache.SetHostBudget(1 << 20)
+	xs := []*tensor.T{gradcheck.Randn(rng, 1, 7, 5), gradcheck.Randn(rng, 1, 7, 5)}
+	for _, x := range xs {
+		forwardBackward(t, n, x, autograd.Options{Frozen: cache}, seed)
+	}
+	const entry = 7 * 6 * 4
+	require.Equal(t, int64(2*entry), cache.HostBytes())
+	t.Run("a smaller budget evicts the oldest entry at once", func(t *testing.T) {
+		cache.SetHostBudget(entry)
+		assert.Equal(t, int64(entry), cache.HostBytes())
+		before, _ := cache.Stats()
+		forwardBackward(t, n, xs[1], autograd.Options{Frozen: cache}, seed)
+		after, _ := cache.Stats()
+		assert.Equal(t, before+1, after, "the newer entry is still served")
+	})
+	t.Run("an entry over the whole budget is not stored", func(t *testing.T) {
+		cache.SetHostBudget(entry - 1)
+		require.Zero(t, cache.HostBytes())
+		forwardBackward(t, n, xs[0], autograd.Options{Frozen: cache}, seed)
+		assert.Zero(t, cache.HostBytes())
+	})
+}
+
+func TestFrozenCache_getHost(t *testing.T) {
+	t.Run("an entry of another frozen set is dropped, not served", func(t *testing.T) {
+		rng := rand.New(rand.NewSource(7))
+		n := build(rng)
+		x, seed := gradcheck.Randn(rng, 1, 7, 5), gradcheck.Randn(rng, 1, 7, 4)
+		cache := autograd.NewFrozenCache(0)
+		cache.SetHostBudget(1 << 20)
+		opt := autograd.Options{Frozen: cache}
+		want := forwardBackward(t, n, x, opt, seed)
+		n.trainable.Trainable = false // now every node is frozen and the boundary is the output
+		assert.Equal(t, want, forwardBackward(t, n, x, opt, seed))
+		hits, misses := cache.Stats()
+		assert.Equal(t, []int{0, 2}, []int{hits, misses})
+		assert.Equal(t, int64(7*4*4), cache.HostBytes(), "only the output [7,4] is held")
+	})
+}
+
+func TestGraph_inputKey(t *testing.T) {
+	t.Run("token ids tell two inputs apart", func(t *testing.T) {
+		emb := param("emb", false, []float32{1, 2, 3}, 3, 1)
+		b := autograd.NewBuilder("ids")
+		b.Add(&ops.Embedding{Table: ops.NewDense(emb)}, "y", "ids")
+		g := b.Build()
+		cache := autograd.NewFrozenCache(1 << 20)
+		for _, id := range []int32{0, 2, 0} {
+			r, err := g.Forward(map[string]*tensor.T{"ids": tensor.Ids([]int32{id})}, []string{"y"}, autograd.Options{Frozen: cache})
+			require.NoError(t, err)
+			assert.Equal(t, []float32{float32(id) + 1}, r.Value("y").Data)
+		}
+		hits, misses := cache.Stats()
+		assert.Equal(t, []int{1, 2}, []int{hits, misses})
+	})
 }

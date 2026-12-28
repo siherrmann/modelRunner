@@ -8,7 +8,7 @@ import (
 	"math"
 	"os"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // WAVHeader holds parsed parameters from a RIFF WAV file.
@@ -33,6 +33,20 @@ func ReadWAVFile(path string) ([]float32, int, error) {
 	defer f.Close()
 
 	return DecodeWAVNative(f)
+}
+
+// readChunk reads the size bytes of a chunk, with the errors of io.ReadFull. The size comes from the file, so memory grows with what is really there.
+func readChunk(r io.Reader, size uint32) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(size)))
+	switch {
+	case err != nil:
+		return b, err
+	case size > 0 && len(b) == 0:
+		return b, io.EOF
+	case len(b) < int(size):
+		return b, io.ErrUnexpectedEOF
+	}
+	return b, nil
 }
 
 // DecodeWAVNative decodes a RIFF WAV stream to mono float32 at the FILE sample
@@ -80,8 +94,8 @@ func DecodeWAVNative(r io.Reader) ([]float32, int, error) {
 
 		id := string(subchunkID[:])
 		if id == "fmt " {
-			buf := make([]byte, subchunkSize)
-			if _, err := io.ReadFull(r, buf); err != nil {
+			buf, err := readChunk(r, subchunkSize)
+			if err != nil {
 				return nil, 0, fmt.Errorf("failed to read fmt chunk: %w", err)
 			}
 			if len(buf) < 16 {
@@ -94,16 +108,20 @@ func DecodeWAVNative(r io.Reader) ([]float32, int, error) {
 			header.BlockAlign = binary.LittleEndian.Uint16(buf[12:14])
 			header.BitsPerSample = binary.LittleEndian.Uint16(buf[14:16])
 		} else if id == "data" {
-			rawPCM = make([]byte, subchunkSize)
-			if _, err := io.ReadFull(r, rawPCM); err != nil && err != io.ErrUnexpectedEOF {
+			var err error
+			if rawPCM, err = readChunk(r, subchunkSize); err != nil && err != io.ErrUnexpectedEOF {
 				return nil, 0, fmt.Errorf("failed to read PCM data chunk: %w", err)
 			}
 			header.DataSize = subchunkSize
 			break
 		} else {
-			skipBuf := make([]byte, subchunkSize)
-			if _, err := io.ReadFull(r, skipBuf); err != nil {
+			if _, err := io.CopyN(io.Discard, r, int64(subchunkSize)); err != nil {
 				break
+			}
+		}
+		if subchunkSize%2 == 1 { // chunks are padded to an even length
+			if _, err := io.CopyN(io.Discard, r, 1); err != nil {
+				return nil, 0, fmt.Errorf("failed to skip the pad byte of chunk %q: %w", id, err)
 			}
 		}
 	}
@@ -120,10 +138,12 @@ func DecodeWAVNative(r io.Reader) ([]float32, int, error) {
 
 	numChannels := int(header.NumChannels)
 	bitsPerSample := int(header.BitsPerSample)
-	bytesPerSample := bitsPerSample / 8
-	if bytesPerSample == 0 {
-		bytesPerSample = 2
+	switch bitsPerSample {
+	case 8, 16, 24, 32:
+	default:
+		return nil, 0, fmt.Errorf("audio: %d bits per sample are not supported", bitsPerSample)
 	}
+	bytesPerSample := bitsPerSample / 8
 
 	totalSamples := len(rawPCM) / (bytesPerSample * numChannels)
 	pcmMono := make([]float32, totalSamples)
@@ -140,6 +160,9 @@ func DecodeWAVNative(r io.Reader) ([]float32, int, error) {
 			case 16:
 				val := int16(binary.LittleEndian.Uint16(rawPCM[offset : offset+2]))
 				sample += float32(val) / 32768.0
+			case 24:
+				b := rawPCM[offset : offset+3]
+				sample += float32(int32(b[0])|int32(b[1])<<8|int32(intconv.Wrap[int8](b[2]))<<16) / 8388608.0
 			case 32:
 				bits := binary.LittleEndian.Uint32(rawPCM[offset : offset+4])
 				if header.AudioFormat == 3 {

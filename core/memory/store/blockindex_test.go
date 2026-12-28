@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/siherrmann/gpuer/core/vec"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
@@ -120,4 +122,89 @@ func TestBlockIndexGrounded(t *testing.T) {
 	if !snap.Grounded(7, "the marker is zqmark7xx indeed") || snap.Grounded(7, "nothing relevant here") {
 		t.Fatal("grounding test")
 	}
+}
+
+func TestBlockIndex_grounded(t *testing.T) {
+	t.Run("words of a block in the open unit", func(t *testing.T) {
+		pm := ramMem()
+		feedBlocks(pm, 100, synthBlocks(5))
+		settled(pm).Close()
+		feedBlocks(pm, 200, []string{"see zqmark2xx once more"})
+		s := pm.LexView()
+		assert.True(t, s.Grounded(200, "zqmark2xx"))
+		assert.False(t, s.Grounded(200, "zqmark3xx"))
+	})
+}
+
+func TestBlockIndex_fuzzy(t *testing.T) {
+	b := fedIndex(5).bi
+	b.M.Append("wander quietly along colour bridges")
+	b.M.Flush()
+	word := func(w string) (out []string) {
+		for _, id := range b.fuzzy(w) {
+			out = append(out, b.M.Word(id))
+		}
+		return out
+	}
+	t.Run("another form of the word", func(t *testing.T) { assert.Equal(t, []string{"wander"}, word("wandering")) })
+	t.Run("one letter exchanged", func(t *testing.T) { assert.Equal(t, []string{"colour"}, word("colouh")) })
+	t.Run("a short word has no variants", func(t *testing.T) { assert.Empty(t, word("wan")) })
+	t.Run("nothing similar", func(t *testing.T) { assert.Empty(t, word("wonderful")) })
+}
+
+func Test_editLE1(t *testing.T) {
+	cases := []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"equal", "lent", "lent", true},
+		{"one letter exchanged", "lend", "lent", true},
+		{"two letters exchanged", "lend", "lamt", false},
+		{"one letter appended", "lent", "lents", true},
+		{"one letter less", "lents", "lent", true},
+		{"one letter inserted", "color", "colour", false},
+		{"two letters more", "lent", "lenten", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { assert.Equal(t, c.want, editLE1(c.a, c.b)) })
+	}
+}
+
+func Test_morphVariant(t *testing.T) {
+	cases := []struct {
+		name, a, b string
+		want       bool
+	}{
+		{"past form", "book", "booked", true},
+		{"either order", "orders", "order", true},
+		{"no suffix", "book", "bookshop", false},
+		{"another word", "book", "look", false},
+		{"not lower case", "Book", "Booked", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { assert.Equal(t, c.want, morphVariant(c.a, c.b)) })
+	}
+}
+
+func TestBlockIndex_query(t *testing.T) {
+	t.Run("a summary leads to the blocks of its members", func(t *testing.T) {
+		pm := ramMem()
+		feedBlocks(pm, 100, synthBlocks(40))
+		settled(pm).Close()
+		b := pm.idx.bi
+		before := b.query("zqmark9xx", 50)
+		pm.Maintenance().AddSummary(models.SummaryRec{Text: "zqmark9xx zqmark9xx", Members: []uint64{103}})
+		require.Contains(t, hitIDs(b.retrieve("zqmark9xx")), b.M.sumUnits[0])
+		has := func(hs []models.BlockHit, key uint64) bool {
+			for _, h := range hs {
+				if h.Key == key {
+					return true
+				}
+			}
+			return false
+		}
+		assert.False(t, has(before, 103))
+		assert.True(t, has(b.query("zqmark9xx", 50), 103))
+		assert.True(t, has(b.query("zqmark9xx", 50), 109), "the block with the word itself stays")
+	})
 }

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/siherrmann/modelrunner/core/memory/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // structText is the toy detokenizer of the tests: token t is the word "w<t>"; a few tokens are punctuation.
@@ -254,4 +256,122 @@ func TestStructureLiveEqualsReplay(t *testing.T) {
 			_ = ref.m.Close()
 		})
 	}
+}
+
+// bodyOf returns the bytes of a private sub-record.
+func bodyOf(s models.WALRawSub) []byte { return s.Body }
+
+func Test_decFeeds(t *testing.T) {
+	fs := []feedRec{{key: 1 << 40, words: []uint32{1, 300}}, {key: 7, words: []uint32{2}}}
+	b := bodyOf(encFeeds(fs))
+	t.Run("round trip", func(t *testing.T) {
+		got, err := decFeeds(b)
+		require.NoError(t, err)
+		assert.Equal(t, fs, got)
+	})
+	t.Run("every cut record is an error", func(t *testing.T) {
+		assert.Equal(t, -1, firstBadCut(b, func(b []byte) error { _, err := decFeeds(b); return err }))
+	})
+	t.Run("impossible counts", func(t *testing.T) {
+		_, err := decFeeds([]byte{100})
+		assert.ErrorIs(t, err, errShort)
+		_, err = decFeeds([]byte{1, 5, 100})
+		assert.ErrorIs(t, err, errShort)
+	})
+}
+
+func Test_decSummaries(t *testing.T) {
+	us := []*models.Unit{{ID: 4, Start: -1, End: -1, Text: "sum", Cent: []float32{1, 0.5}}}
+	b := bodyOf(encSummaries(us))
+	t.Run("round trip", func(t *testing.T) {
+		got, err := decSummaries(b)
+		require.NoError(t, err)
+		assert.Equal(t, us, got)
+	})
+	t.Run("every cut record is an error", func(t *testing.T) {
+		assert.Equal(t, -1, firstBadCut(b, func(b []byte) error { _, err := decSummaries(b); return err }))
+	})
+	t.Run("an impossible count", func(t *testing.T) {
+		_, err := decSummaries([]byte{100})
+		assert.ErrorIs(t, err, errShort)
+	})
+}
+
+func Test_decUnitBlocks(t *testing.T) {
+	b := bodyOf(encUnitBlocks([]*models.Unit{{ID: 4, Blocks: []uint64{9, 10}, BlockOff: []int32{0, 30}}, {ID: 5}}))
+	t.Run("round trip", func(t *testing.T) {
+		got, err := decUnitBlocks(b)
+		require.NoError(t, err)
+		assert.Equal(t, map[int32]unitBlocks{4: {[]uint64{9, 10}, []int32{0, 30}}, 5: {[]uint64{}, []int32{}}}, got)
+	})
+	t.Run("every cut record is an error", func(t *testing.T) {
+		assert.Equal(t, -1, firstBadCut(b, func(b []byte) error { _, err := decUnitBlocks(b); return err }))
+	})
+	t.Run("impossible counts", func(t *testing.T) {
+		_, err := decUnitBlocks([]byte{100})
+		assert.ErrorIs(t, err, errShort)
+		_, err = decUnitBlocks([]byte{1, 4, 100})
+		assert.ErrorIs(t, err, errShort)
+	})
+}
+
+func Test_decPurges(t *testing.T) {
+	ps := []purgeRec{{units: []purgedUnit{{id: 3, words: []uint32{1, 2}}, {id: 8}}, blank: []uint32{2}}}
+	b := bodyOf(encPurges(ps))
+	t.Run("round trip", func(t *testing.T) {
+		got, err := decPurges(b)
+		require.NoError(t, err)
+		assert.Equal(t, ps, got)
+	})
+	t.Run("every cut record is an error", func(t *testing.T) {
+		assert.Equal(t, -1, firstBadCut(b, func(b []byte) error { _, err := decPurges(b); return err }))
+	})
+	t.Run("impossible counts", func(t *testing.T) {
+		for _, b := range [][]byte{{100}, {1, 100}, {1, 1, 3, 100}, {1, 0, 100}} {
+			_, err := decPurges(b)
+			assert.ErrorIs(t, err, errShort, "%v", b)
+		}
+	})
+}
+
+func Test_batchToDelta(t *testing.T) {
+	t.Run("a batch without structure", func(t *testing.T) {
+		d, err := batchToDelta(&models.WALBatch{Unknown: []models.WALRawSub{rawSub(tagStream, nil)}})
+		require.NoError(t, err)
+		assert.Nil(t, d)
+	})
+	for name, tag := range map[string]uint8{"feed": tagFeed, "summary": tagSummary, "unit blocks": tagUnitBlocks, "purge": tagPurge, "state": tagStructState} {
+		t.Run("a damaged "+name+" record", func(t *testing.T) {
+			_, err := batchToDelta(&models.WALBatch{Unknown: []models.WALRawSub{rawSub(tag, []byte{0x80})}})
+			assert.ErrorIs(t, err, errShort)
+		})
+	}
+}
+
+func TestStructState_pendingLocked(t *testing.T) {
+	t.Run("nothing is pending while the index persists itself", func(t *testing.T) {
+		x := fedIndex(3)
+		assert.True(t, (&structState{idx: x}).pendingLocked())
+		assert.False(t, (&structState{idx: x, holding: true}).pendingLocked())
+	})
+}
+
+func TestStructState_release(t *testing.T) {
+	t.Run("without an index", func(t *testing.T) {
+		assert.NotPanics(t, func() {
+			(*structState)(nil).release()
+			(&structState{}).release()
+		})
+	})
+}
+
+func TestIndex_persistLocked(t *testing.T) {
+	t.Run("a structure ahead of a closed log is reported", func(t *testing.T) {
+		e := openStructEnv(t, t.TempDir(), testCfg())
+		e.ingest(t, corpusDocs(1, 0, 1, 4))
+		x := e.pm.idx
+		require.NoError(t, e.m.Close())
+		x.rec.feeds = append(x.rec.feeds, feedRec{key: 99})
+		assert.Error(t, x.persistLocked())
+	})
 }

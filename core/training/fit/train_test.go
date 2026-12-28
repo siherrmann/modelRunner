@@ -2,18 +2,23 @@ package fit_test
 
 import (
 	"context"
+	"math"
 	"math/rand"
 	"path/filepath"
 	"testing"
 
 	"github.com/siherrmann/gpuer/core/learn/adapter"
 	"github.com/siherrmann/modelrunner/core/training/arch"
+	"github.com/siherrmann/modelrunner/core/training/autograd"
 	"github.com/siherrmann/modelrunner/core/training/data"
 	"github.com/siherrmann/modelrunner/core/training/fit"
 	"github.com/siherrmann/modelrunner/core/training/lora"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/optim"
+	"github.com/siherrmann/modelrunner/core/training/tensor"
 	"github.com/siherrmann/modelrunner/model"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func spec() arch.Spec {
@@ -469,4 +474,157 @@ func TestEvaluateEachMatchesEvaluate(t *testing.T) {
 	if exact == 0 {
 		t.Fatalf("a model that overfit its examples reconstructs none of them exactly: %+v", each)
 	}
+}
+
+// optimizerDev is a device that brings its own optimizer.
+type optimizerDev struct {
+	ops.Dev
+	opt   ops.Optimizer
+	decay float64
+}
+
+func (d *optimizerDev) NewOptimizer(weightDecay float64) ops.Optimizer {
+	d.decay = weightDecay
+	return d.opt
+}
+
+func TestNew(t *testing.T) {
+	t.Run("takes the optimizer of the device", func(t *testing.T) {
+		m := build(t, 1, true)
+		dev := &optimizerDev{opt: optim.NewAdamW(0)}
+		m.Device = dev
+		tr := fit.New(m, nil, fit.Config{WeightDecay: 0.25})
+		assert.Same(t, dev.opt, tr.Opt)
+		assert.Equal(t, 0.25, dev.decay)
+		assert.Len(t, tr.Params, len(m.Graph.Trainable()))
+	})
+}
+
+func TestTrainer_StepsFor(t *testing.T) {
+	t.Run("is the number of steps that Fit takes", func(t *testing.T) {
+		m := build(t, 1, true)
+		tr := fit.New(m, nil, fit.Config{BatchExamples: 2, Epochs: 3})
+		ds := seqs(2, 5, 6, m.Spec.Vocab)
+		assert.Equal(t, 9, tr.StepsFor(len(ds)))
+		assert.Equal(t, 9, runFit(t, tr, ds).Steps)
+		assert.Equal(t, 9, tr.Steps())
+	})
+}
+
+func TestTrainer_Accumulate(t *testing.T) {
+	t.Run("trains on the end of an example that is too long", func(t *testing.T) {
+		long := seqs(4, 1, 12, spec().Vocab)[0]
+		grads := func(maxLen int, ex data.Example) (g []*tensor.T) {
+			m := build(t, 1, true)
+			require.NoError(t, fit.New(m, nil, fit.Config{MaxLen: maxLen}).Accumulate(ex))
+			for _, p := range m.Graph.Trainable() {
+				g = append(g, p.G)
+			}
+			return g
+		}
+		assert.Equal(t, grads(0, data.Example{Tokens: long.Tokens[7:], Weights: long.Weights[7:]}), grads(5, long))
+	})
+	t.Run("refuses a loss that is not finite and keeps the gradients clean", func(t *testing.T) {
+		m := build(t, 1, true)
+		tr := fit.New(m, nil, fit.Config{})
+		for i := range tr.Params[0].W.Data {
+			tr.Params[0].W.Data[i] = float32(math.NaN())
+		}
+		assert.ErrorContains(t, tr.Accumulate(seqs(4, 1, 6, m.Spec.Vocab)[0]), "loss is NaN")
+		loss, tokens := tr.Accumulated()
+		assert.Zero(t, loss)
+		assert.Zero(t, tokens)
+	})
+	t.Run("reports a graph without a loss", func(t *testing.T) {
+		m := build(t, 1, true)
+		tr := fit.New(m, nil, fit.Config{})
+		m.Graph = &autograd.Graph{}
+		assert.ErrorContains(t, tr.Accumulate(seqs(4, 1, 6, m.Spec.Vocab)[0]), "unknown target")
+	})
+}
+
+func TestTrainer_Accumulated(t *testing.T) {
+	t.Run("sums loss and tokens until they are applied", func(t *testing.T) {
+		m := build(t, 1, true)
+		ds := seqs(4, 2, 6, m.Spec.Vocab)
+		want, err := fit.Evaluate(m, ds, 0)
+		require.NoError(t, err)
+		tr := fit.New(m, nil, fit.Config{})
+		for _, ex := range ds {
+			require.NoError(t, tr.Accumulate(ex))
+		}
+		loss, tokens := tr.Accumulated()
+		assert.Equal(t, 10.0, tokens, "five predictions of each example")
+		assert.InDelta(t, want.Loss, loss/tokens, 1e-6)
+		_, ok, err := tr.Apply()
+		require.NoError(t, err)
+		require.True(t, ok)
+		loss, tokens = tr.Accumulated()
+		assert.Zero(t, loss)
+		assert.Zero(t, tokens)
+	})
+}
+
+func TestTrainer_Apply(t *testing.T) {
+	t.Run("skips a gradient that is not finite", func(t *testing.T) {
+		m := build(t, 1, true)
+		tr := fit.New(m, nil, fit.Config{})
+		require.NoError(t, tr.Accumulate(seqs(4, 1, 6, m.Spec.Vocab)[0]))
+		p := tr.Params[len(tr.Params)-1]
+		before := append([]float32(nil), p.W.Data...)
+		p.G.Data[0] = float32(math.Inf(1))
+		_, ok, err := tr.Apply()
+		assert.ErrorContains(t, err, "not finite")
+		assert.False(t, ok)
+		assert.Equal(t, before, p.W.Data)
+		assert.Zero(t, tr.Steps())
+		_, ok, err = tr.Apply()
+		assert.NoError(t, err)
+		assert.False(t, ok, "the gradient is gone")
+	})
+	t.Run("reports the step to the hook", func(t *testing.T) {
+		m := build(t, 1, true)
+		var seen []model.StepInfo
+		tr := fit.New(m, nil, fit.Config{Schedule: optim.Constant(0.5), OnStep: func(i model.StepInfo) { seen = append(seen, i) }})
+		require.NoError(t, tr.Accumulate(seqs(4, 1, 6, m.Spec.Vocab)[0]))
+		info, ok, err := tr.Apply()
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, []model.StepInfo{info}, seen)
+		assert.Equal(t, 0.5, info.LR)
+		assert.Equal(t, 5.0, info.Tokens)
+	})
+}
+
+func TestTrainer_Fit(t *testing.T) {
+	t.Run("continues behind the batches of an earlier run", func(t *testing.T) {
+		m := build(t, 1, true)
+		var batches, steps []int
+		tr := fit.New(m, nil, fit.Config{BatchExamples: 2, Epochs: 2, SkipBatches: 3,
+			OnBatch: func(done int) { batches = append(batches, done) }, OnStep: func(i model.StepInfo) { steps = append(steps, i.Step) }})
+		res := runFit(t, tr, seqs(4, 5, 6, m.Spec.Vocab)) // 3 batches an epoch
+		assert.Equal(t, []int{4, 5, 6}, batches)
+		assert.Equal(t, []int{3, 4, 5}, steps)
+		assert.Equal(t, 3, res.Steps)
+	})
+	t.Run("counts examples and updates it had to skip", func(t *testing.T) {
+		m := build(t, 1, true)
+		ds := append(seqs(4, 1, 6, m.Spec.Vocab), badExample())
+		tr := fit.New(m, nil, fit.Config{BatchExamples: 2})
+		tr.Opt = nanNorm{tr.Opt}
+		res := runFit(t, tr, ds)
+		assert.Equal(t, 2, res.Skipped, "the bad example and the update that is not finite")
+		assert.Zero(t, res.Steps)
+	})
+	t.Run("a cancelled run keeps no gradients", func(t *testing.T) {
+		m := build(t, 1, true)
+		ctx, cancel := context.WithCancel(context.Background())
+		tr := fit.New(m, nil, fit.Config{OnBatch: func(int) { cancel() }})
+		res, err := tr.Fit(ctx, seqs(4, 3, 6, m.Spec.Vocab))
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, res.Steps)
+		loss, tokens := tr.Accumulated()
+		assert.Zero(t, loss)
+		assert.Zero(t, tokens)
+	})
 }

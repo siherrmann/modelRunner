@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // Tokenizer defines the abstract text tokenization interface across all model modalities.

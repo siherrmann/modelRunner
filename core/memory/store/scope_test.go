@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/siherrmann/modelrunner/core/memory/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func open(t *testing.T, cfg Config) (*Manager, string) {
@@ -355,4 +357,142 @@ func TestConcurrentReadWrite(t *testing.T) {
 	if got := ctx.UserScope().Blocks(); got != 300 {
 		t.Fatalf("blocks %d", got)
 	}
+}
+
+func TestScope_Kind(t *testing.T) {
+	t.Run("global and person", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		assert.Equal(t, models.Global, m.Global().Kind())
+		assert.Equal(t, models.User, contextOf(t, m, "alice").UserScope().Kind())
+	})
+}
+
+func TestScope_StreamPos(t *testing.T) {
+	t.Run("continues behind the last live block after a restart", func(t *testing.T) {
+		dir := t.TempDir()
+		m, err := OpenManager(dir, testCfg())
+		require.NoError(t, err)
+		c := contextOf(t, m, "alice")
+		assert.Zero(t, c.UserScope().StreamPos())
+		_, err = c.AppendStream([]*models.Block{mkBlock(nil, 1, 10, 10), mkBlock(nil, 1, 6, 50)})
+		require.NoError(t, err)
+		assert.Equal(t, int64(16), c.UserScope().StreamPos())
+		require.NoError(t, m.Close())
+		m, err = OpenManager(dir, testCfg())
+		require.NoError(t, err)
+		defer m.Close()
+		assert.Equal(t, int64(16), contextOf(t, m, "alice").UserScope().StreamPos())
+	})
+}
+
+func TestScope_checkQuota(t *testing.T) {
+	t.Run("a store above its byte limit takes nothing more", func(t *testing.T) {
+		cfg := testCfg()
+		cfg.Quota.MaxBytes = 1
+		m, _ := open(t, cfg)
+		sc := contextOf(t, m, "alice").UserScope()
+		fill(t, sc, 1, 10)
+		require.Greater(t, sc.DiskBytes(), int64(1))
+		_, _, err := sc.Add(mkBlock(nil, 1, 4, 90), models.SourceMeta{Source: "s"})
+		assert.ErrorIs(t, err, models.ErrQuota)
+		assert.Equal(t, int64(1), sc.Blocks())
+		fill(t, m.Global(), 2, 10) // the global scope has no quota
+	})
+}
+
+func TestScope_DiskBytes(t *testing.T) {
+	t.Run("the sealed runs count", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		fill(t, m.Global(), 5, 10)
+		require.NoError(t, m.Global().Flush())
+		var want int64
+		for _, r := range m.Global().cs.cur.runs {
+			want += r.run.Bytes
+		}
+		assert.Positive(t, want)
+		assert.Equal(t, want+m.Global().cs.wal.Bytes(), m.Global().DiskBytes())
+	})
+}
+
+func TestScope_writerErr(t *testing.T) {
+	m, _ := open(t, testCfg())
+	sc := m.Global()
+	ref := fill(t, sc, 1, 10)[0]
+	require.NoError(t, m.Close())
+	b := mkBlock(nil, 1, 4, 90)
+	for name, call := range map[string]func() error{
+		"Add":           func() error { _, _, err := sc.Add(b, models.SourceMeta{Source: "s"}); return err },
+		"AppendStream":  func() error { _, err := sc.AppendStream([]*models.Block{b}); return err },
+		"ReplaceSource": func() error { _, _, err := sc.ReplaceSource("s", 1, []*models.Block{b}); return err },
+		"ForgetRefs":    func() error { _, err := sc.ForgetRefs([]models.Ref{ref}); return err },
+		"ForgetSource":  func() error { _, err := sc.ForgetSource("doc0"); return err },
+		"ReadBlock":     func() error { _, err := sc.ReadBlock(ref); return err },
+	} {
+		t.Run(name+" on a closed scope", func(t *testing.T) { assert.ErrorIs(t, call(), models.ErrClosed) })
+	}
+	t.Run("a mark on a closed scope has no epoch", func(t *testing.T) { assert.Zero(t, sc.Mark(0, 1)) })
+	t.Run("a closed scope lists no blocks", func(t *testing.T) { assert.Empty(t, sc.allRefs()) })
+}
+
+func TestScope_Add(t *testing.T) {
+	t.Run("a refused block changes nothing and does not block the next one", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		sc := m.Global()
+		for _, b := range []*models.Block{{}, {Tokens: make([]int32, 5000)}} {
+			_, _, err := sc.Add(b, models.SourceMeta{Source: "s"})
+			assert.Error(t, err)
+		}
+		assert.Zero(t, sc.Epoch())
+		_, isNew, err := sc.Add(mkBlock(nil, 1, 4, 10), models.SourceMeta{Source: "s"})
+		require.NoError(t, err)
+		assert.True(t, isNew)
+	})
+}
+
+func TestScope_ReplaceSourceRefsBy(t *testing.T) {
+	t.Run("a version with a refused block keeps the old one", func(t *testing.T) {
+		m, _ := open(t, testCfg())
+		sc := m.Global()
+		_, _, refs, err := sc.ReplaceSourceRefs("d", 1, []*models.Block{mkBlock(nil, 1, 4, 10)})
+		require.NoError(t, err)
+		_, removed, _, err := sc.ReplaceSourceRefs("d", 2, []*models.Block{mkBlock(nil, 1, 4, 50), {}})
+		assert.Error(t, err)
+		assert.Zero(t, removed)
+		assert.True(t, sc.Live(refs[0]))
+	})
+}
+
+func TestScope_ForgetRefs(t *testing.T) {
+	m, _ := open(t, testCfg())
+	refs := fill(t, m.Global(), 2, 10)
+	t.Run("a block of another scope", func(t *testing.T) {
+		_, err := m.Global().ForgetRefs([]models.Ref{refs[0], models.RefOf(7, 1)})
+		assert.ErrorIs(t, err, models.ErrDenied)
+		assert.True(t, m.Global().Live(refs[0]))
+	})
+	t.Run("a block that is gone already", func(t *testing.T) {
+		n, err := m.Global().ForgetRefs(refs[:1])
+		require.NoError(t, err)
+		assert.Equal(t, 1, n)
+		ep := m.Global().Epoch()
+		n, err = m.Global().ForgetRefs(refs[:1])
+		require.NoError(t, err)
+		assert.Zero(t, n)
+		assert.Equal(t, ep, m.Global().Epoch())
+		assert.Len(t, fill(t, m.Global(), 1, 900), 1, "the writer lock is free")
+	})
+}
+
+func TestScope_ReadBlock(t *testing.T) {
+	m, _ := open(t, testCfg())
+	refs := fill(t, m.Global(), 1, 10)
+	t.Run("another scope", func(t *testing.T) {
+		_, err := m.Global().ReadBlock(models.RefOf(7, refs[0].Block()))
+		assert.ErrorIs(t, err, models.ErrDenied)
+		assert.False(t, m.Global().Live(models.RefOf(7, refs[0].Block())))
+	})
+	t.Run("an unknown block", func(t *testing.T) {
+		_, err := m.Global().ReadBlock(models.RefOf(0, 99))
+		assert.ErrorContains(t, err, "not found")
+	})
 }

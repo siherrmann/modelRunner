@@ -3,7 +3,7 @@ package store
 import (
 	"github.com/siherrmann/modelrunner/core/memory/models"
 
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // hashindex.go (W3.5, W9): the dedup index of the sealed blocks (first 64 bits of the content hash -> block id) as an open-addressing table. The Go map it replaces

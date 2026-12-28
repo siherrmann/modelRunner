@@ -1,7 +1,7 @@
 // Package training holds modelrunner's training engine; this file only checks its import boundaries.
 //
 // The engine is layered. A package imports only packages of a LOWER layer (and the standard library, gpuer/**, modelrunner/model and
-// modelrunner/formats/** and the standard library leaves modelrunner/intconv and modelrunner/membytes); it never imports modalities, cmd, memory or any other part of modelrunner:
+// modelrunner/formats/**); it never imports modalities, cmd, memory or any other part of modelrunner:
 //
 //	0  tensor                          dense host tensors
 //	1  ops                             differentiable ops
@@ -116,8 +116,8 @@ func TestDepguardTrainingLayers(t *testing.T) {
 				}
 				continue
 			}
-			if strings.HasPrefix(ip, mrModule) && ip != mrModule+"/model" && ip != mrModule+"/core/formats" && ip != mrModule+"/core/intconv" && ip != mrModule+"/core/membytes" && !strings.HasPrefix(ip, mrModule+"/core/formats/") {
-				t.Errorf("training/%s imports %s: the engine imports only model, formats, intconv and membytes of modelrunner", pkg, ip)
+			if strings.HasPrefix(ip, mrModule) && ip != mrModule+"/model" && ip != mrModule+"/core/formats" && !strings.HasPrefix(ip, mrModule+"/core/formats/") {
+				t.Errorf("training/%s imports %s: the engine imports only model and formats of modelrunner", pkg, ip)
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer"
@@ -102,3 +103,21 @@ func TestSyncAtomsOwnsOnlyItsScopes(t *testing.T) {
 }
 
 var _ models.AtomSource = fakeSource(nil)
+
+func TestEndless_SyncAtoms(t *testing.T) {
+	t.Run("without the structure index the atoms are stored all the same", func(t *testing.T) {
+		e := tinyMemory(t)
+		createCrew(t, e)
+		e.Struct = false
+		atoms := atomsOf("doc", 1, 2)
+		for i := range atoms {
+			atoms[i].Scope = "group:crew"
+		}
+		_, err := e.SyncAtoms(context.Background(), "bob", []string{"group:crew"}, atoms)
+		require.NoError(t, err)
+		st, err := e.PrincipalStats("group:crew")
+		require.NoError(t, err)
+		assert.Positive(t, st.Blocks)
+		assert.Nil(t, e.mem.CachedGroup("group:crew"))
+	})
+}

@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/gpuer/backend"
-	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/gpuer/core/intconv"
 )
 
 // The trainer's one dense GEMM (gpuer/platform/{rocm,cuda,metal}: training_gemm2.*): both operands are converted to bf16 once into

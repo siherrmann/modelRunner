@@ -3,8 +3,8 @@ package gguf
 import (
 	"fmt"
 
+	"github.com/siherrmann/gpuer/core/intconv"
 	"github.com/siherrmann/modelrunner/core/formats"
-	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Hadamard reads the "prism.hadamard.*" metadata of a Hadamard-folded checkpoint (nil, nil when the checkpoint is not folded). It checks
