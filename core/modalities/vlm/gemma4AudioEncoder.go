@@ -620,7 +620,7 @@ type g4apAux struct{ in, out backend.DevicePtr }
 // the projection into the text model's width) and returns a device buffer
 // [numTokens, LLMHiddenDim]. It takes ownership of dRaw and frees it.
 func (a *Gemma4AudioEncoder) Project(dRaw backend.DevicePtr, numTokens int) (backend.DevicePtr, error) {
-	defer a.drv.Free(dRaw)
+	defer func() { _ = a.drv.Free(dRaw) }()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.projProgs == nil {

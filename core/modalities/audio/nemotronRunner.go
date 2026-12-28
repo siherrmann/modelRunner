@@ -38,7 +38,7 @@ func (r *AudioModelRunner) runRNNT(ctx context.Context, melFeatures [][]float32,
 	if err != nil {
 		return "", fmt.Errorf("failed to upload mel features: %w", err)
 	}
-	defer r.Driver.Free(dMel)
+	defer func() { _ = r.Driver.Free(dMel) }()
 
 	spec := r.Spec.Audio
 	encoderDim := spec.EncoderDim
@@ -48,7 +48,7 @@ func (r *AudioModelRunner) runRNNT(ctx context.Context, melFeatures [][]float32,
 	if err != nil {
 		return "", fmt.Errorf("nemotron subsampling failed: %w", err)
 	}
-	defer r.Driver.Free(dSub)
+	defer func() { _ = r.Driver.Free(dSub) }()
 
 	promptID := spec.DefaultPromptID
 	if language != "" && r.PromptDictionary != nil {
@@ -61,7 +61,7 @@ func (r *AudioModelRunner) runRNNT(ctx context.Context, melFeatures [][]float32,
 	if err != nil {
 		return "", fmt.Errorf("nemotron encoder failed: %w", err)
 	}
-	defer r.Driver.Free(dEncoded)
+	defer func() { _ = r.Driver.Free(dEncoded) }()
 
 	dims := &nemotronRNNTDims{
 		encoderDim:        encoderDim,
@@ -136,14 +136,14 @@ func (r *AudioModelRunner) StreamChunk(ctx context.Context, newMelFeatures [][]f
 		return "", fmt.Errorf("nemotron subsampling (cached) failed: %w", err)
 	}
 	if dNewSub != nil {
-		defer r.Driver.Free(dNewSub)
+		defer func() { _ = r.Driver.Free(dNewSub) }()
 	}
 	dSub, numNewSub, err := state.takeWholeChunks(gpuCtx, dNewSub, numSub, spec.RightContext+1, encoderDim, isFinal)
 	if err != nil {
 		return "", fmt.Errorf("nemotron chunking failed: %w", err)
 	}
 	if dSub != nil {
-		defer r.Driver.Free(dSub)
+		defer func() { _ = r.Driver.Free(dSub) }()
 	}
 
 	promptID := spec.DefaultPromptID
@@ -176,7 +176,7 @@ func (r *AudioModelRunner) StreamChunk(ctx context.Context, newMelFeatures [][]f
 	if err != nil {
 		return "", fmt.Errorf("nemotron encoder (cached) failed: %w", err)
 	}
-	defer r.Driver.Free(dEncoded)
+	defer func() { _ = r.Driver.Free(dEncoded) }()
 
 	return state.decodePending(gpuCtx, dEncoded, numNewSub, finalizationMarginFrames, isFinal, r.RNNT, dims, r.Vocab)
 }

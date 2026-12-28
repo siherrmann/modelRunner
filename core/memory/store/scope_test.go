@@ -284,6 +284,9 @@ func TestCrashRecoveryFromCopy(t *testing.T) {
 	}
 	dst := t.TempDir()
 	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 		rel, _ := filepath.Rel(dir, p)
 		if d.IsDir() {
 			return os.MkdirAll(filepath.Join(dst, rel), 0o755)

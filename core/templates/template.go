@@ -6,6 +6,8 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/media/audio"
 	"github.com/siherrmann/modelrunner/core/media/image"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/language"
 )
 
 // ChatMessage represents a single turn in a conversation.
@@ -166,7 +168,7 @@ func (t RawTemplate) Format(prompt string) string {
 func (t RawTemplate) FormatMessages(messages []ChatMessage) string {
 	var sb strings.Builder
 	for _, msg := range messages {
-		role := strings.Title(msg.Role)
+		role := cases.Title(language.Und, cases.NoLower).String(msg.Role)
 		if role == "" {
 			role = "User"
 		}

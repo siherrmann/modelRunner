@@ -73,7 +73,7 @@ func (s *sense[M]) encodeOne(t *tower[M], medium M) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer s.g.Driver.Free(rows)
+	defer func() { _ = s.g.Driver.Free(rows) }()
 	data := make([]byte, n*s.width*4)
 	if err := s.g.Driver.MemcpyD2H(data, rows); err != nil {
 		return nil, fmt.Errorf("reading the rows: %w", err)

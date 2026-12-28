@@ -112,12 +112,11 @@ type tfLayer struct {
 
 // Model is the toy checkpoint with its dequantised reference weights.
 type Model struct {
-	embd       []float64 // [V][H]
-	outNorm    []float64
-	out        tfQ4
-	layers     []tfLayer
-	path       string
-	rawTensors map[string][]byte
+	embd    []float64 // [V][H]
+	outNorm []float64
+	out     tfQ4
+	layers  []tfLayer
+	path    string
 }
 
 // WriteTinyFlintGGUF writes the toy Flint checkpoint (seeded) and returns its path and the reference model.

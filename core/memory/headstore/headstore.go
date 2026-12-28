@@ -568,7 +568,7 @@ func (s *Store) fixCentre(ctx context.Context, buf backend.DevicePtr, total, d i
 	if err != nil {
 		return err
 	}
-	defer s.drv.Free(sample)
+	defer func() { _ = s.drv.Free(sample) }()
 	if err := s.drv.MemcpyD2D(sample, 0, buf, 0, int64(total)*int64(d)*4); err != nil {
 		return err
 	}

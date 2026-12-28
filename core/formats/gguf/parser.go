@@ -243,7 +243,7 @@ func (r *Reader) parseHeaders() error {
 		return fmt.Errorf("file too short: %d bytes, need at least 24 for GGUF header", len(r.data))
 	}
 
-	var order binary.ByteOrder = binary.LittleEndian
+	var order binary.ByteOrder
 	magic := binary.LittleEndian.Uint32(r.data[0:4])
 	if magic == 0x46554747 {
 		order = binary.LittleEndian

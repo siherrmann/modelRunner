@@ -85,9 +85,9 @@ func TestDeviceGraphGroupedMoEMatchesHost(t *testing.T) {
 			hl, hg := step(t, hm, had, ex, nil, ckpt)
 			dm, dad := build(s)
 			dm.Device = s
-			dl, dg := step(t, dm, dad, ex, s, ckpt)
+			step(t, dm, dad, ex, s, ckpt)
 			base := s.LiveBuffers() // the first step uploads the frozen small weights
-			dl, dg = step(t, dm, dad, ex, s, ckpt)
+			dl, dg := step(t, dm, dad, ex, s, ckpt)
 			if live := s.LiveBuffers(); live != base {
 				t.Errorf("%d device buffers leaked by the second step", live-base)
 			}

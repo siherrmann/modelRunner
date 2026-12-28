@@ -96,6 +96,7 @@ under one folder (`core/modalities/<modality>`, `core/formats/<format>`).
   - `memory`: the endless memory (`brain`, `store`, `worker`, `eval`, ...); `knowledge`: what the
     knowledge workspace of a host needs from a model (embedder, entities, head sync).
 - `example/`: compiled by CI, the shortest working library programs.
+- `docs/`: what is too long for the README; `docs/architecture.md` is the way of a call through the packages.
 - `tests/`: the black-box suites on real hardware and real checkpoints (see TESTING.md).
 - No `helper`, `util`, `common` package: a function lives next to its callers.
 
@@ -117,5 +118,7 @@ gofmt -l .                                   # prints nothing
 go vet ./...
 GOOS=linux go vet ./...
 GOOS=windows go vet ./...
+make lint                                    # golangci-lint with .golangci.yml
+make vuln                                    # after a change of go.mod
 go test -count=1 -timeout 600s ./...
 ```

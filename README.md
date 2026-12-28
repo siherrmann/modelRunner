@@ -2,7 +2,12 @@
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/siherrmann/modelrunner.svg)](https://pkg.go.dev/github.com/siherrmann/modelrunner)
 [![Go Coverage](https://github.com/siherrmann/modelrunner/wiki/coverage.svg)](https://raw.githack.com/wiki/siherrmann/modelrunner/coverage.html)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/siherrmann/modelrunner/blob/master/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/siherrmann/modelrunner/blob/main/LICENSE)
+[![Lint](https://img.shields.io/github/actions/workflow/status/siherrmann/modelrunner/lint.yml?branch=main&label=Lint)](https://github.com/siherrmann/modelrunner/actions/workflows/lint.yml)
+[![CodeQL](https://img.shields.io/github/actions/workflow/status/siherrmann/modelrunner/codeql.yml?branch=main&label=CodeQL)](https://github.com/siherrmann/modelrunner/actions/workflows/codeql.yml)
+[![Gosec](https://img.shields.io/github/actions/workflow/status/siherrmann/modelrunner/gosec.yml?branch=main&label=Gosec)](https://github.com/siherrmann/modelrunner/actions/workflows/gosec.yml)
+[![Security Policy](https://img.shields.io/badge/Security-Policy-blue.svg)](SECURITY.md)
+[![Dependabot](https://img.shields.io/badge/Dependabot-enabled-blue.svg?logo=dependabot)](.github/dependabot.yml)
 
 <p align="center"><img src=".github/assets/modelRunner.svg" alt="modelRunner" width="320"></p>
 
@@ -573,10 +578,15 @@ Qwen3 0.6B and olmOCR 2 fell into repetition on 3 to 5 of 8 prompts, with it on 
 make test              # the hardware-independent core, mirrors the CI coverage job
 make test-modalities   # real GPU hardware plus a local .cache/ of GGUF weights
 make cover             # coverage profile for the package set CI measures
+make lint              # golangci-lint with .golangci.yml
+make vuln              # known vulnerabilities the code reaches
 ```
 
 The rules every test follows are in [`TESTING.md`](TESTING.md), the rules of every change in
-[`AGENTS.md`](AGENTS.md). `make test-modalities` needs real hardware and multi-GB weights, which is
+[`AGENTS.md`](AGENTS.md), how the packages work together in
+[`docs/architecture.md`](docs/architecture.md). `prek install` turns on the checks of
+`.pre-commit-config.yaml` before every commit. A vulnerability is reported as
+[`SECURITY.md`](SECURITY.md) says. `make test-modalities` needs real hardware and multi-GB weights, which is
 why it is not in CI; green tests there are necessary but not sufficient, since a model can load, run
 and still produce incoherent output.
 

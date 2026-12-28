@@ -299,8 +299,8 @@ func (f *FLUXRunner) Generate(ctx context.Context, req FLUXRequest) (*image.Imag
 	if err != nil {
 		return nil, err
 	}
-	defer drv.Free(dT5)
-	defer drv.Free(dPooled)
+	defer func() { _ = drv.Free(dT5) }()
+	defer func() { _ = drv.Free(dPooled) }()
 	f.logStage("text encoding", &tStage)
 
 	if err := f.MMDiT.Prepare(gridH, gridW, cfg.TextLen); err != nil {
@@ -317,7 +317,7 @@ func (f *FLUXRunner) Generate(ctx context.Context, req FLUXRequest) (*image.Imag
 	if err != nil {
 		return nil, fmt.Errorf("FLUX: alloc noise: %w", err)
 	}
-	defer drv.Free(dNoise)
+	defer func() { _ = drv.Free(dNoise) }()
 	if err := drv.MemcpyH2D(dNoise, core.Float32ToBytes(latents)); err != nil {
 		return nil, fmt.Errorf("FLUX: upload noise: %w", err)
 	}
@@ -346,7 +346,7 @@ func (f *FLUXRunner) Generate(ctx context.Context, req FLUXRequest) (*image.Imag
 	if err != nil {
 		return nil, err
 	}
-	defer drv.Free(dImage)
+	defer func() { _ = drv.Free(dImage) }()
 	f.MMDiT.Release()
 
 	dRGB, err := f.VAE.DecodeLatentsDev(ctx, dImage, 2*gridH, 2*gridW)

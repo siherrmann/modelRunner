@@ -1,4 +1,4 @@
-.PHONY: e2e build test test-modalities test-integration cover cover-html lint fmt vet tidy example runner clean
+.PHONY: e2e build test test-modalities test-integration cover cover-html lint vuln fmt vet tidy example runner clean
 
 # Mirrors .github/workflows/coverage.yml's "go build -v ./..." step.
 # Needs a sibling ../gpuer checkout -- go.mod's replace directive points
@@ -58,14 +58,13 @@ cover:
 cover-html: cover
 	go tool cover -html=coverage.out -o coverage.html
 
-# go vet always; gosec only if installed locally (CI runs it unconditionally
-# via securego/gosec@master in .github/workflows/gosec.yml).
-lint: vet
-	@if command -v gosec >/dev/null 2>&1; then \
-		gosec ./...; \
-	else \
-		echo "gosec not installed locally -- skipping (CI runs it on every push)"; \
-	fi
+# golangci-lint with .golangci.yml; go run pins the version, so nothing has to be installed.
+lint:
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./...
+
+# Known vulnerabilities of the dependencies and the Go version that the code reaches.
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
 vet:
 	go vet ./...

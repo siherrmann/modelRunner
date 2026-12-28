@@ -75,7 +75,7 @@ func LoadGlirel(ctx backend.DriverContext, eng backend.MathEngine, dir string) (
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer func() { _ = closeFn() }()
 
 	hiddenDim := model.HiddenDim()
 	glirelDim := extra.GlirelHiddenSize

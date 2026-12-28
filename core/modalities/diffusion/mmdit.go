@@ -118,8 +118,8 @@ func (m *MMDiTDenoiser) Prepare(gridH, gridW, txtN int) error {
 	if err != nil {
 		return err
 	}
-	defer m.Driver.Free(dCos)
-	defer m.Driver.Free(dSin)
+	defer func() { _ = m.Driver.Free(dCos) }()
+	defer func() { _ = m.Driver.Free(dSin) }()
 
 	g := ggraph.NewGraph(&ggraph.PlannedExecutor{Driver: m.Driver, Module: mp.Module()}, m.Stream)
 	var h *graphs.FluxHandles

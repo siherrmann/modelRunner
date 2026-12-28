@@ -106,9 +106,9 @@ func BuildSingleGemma4ELayerKernel(
 	}
 	nHeads := defaultNHeads
 	nKVHeads := defaultNKVHeads
-	headDim := defaultHeadDim
 	isSWA := layout.IsSWA
 
+	var headDim int
 	if layout.HeadDim > 0 {
 		headDim = int(layout.HeadDim)
 	} else if isSWA {

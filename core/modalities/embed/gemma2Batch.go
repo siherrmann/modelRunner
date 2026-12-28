@@ -377,7 +377,7 @@ func (b *gemma2Batch) embedItems(ctx context.Context, items []EmbedItem, maxToke
 	if err != nil {
 		return nil, st, err
 	}
-	defer b.drv.Free(dRes)
+	defer func() { _ = b.drv.Free(dRes) }()
 	resRow := make([]int, len(uniq)) // row of each unique item inside dRes
 
 	row := 0

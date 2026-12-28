@@ -192,11 +192,9 @@ func (sc *Scenario) ProvLouvain(g *graph.Graph, depth int) []int32 {
 }
 
 func groupKey(file string, depth int) string {
-	dir := file
+	dir := ""
 	if i := strings.LastIndexByte(file, '/'); i >= 0 {
 		dir = file[:i]
-	} else {
-		dir = ""
 	}
 	if depth <= 0 {
 		return dir

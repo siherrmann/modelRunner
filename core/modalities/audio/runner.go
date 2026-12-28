@@ -397,7 +397,7 @@ func (r *AudioModelRunner) runCTC(gpuCtx core.GPUContext, flatMel []float32, nMe
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload mel features: %w", err)
 	}
-	defer gpuCtx.Driver.Free(dMel)
+	defer func() { _ = gpuCtx.Driver.Free(dMel) }()
 	if err := c.launch(gpuCtx, dMel); err != nil {
 		return nil, err
 	}
@@ -469,7 +469,7 @@ func collectDevicePtrs(v reflect.Value, seen map[backend.DevicePtr]struct{}) {
 		for i := 0; i < v.Len(); i++ {
 			collectDevicePtrs(v.Index(i), seen)
 		}
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if !v.IsNil() && v.Elem().Kind() == reflect.Struct {
 			collectDevicePtrs(v.Elem(), seen)
 		}

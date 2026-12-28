@@ -260,13 +260,10 @@ func TestRollbackToEpochAndTime(t *testing.T) {
 	all, _ := scenarioWrites()
 	var epochs []uint64
 	sc, _ := m.PrincipalScope("team")
-	times := []time.Time{}
-	for i, w := range all[:6] {
+	for _, w := range all[:6] {
 		applyWrites(t, m, &cfg, "team", []wr{w}, nil)
 		epochs = append(epochs, sc.WriteEpoch())
-		times = append(times, time.Now())
 		time.Sleep(3 * time.Millisecond)
-		_ = i
 	}
 	ref := newGroupMgr(t, cfg, t.TempDir(), "alice", "bob", "mallory")
 	defer ref.Close()

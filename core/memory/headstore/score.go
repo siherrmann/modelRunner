@@ -64,7 +64,7 @@ func (s *Store) scoreRows(buf backend.DevicePtr, runs []atomRun, d, vocab int, h
 	if err != nil {
 		return err
 	}
-	defer s.drv.Free(logits)
+	defer func() { _ = s.drv.Free(logits) }()
 	host := make([]float32, ch*vocab)
 	cap := float64(s.mr.HeadInfo().Softcap)
 	for si, r := range runs {

@@ -45,7 +45,6 @@ func recCausalPad2D(r *rec, dIn backend.DevicePtr, channels, h, w, padTop, padBo
 		if cur, err = step(channels*h, curW, padRight, cur, z); err != nil {
 			return nil, 0, 0, err
 		}
-		curW += padRight
 	}
 	if padTop > 0 {
 		z, err := r.zeros(channels * padTop * newW)

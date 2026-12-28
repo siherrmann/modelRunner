@@ -1,0 +1,22 @@
+# The checks before every commit. Every hook is a command of this repository, so nothing is fetched from another one.
+# Turn them on once per clone with `prek install` (a single binary, no Python) or `pre-commit install`.
+repos:
+  - repo: local
+    hooks:
+      - id: gofmt
+        name: gofmt
+        entry: gofmt -l -w
+        language: system
+        types: [go]
+      - id: vet
+        name: go vet
+        entry: go vet ./...
+        language: system
+        types: [go]
+        pass_filenames: false
+      - id: lint
+        name: golangci-lint
+        entry: make lint
+        language: system
+        types: [go]
+        pass_filenames: false

@@ -456,7 +456,7 @@ func (mr *ModelRunner) GenerateBatched(
 	if err != nil || stream == nil {
 		return nil, fmt.Errorf("GenerateBatched: create stream: %w", err)
 	}
-	defer driver.DestroyStream(stream)
+	defer func() { _ = driver.DestroyStream(stream) }()
 	driverCtx := backend.DriverContext{Driver: driver, Stream: stream}
 
 	maxInter, maxHeads, maxHeadDim := interDim, nHeads, headDim // over all layers
@@ -826,7 +826,7 @@ func (mr *ModelRunner) GenerateBatched(
 	// cacheR0..cacheR0+B-1 without touching a single kernel.
 	cacheOK := false
 	if cacheN > 0 {
-		if kvChunks.Buffers != nil && len(kvChunks.Buffers) > 0 {
+		if len(kvChunks.Buffers) > 0 {
 			return nil, fmt.Errorf("GenerateBatched: the KV cache regions (%d floats) exceed one buffer; lower the KV budget or use a quantized KV cache", totalFloats)
 		}
 		poolPtr, regionBytes, totalBytes := keyPool, intconv.To[int64](perSeqFloats)*4, intconv.To[int64](totalFloats)*4
@@ -845,11 +845,10 @@ func (mr *ModelRunner) GenerateBatched(
 		if !mr.prefixKV.bindPool(poolPtr.Uintptr()) || parkErr != nil {
 			// The pool was freed or reallocated since the plan was made: nothing
 			// it described is still there.
-			cacheR0, cacheReuse, maxPrefill = 0, make([]int, B), maxPromptLen-1
+			cacheR0, cacheReuse = 0, make([]int, B)
 			chunks.abort()
 			chunks = nil
 			mr.prefixKV.invalidate(0, cacheN)
-			cacheSwaps = nil
 		} else if len(cacheSwaps) > 0 {
 			// Carry out on the pool the swaps the plan made on the entries, so each row's
 			// region holds its own conversation.

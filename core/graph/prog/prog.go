@@ -196,7 +196,7 @@ func (b *Builder) MatMul(a, w, out backend.DevicePtr, m, n, k int, transA, trans
 	case qt == backend.QUANT_FP_16:
 		b.Call("GemmBiasAct", a, w, nil, out, m, k, n, backend.ACT_NONE, qt)
 	case m > quantGEMVMaxRows && b.rec != nil && core.CapsOf(b.eng).HalfMatMul:
-		var dF32, dF16 any = nil, nil
+		var dF32, dF16 any
 		if b.Temp != nil {
 			p32, err32 := b.Temp.Get(int64(n) * int64(k) * 4)
 			p16, err16 := b.Temp.Get(int64(n) * int64(k) * 2)

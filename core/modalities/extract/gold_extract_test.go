@@ -58,7 +58,7 @@ type w26Atom struct {
 func w26Conv(r ExtractResult, id int) w26Atom {
 	a := w26Atom{ID: id, Words: r.Words}
 	for _, e := range r.Entities {
-		a.Entities = append(a.Entities, goldEnt{e.Start, e.End, e.Label, e.Score})
+		a.Entities = append(a.Entities, goldEnt(e))
 	}
 	for _, x := range r.Relations {
 		a.Rels = append(a.Rels, goldRel{x.HeadIdx, x.TailIdx, x.Relation, x.Score})

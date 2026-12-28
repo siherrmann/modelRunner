@@ -124,7 +124,7 @@ func (r *Reader) hostRows(seqs [][]int32, batch int) ([]TextRows, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer r.mr.Gpuer.Driver.Free(rows.X)
+	defer func() { _ = r.mr.Gpuer.Driver.Free(rows.X) }()
 	host := make([]float32, len(rows.Tokens)*rows.D)
 	if err := r.mr.Gpuer.Driver.MemcpyD2H(membytes.Of(host), rows.X); err != nil {
 		return nil, err

@@ -83,7 +83,7 @@ func (a *Gemma4AudioEncoder) buildTables(hidden int) error {
 	if err != nil {
 		return err
 	}
-	defer a.drv.Free(dPos)
+	defer func() { _ = a.drv.Free(dPos) }()
 	dWin, err := alloc(gemma4AudioFrameLen)
 	if err != nil {
 		return err

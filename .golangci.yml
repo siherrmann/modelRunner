@@ -1,0 +1,20 @@
+# golangci-lint: the standard linters (errcheck, govet, ineffassign, staticcheck, unused). `make lint` runs it.
+version: "2"
+linters:
+  settings:
+    staticcheck:
+      # Bugs, deprecations and simplifications; no style (ST) and no quick fix suggestions (QF).
+      checks: ["all", "-ST*", "-QF*"]
+  exclusions:
+    generated: lax
+    presets:
+      # Close, Flush, Remove and prints on a path that has nothing left to report to.
+      - std-error-handling
+    rules:
+      # A test releases device buffers and fakes without checking; what it tests goes through require and assert.
+      # Helpers kept for a probe that is not checked in are no dead code of the library.
+      - path: _test\.go
+        linters: [errcheck, unused]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

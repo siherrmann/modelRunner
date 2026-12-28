@@ -217,7 +217,7 @@ func (mr *ModelRunner) SetAdapter(f *adapter.File, id string) error {
 	if err != nil {
 		return err
 	}
-	defer drv.DestroyStream(stream)
+	defer func() { _ = drv.DestroyStream(stream) }()
 	ctx := backend.DriverContext{Driver: drv, Stream: stream}
 	scale := f.Scale()
 	scaleRec := backend.NewRec(mr.Gpuer.Engine, ctx) // B carries alpha/rank: all scalings are ONE compiled program

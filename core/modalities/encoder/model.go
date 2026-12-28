@@ -270,7 +270,7 @@ func (m *LoadedModel) ForwardHidden(tokenIDs, tokenTypeIDs []int32) ([]float32, 
 	if err != nil {
 		return nil, 0, fmt.Errorf("encoder: ForwardHidden: %w", err)
 	}
-	defer m.driver.Free(dHidden)
+	defer func() { _ = m.driver.Free(dHidden) }()
 
 	hiddenDim := m.embLayout.HiddenDim
 	outBytes := make([]byte, seqLen*hiddenDim*4)
@@ -303,7 +303,7 @@ func (m *LoadedModel) CLSHidden(tokenIDs, tokenTypeIDs []int32) ([]float32, erro
 	if err != nil {
 		return nil, err
 	}
-	defer m.driver.Free(dCLS)
+	defer func() { _ = m.driver.Free(dCLS) }()
 
 	hiddenDim := m.embLayout.HiddenDim
 	outBytes := make([]byte, hiddenDim*4)
@@ -319,7 +319,7 @@ func (m *LoadedModel) CLSHiddenDevice(tokenIDs, tokenTypeIDs []int32) (backend.D
 	if err != nil {
 		return nil, fmt.Errorf("encoder: CLSHiddenDevice: %w", err)
 	}
-	defer m.driver.Free(dHidden)
+	defer func() { _ = m.driver.Free(dHidden) }()
 	hiddenDim := m.embLayout.HiddenDim
 
 	dCLS, err := m.driver.Alloc(int64(hiddenDim) * 4)

@@ -68,7 +68,7 @@ func NewPerLayerEmbedder(g *gpuer.Gpuer, extractor formats.LayerWeightExtractor,
 	if errS != nil {
 		return nil, fmt.Errorf("failed to create stream in PerLayerEmbedder: %w", errS)
 	}
-	defer g.Driver.DestroyStream(stream)
+	defer func() { _ = g.Driver.DestroyStream(stream) }()
 
 	drvCtx := backend.DriverContext{Driver: g.Driver, Stream: stream}
 

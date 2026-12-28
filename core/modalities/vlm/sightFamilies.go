@@ -359,7 +359,7 @@ func idefics3Eyes(path string, c *mmproj.EncoderConfig, width int) (*eyes, error
 					if err != nil {
 						return nil, err
 					}
-					defer g.Driver.Free(in)
+					defer func() { _ = g.Driver.Free(in) }()
 					if err := g.Driver.MemcpyH2D(in, pixels); err != nil {
 						return nil, err
 					}
@@ -367,7 +367,7 @@ func idefics3Eyes(path string, c *mmproj.EncoderConfig, width int) (*eyes, error
 					if err != nil {
 						return nil, err
 					}
-					defer g.Driver.Free(features)
+					defer func() { _ = g.Driver.Free(features) }()
 					return proj.Forward(ctx, features, side/c.PatchSize, side/c.PatchSize)
 				}),
 				close: func() { enc.Close(); proj.Close(); _ = pool.Clear() },

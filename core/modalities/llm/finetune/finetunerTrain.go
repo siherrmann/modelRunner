@@ -61,7 +61,7 @@ func (f *FineTuner) CreateAdapter(ctx context.Context, trainSet, evalSet []model
 		f.logf("finetune: resuming %s after %d batches\n", o.Out, st.Done)
 	}
 	defer func() { err = errors.Join(err, f.restore()) }()
-	ad := f.ad
+	var ad *lora.Adapter
 	if resume != "" {
 		if err := f.useAdapter(resume); err != nil {
 			return res, err

@@ -3,19 +3,20 @@ on:
   push:
     branches:
       - main
-  pull_request:
-    branches:
-      - main
+permissions:
+  contents: read
 jobs:
   Patch:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushes the tag
     steps:
       - name: Checkout Source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Minor version for each merge
-        uses: anothrNick/github-tag-action@1.73.0
+        uses: anothrNick/github-tag-action@4ed44965e0db8dab2b466a16da04aec3cc312fd8 # 1.75.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEFAULT_BUMP: minor

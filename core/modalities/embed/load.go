@@ -12,6 +12,6 @@ func loadCheckpoint(ctx backend.DriverContext, eng backend.MathEngine, path stri
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer func() { _ = closeFn() }()
 	return model, nil
 }

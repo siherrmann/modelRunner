@@ -1,9 +1,7 @@
 package llm
 
 import (
-	"encoding/binary"
 	"fmt"
-	"math"
 
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
@@ -167,19 +165,6 @@ func packInklingLayerData(ex formats.LayerWeightExtractor, blockIdx int, layout 
 		}
 	}
 	return buf, nil
-}
-
-// inklingF32At reads n fp32 values of an Extra role of a packed layer blob (tests and host-side checks).
-func inklingF32At(blob []byte, layout gkvcache.TransformerWeightsLayout, role string, n int) []float32 {
-	off := layout.ExtraOffset(role)
-	if off < 0 || int(off)+4*n > len(blob) {
-		return nil
-	}
-	out := make([]float32, n)
-	for i := range out {
-		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(blob[int(off)+4*i:]))
-	}
-	return out
 }
 
 // inklingGraphConfig is the model part of graphs.InklingConfig (the dispatch shape, quant fallback and KV slots are set

@@ -339,7 +339,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	}
 
 	var tokenEmbdPtr backend.DevicePtr
-	var tokenEmbdQuantType backend.QuantType = backend.QUANT_FP_32
+	var tokenEmbdQuantType backend.QuantType
 	var tokenEmbdF32 []byte
 
 	if tokenEmbdInfo, tokenEmbdQuantType, err = keepTensor(extractor, quant, tokenEmbdInfo); err != nil {
@@ -492,11 +492,6 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		quantization,
 	)
 
-	maxSeqLen := 2048
-	if cfg.ContextLength > 0 && int(cfg.ContextLength) < maxSeqLen {
-		maxSeqLen = int(cfg.ContextLength)
-	}
-
 	layerKVHeads := make([]int, cfg.BlockCount)
 	var kvHeads int
 	for i := 0; i < int(cfg.BlockCount); i++ {
@@ -557,18 +552,6 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		layout.NormType = 0
 	} else {
 		layout.NormType = 1
-	}
-	if reader != nil {
-		for name, t := range reader.Tensors() {
-			if strings.HasPrefix(name, "blk.5.") {
-				sample := []float32{}
-				if t.Type == 0 && len(t.Data) >= 16 {
-					for i := 0; i < 4 && (i+1)*4 <= len(t.Data); i++ {
-						sample = append(sample, math.Float32frombits(uint32(t.Data[i*4])|uint32(t.Data[i*4+1])<<8|uint32(t.Data[i*4+2])<<16|uint32(t.Data[i*4+3])<<24))
-					}
-				}
-			}
-		}
 	}
 	var residentLayers []backend.DevicePtr
 	var layerLogicalOffset []uint64

@@ -273,7 +273,7 @@ func LoadGlinerT5(ctx backend.DriverContext, eng backend.MathEngine, dir string)
 	if err != nil {
 		return fail(err)
 	}
-	defer b.drv.Free(dIdx)
+	defer func() { _ = b.drv.Free(dIdx) }()
 	if b.bias, err = b.drv.Alloc(int64((2*D+1)*c.Heads) * 4); err != nil {
 		return fail(err)
 	}

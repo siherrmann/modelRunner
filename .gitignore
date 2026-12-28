@@ -34,3 +34,6 @@ go.work.sum
 # Stray test-run artifacts
 output.png
 /bin/
+
+# Python caches of the reference generators
+__pycache__/

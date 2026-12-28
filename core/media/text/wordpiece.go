@@ -281,10 +281,9 @@ func spaceAroundCJK(text string) string {
 
 // TODO: add comment
 func splitOnPunctuation(word string) []string {
-	runes := []rune(word)
 	var out []string
 	var cur strings.Builder
-	for _, r := range runes {
+	for _, r := range word {
 		if isPunctuationRune(r) {
 			if cur.Len() > 0 {
 				out = append(out, cur.String())

@@ -186,9 +186,8 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 		current += getTensorSize([]string{"attn_output.weight", "o_proj.weight"}, int64(numHeads*headDim*int(cfg.EmbeddingDim)*4), true)
 	}
 
-	var postAttnRMSNormOffset int64 = -1
+	var postAttnRMSNormOffset, postRMSNormOffset int64
 	var ffnRMSNormOffset int64 = -1
-	var postRMSNormOffset int64 = -1
 
 	szPostAttn := getTensorSize([]string{"post_attention_norm.weight", "post_attention_layernorm.weight", "attn_post_norm.weight"}, int64(cfg.EmbeddingDim*4), false)
 	szFFNNorm := getTensorSize([]string{"ffn_norm.weight", "pre_feedforward_layernorm.weight"}, int64(cfg.EmbeddingDim*4), false)

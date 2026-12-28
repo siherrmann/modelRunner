@@ -88,7 +88,7 @@ func LoadGliner(ctx backend.DriverContext, eng backend.MathEngine, dir string) (
 	if err != nil {
 		return nil, err
 	}
-	defer closeFn()
+	defer func() { _ = closeFn() }()
 
 	g, err := loadGlinerHeads(ctx.Driver, extra, model.HiddenDim(), func(name string, n int) ([]float32, error) {
 		info, ok := extractor.GetTensorInfo(name)

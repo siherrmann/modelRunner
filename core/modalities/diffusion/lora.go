@@ -378,12 +378,12 @@ func mergeLoRADelta(drv backend.GPUDriver, eng backend.MathEngine, stream backen
 	if err != nil {
 		return fmt.Errorf("alloc down: %w", err)
 	}
-	defer drv.Free(dDown)
+	defer func() { _ = drv.Free(dDown) }()
 	dUp, err := drv.Alloc(int64(len(up)) * 4)
 	if err != nil {
 		return fmt.Errorf("alloc up: %w", err)
 	}
-	defer drv.Free(dUp)
+	defer func() { _ = drv.Free(dUp) }()
 	if err := drv.MemcpyH2D(dDown, core.Float32ToBytes(down)); err != nil {
 		return fmt.Errorf("upload down: %w", err)
 	}

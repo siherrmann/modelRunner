@@ -60,7 +60,7 @@ func UploadFormatted(g *gpuer.Gpuer, data []byte, src backend.QuantType, elems, 
 		_ = drv.Free(out)
 		return nil, err
 	}
-	defer drv.DestroyStream(stream)
+	defer func() { _ = drv.DestroyStream(stream) }()
 	ctx := backend.DriverContext{Driver: drv, Stream: stream}
 
 	fail := func(e error) (backend.DevicePtr, error) { _ = drv.Free(out); return nil, e }

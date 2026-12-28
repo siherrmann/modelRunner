@@ -128,7 +128,7 @@ func (p *RerankPipeline) scoreLogits(tokenIDs, tokenTypeIDs []int32) ([]float32,
 	if err != nil {
 		return nil, err
 	}
-	defer p.model.Driver().Free(dLogits)
+	defer func() { _ = p.model.Driver().Free(dLogits) }()
 
 	logits := make([]float32, p.head.NumLabels)
 	if err := backend.ReadSlice(p.model.Driver(), dLogits, logits); err != nil {

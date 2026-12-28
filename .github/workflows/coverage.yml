@@ -6,12 +6,16 @@ on:
   pull_request:
     branches:
       - main
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # the report is pushed to the wiki
     steps:
       - name: Checkout modelrunner
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: modelrunner
       # go.mod has `replace gpuer => ../gpuer` — a local relative path this
@@ -19,12 +23,12 @@ jobs:
       # module version. Until then, CI needs gpuer checked out as a
       # sibling directory to build at all.
       - name: Checkout gpuer (sibling, for the local replace directive)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: siherrmann/gpuer
           path: gpuer
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
       - name: Build
@@ -56,7 +60,7 @@ jobs:
         # go.mod is found: the module is checked out into modelrunner/.
         run: go work init ./modelrunner
       - name: Update coverage report
-        uses: ncruces/go-coverage-report@v0
+        uses: ncruces/go-coverage-report@69fd9ab687d384cc6c78c31967e204abdfa21271 # v0.3.3
         with:
           coverage-file: modelrunner/coverage.out
           report: true
