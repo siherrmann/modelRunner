@@ -11,6 +11,7 @@ import (
 	"github.com/siherrmann/gpuer/core/agg"
 	"github.com/siherrmann/gpuer/core/graph"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -28,7 +29,7 @@ func mix(x uint64) uint64 {
 
 func hashStr(s string) uint64 {
 	h := fnv.New64a()
-	h.Write([]byte(s))
+	_, _ = h.Write([]byte(s))
 	return h.Sum64()
 }
 
@@ -41,7 +42,7 @@ func srcKind(file string, buckets int) int {
 			break
 		}
 	}
-	return int(hashStr(seg) % uint64(buckets))
+	return intconv.To[int](hashStr(seg) % intconv.To[uint64](buckets))
 }
 
 // BuildHeads aggregates the units of every page of a layout into page heads (models.HeadSpec) and quantises the neighbour-page counts from the
@@ -85,7 +86,7 @@ func BuildHeads(sc *Scenario, spec models.HeadSpec, l page.Layout, g *graph.Grap
 		sort.Slice(ws, func(i, j int) bool { return ws[i].w > ws[j].w || (ws[i].w == ws[j].w && ws[i].p < ws[j].p) })
 		var h agg.Heavy = spec.NearAgg().Identity()
 		for i := 0; i < len(ws) && i < spec.NearK; i++ {
-			h.E = append(h.E, agg.Entry{Key: uint64(ws[i].p), Count: uint64(math.Max(1, math.Round(ws[i].w)))})
+			h.E = append(h.E, agg.Entry{Key: intconv.Wrap[uint64](ws[i].p), Count: uint64(math.Max(1, math.Round(ws[i].w)))})
 		}
 		if len(ws) > spec.NearK {
 			h.D = uint64(math.Round(ws[spec.NearK].w))
@@ -139,7 +140,7 @@ func MeasureHeads(sc *Scenario, spec models.HeadSpec, l page.Layout, g *graph.Gr
 	for v := 0; v < c.N(); v++ {
 		tok += int64(c.End[v] - c.Start[v])
 	}
-	r.MergeOK = all.Units() == uint64(c.N()) && all.Tokens == tok && all.Epochs.Min == 0 && all.Epochs.Max == int64(c.N()-1)
+	r.MergeOK = all.Units() == intconv.To[uint64](c.N()) && all.Tokens == tok && all.Epochs.Min == 0 && all.Epochs.Max == int64(c.N()-1)
 	// neighbour cover from the decoded heads: share of the cross-page edge weight that the decoded top-K pages carry
 	var cross, covered, inside, tot float64
 	for u := 0; u < g.N(); u++ {
@@ -190,7 +191,7 @@ func MeasureHeads(sc *Scenario, spec models.HeadSpec, l page.Layout, g *graph.Gr
 		}
 		return old
 	}
-	rng := rand.New(rand.NewSource(7))
+	rng := rand.New(rand.NewSource(7)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	rs := []int{1, 4, 8, 16}
 	hit := map[int]int{}
 	tn := 0
@@ -215,7 +216,7 @@ func MeasureHeads(sc *Scenario, spec models.HeadSpec, l page.Layout, g *graph.Gr
 		sort.Slice(rank, func(i, j int) bool { return rank[i].s > rank[j].s })
 		top := map[int32]int{}
 		for i, x := range rank {
-			top[int32(x.p)] = i
+			top[intconv.To[int32](x.p)] = i
 		}
 		for _, nb := range knn[u] {
 			tn++

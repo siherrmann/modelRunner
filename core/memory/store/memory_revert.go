@@ -133,7 +133,7 @@ func (m *Manager) revertDerived(root string, p *models.RollbackPlan, rebuild fun
 // filterJSONL rewrites a JSON-lines file keeping the lines for which keep returns true. It returns the number removed. Missing files are
 // fine. The rewrite is atomic (tmp file + rename).
 func filterJSONL(path string, keep func(line []byte) bool) (int, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		if os.IsNotExist(err) {
 			return 0, nil
@@ -160,7 +160,7 @@ func filterJSONL(path string, keep func(line []byte) bool) (int, error) {
 		return 0, nil
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(tmp, out.Bytes(), 0o600); err != nil {
 		return 0, err
 	}
 	return removed, os.Rename(tmp, path)

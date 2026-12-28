@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // weightUpload.go: the device-side half of the weight-format rule (weightFormat.go). UploadFormatted puts the bytes of a tensor as the
@@ -82,8 +83,8 @@ func UploadFormatted(g *gpuer.Gpuer, data []byte, src backend.QuantType, elems, 
 		switch dst {
 		case backend.QUANT_Q_8_0:
 			dOut := out.Offset(first/32*34, n/32*34)
-			rec.Call("DispatchKernel", QuantizeKernelName, [3]uint32{uint32((n/32 + 255) / 256), 1, 1}, [3]uint32{256, 1, 1},
-				[]backend.Slot{rec.Ext(dIn), rec.Ext(dOut)}, []any{int32(n / 32), int32(src)})
+			rec.Call("DispatchKernel", QuantizeKernelName, [3]uint32{intconv.To[uint32]((n/32 + 255) / 256), 1, 1}, [3]uint32{256, 1, 1},
+				[]backend.Slot{rec.Ext(dIn), rec.Ext(dOut)}, []any{intconv.To[int32](n / 32), intconv.To[int32](src)})
 		case backend.QUANT_FP_32:
 			rec.Call("Dequantize", rec.Ext(dIn), rec.Ext(out.Offset(first*4, n*4)), int(n), src)
 		case backend.QUANT_FP_16:
@@ -112,7 +113,7 @@ func ColsOfGGUF(dims []uint64) int64 {
 	if len(dims) == 0 {
 		return 1
 	}
-	return int64(dims[0])
+	return intconv.To[int64](dims[0])
 }
 
 // ColsOfRowMajor is the row width of a tensor whose shape is listed outermost first (safetensors, PyTorch).
@@ -120,7 +121,7 @@ func ColsOfRowMajor(shape []uint64) int64 {
 	if len(shape) == 0 {
 		return 1
 	}
-	return int64(shape[len(shape)-1])
+	return intconv.To[int64](shape[len(shape)-1])
 }
 
 // FormatAndUpload is the whole rule in one call, the entry point for loaders that hold the raw bytes of a tensor themselves (the GGUF

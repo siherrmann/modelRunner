@@ -75,7 +75,7 @@ func LoadGliner(ctx backend.DriverContext, eng backend.MathEngine, dir string) (
 		return LoadGlinerT5(ctx, eng, dir)
 	}
 	extraPath := filepath.Join(dir, "gliner_extra_config.json")
-	extraData, err := os.ReadFile(extraPath)
+	extraData, err := os.ReadFile(extraPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("extract: %s: %w", extraPath, err)
 	}
@@ -220,8 +220,8 @@ func (g *LoadedGliner) Close() {
 	g.closeBatch()
 	drv := g.bb.driver()
 	if g.dProjW != nil {
-		drv.Free(g.dProjW)
-		drv.Free(g.dProjB)
+		_ = drv.Free(g.dProjW)
+		_ = drv.Free(g.dProjB)
 	}
 	g.spanRep.close(drv)
 	g.promptRepMLP.close(drv)

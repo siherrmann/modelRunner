@@ -9,6 +9,7 @@ import (
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 
@@ -133,7 +134,7 @@ func (h *mtpHead) program(sh mtpShape) (mtpProgram, error) {
 
 // at is the activation pool from a float offset on.
 func (h *mtpHead) at(floats uint64, rows int) backend.DevicePtr {
-	return h.mr.actPool.Offset(int64(floats)*4, int64(rows*h.hiddenDim)*4)
+	return h.mr.actPool.Offset(intconv.To[int64](floats)*4, int64(rows*h.hiddenDim)*4)
 }
 
 // lookup writes the embeddings of ids to the activation pool.

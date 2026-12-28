@@ -8,6 +8,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Tensor naming bridges for SD 1.5.
@@ -277,7 +278,7 @@ func tensorDims(p core.TensorFloat32Provider, name string) ([]int, bool) {
 	}
 	dims := make([]int, len(info.Dims))
 	for i, d := range info.Dims {
-		dims[i] = int(d)
+		dims[i] = intconv.To[int](d)
 	}
 	return dims, true
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Hadamard reads the "prism.hadamard.*" metadata of a Hadamard-folded checkpoint (nil, nil when the checkpoint is not folded). It checks
@@ -55,7 +56,7 @@ func (r *Reader) Hadamard() (*formats.Hadamard, error) {
 		}
 		sv := make([]float32, w)
 		for i := range sv {
-			sv[i] = float32(int32(values[off+i]))
+			sv[i] = float32(intconv.Wrap[int32](values[off+i]))
 		}
 		h.Signs[int(w)] = sv
 		h.Widths = append(h.Widths, int(w))

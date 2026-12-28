@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/core/fp16"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Content WAL of store/2 (memory V2, W4.3; design 3.4, plan 3A.4, measurement baseline/W4-0-measure.md).
@@ -198,7 +199,7 @@ func appendSub(dst []byte, tag, ver uint8, body []byte) []byte {
 	dst = binary.AppendUvarint(dst, uint64(len(body)))
 	return append(dst, body...)
 }
-func appendHalf(dst []byte, h uint16) []byte { return append(dst, byte(h), byte(h>>8)) }
+func appendHalf(dst []byte, h uint16) []byte { return append(dst, intconv.Wrap[byte](h), byte(h>>8)) }
 
 func appendSource(dst []byte, s Source) []byte {
 	dst = appendUv(dst, s.ID)
@@ -224,7 +225,7 @@ func bodyBlock(b *WALBlock) []byte {
 	o = appendUv(o, uint64(b.Ctx))
 	o = appendUv(o, uint64(len(b.Tokens)))
 	for _, t := range b.Tokens {
-		o = appendUv(o, uint64(uint32(t)))
+		o = appendUv(o, uint64(intconv.Wrap[uint32](t)))
 	}
 	return o
 }
@@ -253,7 +254,7 @@ func bodyEdges(es []WALEdge) []byte {
 	o = appendUv(o, uint64(len(es)))
 	for _, e := range es {
 		o = appendUv(o, uint64(e.U))
-		o = appendSv(o, int64(uint64(e.V)-uint64(e.U))) // wrapping difference: deterministic for every pair
+		o = appendSv(o, intconv.Wrap[int64](uint64(e.V)-uint64(e.U))) // wrapping difference: deterministic for every pair
 		for _, h := range e.Ch {
 			o = appendHalf(o, h)
 		}
@@ -295,7 +296,7 @@ func bodyTombstone(t *WALTombstone) ([]byte, error) {
 }
 
 func bodyCommit(epoch Epoch, subs int) []byte {
-	return appendUv(appendUv(nil, uint64(epoch)), uint64(subs))
+	return appendUv(appendUv(nil, uint64(epoch)), intconv.To[uint64](subs))
 }
 
 // EncodeWALBatch encodes b deterministically (canonical sub-record order). It does not assign the epoch.
@@ -408,12 +409,12 @@ func (r *walReader) take(n uint64) []byte {
 	if r.err != nil {
 		return nil
 	}
-	if n > uint64(r.left()) {
+	if n > intconv.To[uint64](r.left()) {
 		r.fail("length %d exceeds the %d bytes left", n, r.left())
 		return nil
 	}
-	s := r.b[r.p : r.p+int(n)]
-	r.p += int(n)
+	s := r.b[r.p : r.p+intconv.To[int](n)]
+	r.p += intconv.To[int](n)
 	return s
 }
 func (r *walReader) str() string { return string(r.take(r.uvarint())) }
@@ -431,11 +432,11 @@ func (r *walReader) count(minElem int) int {
 	if r.err != nil {
 		return 0
 	}
-	if n > uint64(r.left()/minElem) {
+	if n > intconv.To[uint64](r.left()/minElem) {
 		r.fail("count %d exceeds the %d bytes left", n, r.left())
 		return 0
 	}
-	return int(n)
+	return intconv.To[int](n)
 }
 
 // end finishes a body: with the known version every byte must be consumed; a newer version may carry appended fields.
@@ -515,7 +516,7 @@ func DecodeWALBatch(p []byte) (*WALBatch, error) {
 			if n := br.count(1); n > 0 {
 				x.Tokens = make([]int32, n)
 				for i := range x.Tokens {
-					x.Tokens[i] = int32(br.u32("token"))
+					x.Tokens[i] = intconv.Wrap[int32](br.u32("token"))
 				}
 			}
 			b.Blocks = append(b.Blocks, x)
@@ -546,7 +547,7 @@ func DecodeWALBatch(p []byte) (*WALBatch, error) {
 			for i := 0; i < n && br.err == nil; i++ {
 				var e WALEdge
 				e.U = UnitID(br.uvarint())
-				e.V = UnitID(uint64(e.U) + uint64(br.svarint()))
+				e.V = UnitID(uint64(e.U) + intconv.Wrap[uint64](br.svarint()))
 				for c := range e.Ch {
 					e.Ch[c] = br.half()
 				}

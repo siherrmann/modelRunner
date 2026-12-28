@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/arch"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
@@ -162,7 +163,7 @@ func (s *Session) LaunchMoE(kernel string, grid, block [3]int, args ...any) erro
 			}
 			bufs = append(bufs, p)
 		case int:
-			scalars = append(scalars, int32(v))
+			scalars = append(scalars, intconv.To[int32](v))
 		case int32, uint32, float32, uint64:
 			scalars = append(scalars, v)
 		default:
@@ -171,8 +172,8 @@ func (s *Session) LaunchMoE(kernel string, grid, block [3]int, args ...any) erro
 	}
 	t0 := time.Now()
 	defer func() { s.prof.Launches++; s.prof.LaunchTime += time.Since(t0) }()
-	g := [3]uint32{uint32(grid[0]), uint32(grid[1]), uint32(grid[2])}
-	b := [3]uint32{uint32(block[0]), uint32(block[1]), uint32(block[2])}
+	g := [3]uint32{intconv.To[uint32](grid[0]), intconv.To[uint32](grid[1]), intconv.To[uint32](grid[2])}
+	b := [3]uint32{intconv.To[uint32](block[0]), intconv.To[uint32](block[1]), intconv.To[uint32](block[2])}
 	return s.G.Engine.DispatchKernel(s.ctx, kernel, g, b, bufs, scalars)
 }
 

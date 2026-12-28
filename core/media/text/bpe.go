@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // trieNode is a node in the byte-level trie used to parse special tokens.
@@ -278,9 +280,9 @@ func (t *BPETokenizer) InitFromGGUF(vocab []string, scores []float32, specialTok
 	}
 
 	for id, token := range vocab {
-		if token == "</s>" || token == "<eos>" || token == "<|end_of_text|>" || token == "<|endoftext|>" || token == "<|eot_id|>" || token == "<|im_end|>" || token == "<end_of_utterance>" || token == "<turn|>" || token == "<end_of_turn>" {
+		if token == "</s>" || token == "<eos>" || token == "<|end_of_text|>" || token == "<|endoftext|>" || token == "<|eot_id|>" || token == "<|im_end|>" || token == "<end_of_utterance>" || token == "<turn|>" || token == "<end_of_turn>" { // #nosec G101 -- names of special tokens
 			t.stopIDs[int32(id)] = true
-			if t.eosID == -1 && (token == "</s>" || token == "<eos>" || token == "<|end_of_text|>" || token == "<|endoftext|>" || token == "<|eot_id|>" || token == "<turn|>") {
+			if t.eosID == -1 && (token == "</s>" || token == "<eos>" || token == "<|end_of_text|>" || token == "<|endoftext|>" || token == "<|eot_id|>" || token == "<turn|>") { // #nosec G101 -- names of special tokens
 				t.eosID = int32(id)
 			}
 		}
@@ -661,7 +663,7 @@ func (t *BPETokenizer) Decode(tokens []int32) (string, error) {
 	var outBytes []byte
 
 	for _, tokenID := range tokens {
-		if tokenID < 0 || tokenID >= int32(len(t.vocab)) {
+		if tokenID < 0 || tokenID >= intconv.To[int32](len(t.vocab)) {
 			continue
 		}
 
@@ -670,7 +672,7 @@ func (t *BPETokenizer) Decode(tokens []int32) (string, error) {
 			continue
 		}
 		tokenStr := t.vocab[tokenID]
-		if tokenStr == "<s>" || tokenStr == "</s>" || tokenStr == "<pad>" || tokenStr == "<|end_of_text|>" || tokenStr == "<|eot_id|>" || tokenStr == "<|im_end|>" || tokenStr == "<end_of_utterance>" || tokenStr == "<|im_start|>" || tokenStr == "<bos>" || tokenStr == "<eos>" || tokenStr == "<turn|>" || tokenStr == "<|turn>" || tokenStr == "<start_of_turn>" || tokenStr == "<end_of_turn>" {
+		if tokenStr == "<s>" || tokenStr == "</s>" || tokenStr == "<pad>" || tokenStr == "<|end_of_text|>" || tokenStr == "<|eot_id|>" || tokenStr == "<|im_end|>" || tokenStr == "<end_of_utterance>" || tokenStr == "<|im_start|>" || tokenStr == "<bos>" || tokenStr == "<eos>" || tokenStr == "<turn|>" || tokenStr == "<|turn>" || tokenStr == "<start_of_turn>" || tokenStr == "<end_of_turn>" { // #nosec G101 -- names of special tokens
 			continue
 		}
 
@@ -741,7 +743,7 @@ func (t *BPETokenizer) LookupToken(token string) int32 {
 
 // TODO: add comment
 func (t *BPETokenizer) LookupID(id int32) string {
-	if id >= 0 && id < int32(len(t.vocab)) {
+	if id >= 0 && id < intconv.To[int32](len(t.vocab)) {
 		return t.vocab[id]
 	}
 	return ""

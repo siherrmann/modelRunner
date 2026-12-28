@@ -13,6 +13,7 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/modalities/diffusion/graphs"
 )
@@ -83,7 +84,7 @@ func t5ConfigFromGGUF(r *gguf.Reader, seqLen int) (T5Config, error) {
 	}
 	c.SeqLen = seqLen
 	if t, ok := r.Tensors()["token_embd.weight"]; ok && len(t.Dims) == 2 {
-		c.Vocab = int(t.Dims[1])
+		c.Vocab = intconv.To[int](t.Dims[1])
 	}
 	if c.Vocab <= 0 {
 		return c, fmt.Errorf("t5: checkpoint lacks token_embd.weight")
@@ -329,15 +330,15 @@ func (t *T5TextEncoder) uploadTable() error {
 	if !ok {
 		return fmt.Errorf("t5: checkpoint lacks token_embd.weight")
 	}
-	if int64(len(info.Data)) < int64(info.SizeInBytes) {
+	if int64(len(info.Data)) < intconv.To[int64](info.SizeInBytes) {
 		return fmt.Errorf("t5: token_embd.weight is truncated (%d of %d bytes)", len(info.Data), info.SizeInBytes)
 	}
-	p, err := t.Driver.Alloc(int64(info.SizeInBytes))
+	p, err := t.Driver.Alloc(intconv.To[int64](info.SizeInBytes))
 	if err != nil {
 		return fmt.Errorf("t5: alloc token embedding table (%d bytes): %w", info.SizeInBytes, err)
 	}
 	if err := t.Driver.MemcpyH2D(p, info.Data[:info.SizeInBytes]); err != nil {
-		t.Driver.Free(p)
+		_ = t.Driver.Free(p)
 		return fmt.Errorf("t5: upload token embedding table: %w", err)
 	}
 	t.dTable = p
@@ -421,7 +422,7 @@ func (t *T5TextEncoder) EncodeTokens(ids []int32) (backend.DevicePtr, error) {
 		return nil, fmt.Errorf("t5: alloc output: %w", err)
 	}
 	if err := t.Driver.MemcpyD2D(out, 0, g.View(h.Out, cfg.SeqLen*dim), 0, int64(cfg.SeqLen*dim*4)); err != nil {
-		t.Driver.Free(out)
+		_ = t.Driver.Free(out)
 		return nil, fmt.Errorf("t5: read output: %w", err)
 	}
 	return out, nil
@@ -439,7 +440,7 @@ func (t *T5TextEncoder) Unload() {
 	t.embProg, t.embIn, t.embOut = nil, nil, nil
 	t.graph = nil
 	if t.dTable != nil && t.Driver != nil {
-		t.Driver.Free(t.dTable)
+		_ = t.Driver.Free(t.dTable)
 	}
 	t.dTable = nil
 }

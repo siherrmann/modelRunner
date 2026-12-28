@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // weightFormat.go: THE rule that decides in which format a weight lives in device memory (baseline/WeightFormats-report.md).
@@ -257,7 +258,7 @@ func EstimateTensorBytes(name string, typ uint32, shape []uint64, rowMajor bool,
 	}
 	var elems int64 = 1
 	for _, d := range shape {
-		elems *= int64(d)
+		elems *= intconv.To[int64](d)
 	}
 	cols := ColsOfGGUF(shape)
 	if rowMajor {

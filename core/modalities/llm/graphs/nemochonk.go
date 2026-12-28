@@ -10,6 +10,7 @@ import (
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // NemoChonk (Mistral 5 Nano): a hybrid of gated delta products (a linear recurrence) and full attention in which
@@ -83,7 +84,7 @@ type NemoChonkScratch struct {
 func (c NemoChonkConfig) taker(cur *uint64) func(perRow int) uint64 {
 	return func(perRow int) uint64 {
 		at := *cur
-		*cur = (at + uint64(c.rows())*uint64(perRow) + 63) / 64 * 64
+		*cur = (at + intconv.To[uint64](c.rows())*intconv.To[uint64](perRow) + 63) / 64 * 64
 		return at
 	}
 }
@@ -106,7 +107,7 @@ func CreateNemoChonkScratch(cfg NemoChonkConfig) NemoChonkScratch {
 // keptFloats is the room of one layer in NemoChonkScratch.kept.
 func (c NemoChonkConfig) keptFloats() uint64 {
 	d := c.Delta()
-	return uint64(c.rows()*(d.MixedDim()+d.ControlDim())+63) / 64 * 64
+	return intconv.To[uint64](c.rows()*(d.MixedDim()+d.ControlDim())+63) / 64 * 64
 }
 
 // blocks lays out what the blocks need besides their inputs and outputs, from cur on.
@@ -127,7 +128,7 @@ func (s *NemoChonkScratch) blocks(cfg NemoChonkConfig, cur uint64) {
 			s.idxNormed, s.idxQuery, s.idxWeights = take(H), take(sp.Heads*sp.KeyDim), take(sp.Heads)
 			s.mask = take(gprogram.TokenMaskWords(int(cfg.KVSlots)))
 			s.scores = cur
-			cur += uint64(gprogram.TokenSelectRows(rows, int(cfg.KVSlots))*int(cfg.KVSlots)+63) / 64 * 64
+			cur += intconv.To[uint64](gprogram.TokenSelectRows(rows, int(cfg.KVSlots))*int(cfg.KVSlots)+63) / 64 * 64
 		} else {
 			s.scores = take(cfg.NHeads * 16 * (cfg.HeadDim + 2))
 		}
@@ -168,7 +169,7 @@ func newNemoChonkLayer(cfg NemoChonkConfig, s NemoChonkScratch, layout gkvcache.
 }
 
 func (n *nemoChonkLayer) weight(role string) uint64 {
-	return n.base + uint64(n.layout.Extra[role].Offset)
+	return n.base + intconv.To[uint64](n.layout.Extra[role].Offset)
 }
 
 // gemm multiplies rows activations by the weight in a slot. The rows of slots packed right behind it follow when outDim covers them.
@@ -238,8 +239,8 @@ func (n *nemoChonkLayer) recurrenceInputs() (raw, ctrl uint64) {
 	if !n.cfg.Keep {
 		return n.s.mixRaw, n.s.ctrl
 	}
-	raw = n.s.kept + uint64(n.index)*n.cfg.keptFloats()
-	return raw, raw + uint64(n.cfg.rows()*n.cfg.Delta().MixedDim())
+	raw = n.s.kept + intconv.To[uint64](n.index)*n.cfg.keptFloats()
+	return raw, raw + intconv.To[uint64](n.cfg.rows()*n.cfg.Delta().MixedDim())
 }
 
 // recur advances the state of the layer by the projected rows.
@@ -280,7 +281,7 @@ func NemoChonkStack(cfg NemoChonkConfig, s NemoChonkScratch, numLayers int, layo
 		rows, H := cfg.rows(), cfg.HiddenDim
 		b = b.Scale(s.HiddenIn, s.out, rows*cfg.Streams, 0)
 		for st := range cfg.Streams {
-			b = b.Scale(s.HiddenIn, s.streams+uint64(st*rows*H), rows*H, 0)
+			b = b.Scale(s.HiddenIn, s.streams+intconv.To[uint64](st*rows*H), rows*H, 0)
 		}
 		b = b.SigmoidGatedAdd(s.HiddenIn, s.out, s.streams, rows, cfg.Streams, H, 2)
 		return b

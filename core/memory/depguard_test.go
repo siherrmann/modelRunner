@@ -9,6 +9,7 @@ package memory
 //	filler/** worker/** caller/**   (W5: filler = write side, caller = read side, worker = background and maintenance work; TestDepguardFillerCallerHome, TestDepguardWorkerHome)
 //	                     import only the standard library, gpuer/**, models, store and their OWN part (never another part, never llm, brain, eval, internal)
 //	memory/**            never imports modelrunner outside memory (in particular never modalities/llm: only the app parts brain/eval/headstore wire it in)
+//	                     The one exception is core/intconv, the checked integer conversion, which imports only the standard library.
 //	gpuer/**             never imports modelrunner (enforced by gpuer/depguard)
 //	training/**          the training engine imports no memory package (enforced by training/depguard_test.go: it imports only model and formats)
 //
@@ -43,6 +44,7 @@ const (
 	mrModule  = "github.com/siherrmann/modelrunner"
 	memPrefix = mrModule + "/core/memory/"
 	gpuerMod  = "github.com/siherrmann/gpuer"
+	intconvPk = mrModule + "/core/intconv" // checked integer conversion: imports only the standard library, so every memory package may use it
 )
 
 // llmMayImport: the documented LEAF exceptions of the rule "core/modalities/llm never imports memory". Empty since W1 of memory V2: the device side
@@ -162,6 +164,9 @@ func TestDepguardMemoryBoundaries(t *testing.T) {
 			if !strings.HasPrefix(ip, "github.com/siherrmann/") && onlyTests(files) {
 				continue // third-party test helpers (testify) are fine in tests
 			}
+			if ip == intconvPk {
+				continue
+			}
 			appPart := part(rel) == "brain" || part(rel) == "eval" || part(rel) == "headstore"
 			if appPart && !strings.HasPrefix(ip, memPrefix) && strings.HasPrefix(ip, mrModule+"/") {
 				continue // app parts (brain, eval, headstore) wire memory to the model runtime: they may import modalities/llm and the other runtime packages of modelrunner
@@ -238,8 +243,8 @@ func TestDepguardLeafPackages(t *testing.T) {
 			continue
 		}
 		for ip, files := range pi.imports {
-			if !std(ip) && ip != memPrefix+"models" && !isGpuer(ip) && !onlyTests(files) {
-				t.Errorf("core/memory/%s (%s) imports %s: leaf packages import the standard library, gpuer and models only", rel, strings.Join(files, ","), ip)
+			if !std(ip) && ip != intconvPk && ip != memPrefix+"models" && !isGpuer(ip) && !onlyTests(files) {
+				t.Errorf("core/memory/%s (%s) imports %s: leaf packages import the standard library, intconv, gpuer and models only", rel, strings.Join(files, ","), ip)
 			}
 		}
 	}

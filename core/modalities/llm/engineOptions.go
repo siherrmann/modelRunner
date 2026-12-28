@@ -43,6 +43,9 @@ type RunnerOptions struct {
 	// 0 means auto. An explicit value that the checkpoint or the KV budget
 	// cannot support is an error at load, not a silent clamp.
 	ContextLength int
+	// ImageLongSide is the longest side in pixels a tower that takes images of any size reads them at (Qwen2.5-VL,
+	// olmOCR-2); 0 takes the size the tower recommends. More pixels read smaller print and take more tokens.
+	ImageLongSide int
 
 	// LoRARank > 0 compiles a low-rank adapter branch of this rank into the model's programs and
 	// allocates the adapter pool (about rank x (in+out) floats per projection, fp32). Adapters of

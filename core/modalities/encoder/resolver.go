@@ -6,6 +6,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TODO: add comment
@@ -29,7 +30,7 @@ func tensorByteSize(extractor formats.LayerWeightExtractor, name string, elemCou
 			return int64(len(info.Data))
 		}
 		if info.SizeInBytes > 0 {
-			return int64(info.SizeInBytes)
+			return intconv.To[int64](info.SizeInBytes)
 		}
 	}
 	return elemCount * 4
@@ -119,7 +120,7 @@ func packEncoderLayerData(extractor formats.LayerWeightExtractor, blockIdx int, 
 		}
 		size := int64(len(info.Data))
 		if size == 0 {
-			size = int64(info.SizeInBytes)
+			size = intconv.To[int64](info.SizeInBytes)
 		}
 		if offset+size > int64(len(buf)) {
 			return fmt.Errorf("encoder: layer %d: tensor %s (%d bytes at offset %d) overruns the %d-byte packed buffer", blockIdx, name, size, offset, len(buf))
@@ -235,7 +236,7 @@ func packEmbeddingData(extractor formats.LayerWeightExtractor, layout gkvcache.E
 		}
 		size := int64(len(info.Data))
 		if size == 0 {
-			size = int64(info.SizeInBytes)
+			size = intconv.To[int64](info.SizeInBytes)
 		}
 		if offset+size > int64(len(buf)) {
 			return fmt.Errorf("encoder: tensor %s (%d bytes at offset %d) overruns the %d-byte packed buffer", name, size, offset, len(buf))

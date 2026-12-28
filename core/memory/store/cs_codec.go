@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // cs_codec.go: the small byte codec of the store/2 run files and of the private WAL sub-records (uvarint / zigzag varint / length-prefixed strings,
@@ -43,6 +45,35 @@ func (d *dec) uv() uint64 {
 	return v
 }
 
+// max reads an unsigned value and fails when it is above limit.
+func (d *dec) max(limit uint64) uint64 {
+	v := d.uv()
+	if v > limit {
+		d.fail()
+		return 0
+	}
+	return v
+}
+
+// int reads a count or a length.
+func (d *dec) int() int { return intconv.To[int](d.max(math.MaxInt)) }
+
+func (d *dec) u16() uint16 { return intconv.To[uint16](d.max(math.MaxUint16)) }
+func (d *dec) u32() uint32 { return intconv.To[uint32](d.max(math.MaxUint32)) }
+
+// tok reads a signed 32 bit value written as its unsigned form (token ids).
+func (d *dec) tok() int32 { return intconv.Wrap[int32](d.u32()) }
+
+// i32 reads a signed 32 bit value written sign extended to 64 bits (unit ids, block offsets).
+func (d *dec) i32() int32 {
+	v, ok := intconv.Try[int32](intconv.Wrap[int64](d.uv()))
+	if !ok {
+		d.fail()
+		return 0
+	}
+	return v
+}
+
 func (d *dec) sv() int64 {
 	v, n := binary.Varint(d.b[d.i:])
 	if n <= 0 {
@@ -64,7 +95,7 @@ func (d *dec) u8() byte {
 }
 
 func (d *dec) take(n int) []byte {
-	if n < 0 || d.i+n > len(d.b) {
+	if n < 0 || n > len(d.b)-d.i {
 		d.fail()
 		return nil
 	}
@@ -73,7 +104,7 @@ func (d *dec) take(n int) []byte {
 	return p
 }
 
-func (d *dec) str() string { return string(d.take(int(d.uv()))) }
+func (d *dec) str() string { return string(d.take(d.int())) }
 func (d *dec) u64le() uint64 {
 	p := d.take(8)
 	if p == nil {

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // GGUFs of Qwen4 (llama.cpp architecture "qwen4exp"). An ordinary one has every tensor in a ggml type of its own. The
@@ -152,10 +153,10 @@ func (q *Qwen4Exp) expertMatrix(l, e int, proj, mapKind string) (uint32, []byte,
 			name = fmt.Sprintf("blk.%d.ffn_%s_exps_hi.weight", l, proj)
 		}
 		t, ok := q.main.Tensors()[name]
-		if !ok || len(t.Dims) != 3 || row >= int(t.Dims[2]) {
+		if !ok || len(t.Dims) != 3 || row >= intconv.To[int](t.Dims[2]) {
 			return 0, nil, fmt.Errorf("qwen4exp: layer %d expert %d: %s has no row %d", l, e, name, row)
 		}
-		per := len(t.Data) / int(t.Dims[2])
+		per := len(t.Data) / intconv.To[int](t.Dims[2])
 		return t.Type, t.Data[row*per : (row+1)*per], nil
 	}
 	return 0, nil, fmt.Errorf("qwen4exp: layer %d expert %d: no stack holds its %s matrix", l, e, proj)
@@ -209,16 +210,16 @@ func qwen4ExpConfig(r *Reader) (formats.ModelConfig, error) {
 		return formats.ModelConfig{}, fmt.Errorf("qwen4exp: the per-layer embedding has no ple.eos_token_id")
 	}
 	cfg := formats.ModelConfig{
-		Architecture: "qwen4", EmbeddingDim: uint32(H), BlockCount: uint32(L), TotalBlockCount: uint32(L),
-		HeadCount: uint32(u("attention.head_count")), KVHeadCount: uint32(u("attention.head_count_kv")), HeadDim: uint32(kl),
-		VocabularySize: uint32(len(tokens)), ContextLength: uint32(u("context_length")),
+		Architecture: "qwen4", EmbeddingDim: intconv.To[uint32](H), BlockCount: intconv.To[uint32](L), TotalBlockCount: intconv.To[uint32](L),
+		HeadCount: intconv.To[uint32](u("attention.head_count")), KVHeadCount: intconv.To[uint32](u("attention.head_count_kv")), HeadDim: intconv.To[uint32](kl),
+		VocabularySize: intconv.To[uint32](len(tokens)), ContextLength: intconv.To[uint32](u("context_length")),
 		RMSNormEPS: f("attention.layer_norm_rms_epsilon"), RopeTheta: f("rope.freq_base"),
 		PartialRotaryFactor: float32(rotDims) / float32(kl), ScalingFactor: 1, ActivationType: "silu",
-		RoutedExperts: uint32(u("expert_count")), RoutedExpertsUsed: uint32(u("expert_used_count")),
-		RoutedExpertFF: uint32(u("expert_feed_forward_length")), SharedExpertFF: uint32(u("expert_shared_feed_forward_length")),
+		RoutedExperts: intconv.To[uint32](u("expert_count")), RoutedExpertsUsed: intconv.To[uint32](u("expert_used_count")),
+		RoutedExpertFF: intconv.To[uint32](u("expert_feed_forward_length")), SharedExpertFF: intconv.To[uint32](u("expert_shared_feed_forward_length")),
 		RouterRenorm: true, RouterScale: 1,
-		SSMConvKernel: uint32(u("ssm.conv_kernel")), SSMGroupCount: uint32(nk), SSMInnerSize: uint32(u("ssm.inner_size")),
-		SSMStateSize: uint32(u("ssm.state_size")), SSMTimeStepRank: uint32(nv),
+		SSMConvKernel: intconv.To[uint32](u("ssm.conv_kernel")), SSMGroupCount: intconv.To[uint32](nk), SSMInnerSize: intconv.To[uint32](u("ssm.inner_size")),
+		SSMStateSize: intconv.To[uint32](u("ssm.state_size")), SSMTimeStepRank: intconv.To[uint32](nv),
 		Qwen4: &formats.Qwen4Config{
 			HCCount: u("hyper_connection.count"), HCLowRank: u("hyper_connection.low_rank"),
 			NgramSize: u("ple.ngram_size"), HeadsPerNgram: u("ple.heads_per_ngram"), PLEConvKernel: u("ple.conv_kernel"),
@@ -242,7 +243,7 @@ func qwen4ExpConfig(r *Reader) (formats.ModelConfig, error) {
 	for l := 0; l < L; l++ {
 		cfg.LayerIsLinearAttn[l] = recurrent[l]
 		cfg.LayerIsMoE[l] = true
-		cfg.LayerRotaryDims[l] = uint32(rotDims)
+		cfg.LayerRotaryDims[l] = intconv.To[uint32](rotDims)
 	}
 	for l, c := range ratios { // 0 on the linear layers
 		if was := cfg.Qwen4.IndexerCompress; was != 0 && c != 0 && int(c) != was {
@@ -411,7 +412,7 @@ func (q *Qwen4Exp) need(name string, typ uint32, n int) error {
 		return fmt.Errorf("%s holds %d values, want %d", name, m, n)
 	}
 	if q.rot != nil && q.rot.Folded[name] {
-		w, b := int(t.Dims[0]), q.rot.Blocks[name]
+		w, b := intconv.To[int](t.Dims[0]), q.rot.Blocks[name]
 		if b <= 0 || w%b != 0 || len(q.rot.Signs[w]) != w {
 			return fmt.Errorf("%s is folded with block %d over a width of %d without a fitting sign vector", name, b, w)
 		}
@@ -423,7 +424,7 @@ func (q *Qwen4Exp) need(name string, typ uint32, n int) error {
 func elems(dims []uint64) int {
 	n := 1
 	for _, d := range dims {
-		n *= int(d)
+		n *= intconv.To[int](d)
 	}
 	return n
 }
@@ -447,7 +448,7 @@ func (q *Qwen4Exp) dense(name string) func() ([]float32, error) {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		if q.rot != nil && q.rot.Folded[name] {
-			w := int(t.Dims[0])
+			w := intconv.To[int](t.Dims[0])
 			unfoldRows(out, w, q.rot.Blocks[name], q.rot.Signs[w])
 		}
 		return out, nil
@@ -490,7 +491,7 @@ func (q *Qwen4Exp) f32(load func() ([]float32, error), dims ...int) func() (form
 		}
 		d := make([]uint64, len(dims))
 		for i, x := range dims {
-			d[i] = uint64(x)
+			d[i] = intconv.To[uint64](x)
 		}
 		if elems(d) != len(v) {
 			return formats.TensorInfo{}, fmt.Errorf("%d values for dims %v", len(v), dims)
@@ -629,7 +630,7 @@ func metadataInt64s(r *Reader, key string) ([]int64, error) {
 		case int64:
 			out[i] = v
 		case uint64:
-			out[i] = int64(v)
+			out[i] = intconv.Wrap[int64](v)
 		case int32:
 			out[i] = int64(v)
 		case uint32:
@@ -663,10 +664,10 @@ func (q *Qwen4Exp) output() (formats.TensorInfo, error) {
 	rowQ8 := H / 32 * 34
 	var stacked []byte
 	for _, t := range []TensorInfo{hi, lo} {
-		if len(t.Dims) != 2 || int(t.Dims[0]) != H || (q.rot != nil && q.rot.Folded[t.Name]) {
+		if len(t.Dims) != 2 || intconv.To[int](t.Dims[0]) != H || (q.rot != nil && q.rot.Folded[t.Name]) {
 			return formats.TensorInfo{}, fmt.Errorf("%s is not an unfolded [%d, rows] matrix", t.Name, H)
 		}
-		b := make([]byte, int(t.Dims[1])*rowQ8)
+		b := make([]byte, intconv.To[int](t.Dims[1])*rowQ8)
 		if err := formats.RepackUToQ8_0Bytes(t.Type, t.Data, b); err != nil {
 			return formats.TensorInfo{}, fmt.Errorf("%s: %w", t.Name, err)
 		}
@@ -683,5 +684,5 @@ func (q *Qwen4Exp) output() (formats.TensorInfo, error) {
 		}
 		copy(out[v*rowQ8:(v+1)*rowQ8], stacked[r*rowQ8:(r+1)*rowQ8])
 	}
-	return formats.TensorInfo{Dims: []uint64{uint64(H), uint64(V)}, Type: 8, Data: out, SizeInBytes: uint64(len(out))}, nil
+	return formats.TensorInfo{Dims: []uint64{intconv.To[uint64](H), intconv.To[uint64](V)}, Type: 8, Data: out, SizeInBytes: uint64(len(out))}, nil
 }

@@ -39,10 +39,10 @@ func newGPULSTMWeights(drv backend.GPUDriver, weightIH, weightHH, biasIH, biasHH
 }
 
 func (w gpuLSTMWeights) close(drv backend.GPUDriver) {
-	drv.Free(w.dWeightIH)
-	drv.Free(w.dWeightHH)
-	drv.Free(w.dBiasIH)
-	drv.Free(w.dBiasHH)
+	_ = drv.Free(w.dWeightIH)
+	_ = drv.Free(w.dWeightHH)
+	_ = drv.Free(w.dBiasIH)
+	_ = drv.Free(w.dBiasHH)
 }
 
 // TODO: add comment

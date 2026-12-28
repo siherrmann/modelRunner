@@ -29,9 +29,9 @@ type gemma2Config struct {
 		SlidingWindow      int      `json:"sliding_window"`
 		RMSNormEps         float32  `json:"rms_norm_eps"`
 		LayerTypes         []string `json:"layer_types"`
-		PadTokenID         int      `json:"pad_token_id"`
-		BOSTokenID         int      `json:"bos_token_id"`
-		EOSTokenID         int      `json:"eos_token_id"`
+		PadTokenID         int32    `json:"pad_token_id"`
+		BOSTokenID         int32    `json:"bos_token_id"`
+		EOSTokenID         int32    `json:"eos_token_id"`
 		PerLayerConfig     map[string]struct {
 			HeadDim    int `json:"head_dim"`
 			NumKVHeads int `json:"num_key_value_heads"`
@@ -75,13 +75,13 @@ type gemma2Config struct {
 		UseClippedLinears       bool    `json:"use_clipped_linears"`
 	} `json:"audio_config"`
 
-	ImageTokenID int `json:"image_token_id"`
-	AudioTokenID int `json:"audio_token_id"`
-	VideoTokenID int `json:"video_token_id"`
-	BOITokenID   int `json:"boi_token_id"`
-	EOITokenID   int `json:"eoi_token_id"`
-	BOATokenID   int `json:"boa_token_id"`
-	EOATokenID   int `json:"eoa_token_index"`
+	ImageTokenID int32 `json:"image_token_id"`
+	AudioTokenID int32 `json:"audio_token_id"`
+	VideoTokenID int32 `json:"video_token_id"`
+	BOITokenID   int32 `json:"boi_token_id"`
+	EOITokenID   int32 `json:"eoi_token_id"`
+	BOATokenID   int32 `json:"boa_token_id"`
+	EOATokenID   int32 `json:"eoa_token_index"`
 }
 
 // gemma2Checkpoint is an opened EmbeddingGemma 2 HF directory (config.json +
@@ -97,7 +97,7 @@ type gemma2Checkpoint struct {
 // isGemma2Dir reports whether dir holds an EmbeddingGemma 2 checkpoint
 // (config.json with model_type "embedding_gemma2").
 func isGemma2Dir(dir string) bool {
-	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json")) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return false
 	}
@@ -108,7 +108,7 @@ func isGemma2Dir(dir string) bool {
 }
 
 func openGemma2Checkpoint(dir string) (*gemma2Checkpoint, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "config.json")) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("embed: read config.json: %w", err)
 	}

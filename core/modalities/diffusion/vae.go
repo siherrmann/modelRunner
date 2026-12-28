@@ -241,11 +241,11 @@ func (v *VAEDecoder2D) ReleaseCompiled() {
 func (v *VAEDecoder2D) Close() error {
 	v.ReleaseCompiled()
 	if v.dBias05 != nil && v.Driver != nil {
-		v.Driver.Free(v.dBias05)
+		_ = v.Driver.Free(v.dBias05)
 		v.dBias05 = nil
 	}
 	if v.dShift != nil && v.Driver != nil {
-		v.Driver.Free(v.dShift)
+		_ = v.Driver.Free(v.dShift)
 		v.dShift = nil
 	}
 	if v.Weights != nil {
@@ -265,7 +265,7 @@ func (v *VAEDecoder2D) ensureBias05() {
 		return
 	}
 	if werr := v.Driver.MemcpyH2D(ptr, core.Float32ToBytes(half)); werr != nil {
-		v.Driver.Free(ptr)
+		_ = v.Driver.Free(ptr)
 		return
 	}
 	v.dBias05 = ptr

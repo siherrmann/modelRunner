@@ -1,6 +1,10 @@
 package store
 
-import "github.com/siherrmann/modelrunner/core/memory/models"
+import (
+	"github.com/siherrmann/modelrunner/core/memory/models"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+)
 
 // hashindex.go (W3.5, W9): the dedup index of the sealed blocks (first 64 bits of the content hash -> block id) as an open-addressing table. The Go map it replaces
 // cost ~52 bytes per block (measured, 10 M tokens: 4.07 MB for 78 144 blocks). W3.5 made it two flat arrays (key + id, 12 bytes per slot, ~19 bytes per block);
@@ -40,11 +44,11 @@ func (h *hashIndex) bytes() int64 {
 	return int64(len(h.ids)) * 4
 }
 
-func (h *hashIndex) slot(k uint64) uint64 { return bigramHash(k) & uint64(len(h.ids)-1) }
+func (h *hashIndex) slot(k uint64) uint64 { return bigramHash(k) & intconv.To[uint64](len(h.ids)-1) }
 
 // get returns the id stored under k.
 func (h *hashIndex) get(k uint64) (models.BlockID, bool) {
-	mask := uint64(len(h.ids) - 1)
+	mask := intconv.To[uint64](len(h.ids) - 1)
 	for i := h.slot(k); ; i = (i + 1) & mask {
 		switch id := h.ids[i]; id {
 		case 0:
@@ -63,7 +67,7 @@ func (h *hashIndex) put(k uint64, id models.BlockID) {
 	if (h.used+1)*8 > len(h.ids)*5 {
 		h.grow()
 	}
-	mask := uint64(len(h.ids) - 1)
+	mask := intconv.To[uint64](len(h.ids) - 1)
 	free := -1
 	for i := h.slot(k); ; i = (i + 1) & mask {
 		switch e := h.ids[i]; e {
@@ -73,19 +77,19 @@ func (h *hashIndex) put(k uint64, id models.BlockID) {
 			} else {
 				h.used++
 			}
-			h.ids[i] = uint32(id)
+			h.ids[i] = intconv.To[uint32](id)
 			h.n++
 			return
 		case hashDeleted:
 			if free < 0 {
-				free = int(i)
+				free = intconv.To[int](i)
 			}
 		default:
-			if e != uint32(id) && h.key(e) == k {
-				h.ids[i] = uint32(id)
+			if e != intconv.To[uint32](id) && h.key(e) == k {
+				h.ids[i] = intconv.To[uint32](id)
 				return
 			}
-			if e == uint32(id) {
+			if e == intconv.To[uint32](id) {
 				return // the same entry again
 			}
 		}
@@ -94,14 +98,14 @@ func (h *hashIndex) put(k uint64, id models.BlockID) {
 
 // del removes the entry of the block id that was stored under k.
 func (h *hashIndex) del(k uint64, id models.BlockID) {
-	mask := uint64(len(h.ids) - 1)
+	mask := intconv.To[uint64](len(h.ids) - 1)
 	for i := h.slot(k); ; i = (i + 1) & mask {
 		switch e := h.ids[i]; e {
 		case 0:
 			return
 		case hashDeleted:
 		default:
-			if e == uint32(id) {
+			if e == intconv.To[uint32](id) {
 				h.ids[i] = hashDeleted
 				h.n--
 				return

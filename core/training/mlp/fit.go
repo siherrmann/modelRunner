@@ -190,7 +190,7 @@ func Fit(dev Device, m *MLP, train, val model.TabularDataset, cfg Config) (*mode
 		return nil, err
 	}
 	defer n.Close()
-	rng := rand.New(rand.NewSource(cfg.Seed))
+	rng := rand.New(rand.NewSource(cfg.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	idx := make([]int, train.Len())
 	for i := range idx {
 		idx[i] = i

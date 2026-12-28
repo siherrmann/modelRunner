@@ -8,12 +8,13 @@ import (
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"google.golang.org/protobuf/proto"
 )
 
 // TODO: add comment
 func ParseFile(filePath string) (*ModelProto, error) {
-	file, err := os.Open(filePath)
+	file, err := os.Open(filePath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("failed to open ONNX file: %w", err)
 	}
@@ -27,6 +28,16 @@ func ParseFile(filePath string) (*ModelProto, error) {
 	model := &ModelProto{}
 	if err := proto.Unmarshal(data, model); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal ONNX protobuf: %w", err)
+	}
+
+	for _, init := range model.GetGraph().GetInitializer() {
+		dims := make([]uint64, len(init.GetDims()))
+		for i, d := range init.GetDims() {
+			dims[i] = intconv.Wrap[uint64](d) // a negative one is out of the range CheckShape accepts
+		}
+		if _, err := formats.CheckShape(dims); err != nil {
+			return nil, fmt.Errorf("ONNX initializer %q: %w", init.GetName(), err)
+		}
 	}
 
 	return model, nil
@@ -110,7 +121,7 @@ func (e *ONNXExtractor) populateMappedTensors() {
 	convertDims := func(dims []int64) []uint64 {
 		res := make([]uint64, len(dims))
 		for i, d := range dims {
-			res[i] = uint64(d)
+			res[i] = intconv.To[uint64](d)
 		}
 		return res
 	}
@@ -292,8 +303,8 @@ func (e *ONNXExtractor) extractConfig() formats.ModelConfig {
 	}
 
 	if emb, ok := e.mappedTensors["token_embd.weight"]; ok && len(emb.Dims) == 2 {
-		cfg.VocabularySize = uint32(emb.Dims[0])
-		cfg.EmbeddingDim = uint32(emb.Dims[1])
+		cfg.VocabularySize = intconv.To[uint32](emb.Dims[0])
+		cfg.EmbeddingDim = intconv.To[uint32](emb.Dims[1])
 	}
 
 	maxLayer := -1
@@ -314,7 +325,7 @@ func (e *ONNXExtractor) extractConfig() formats.ModelConfig {
 
 	if q, ok := e.mappedTensors["blk.0.attn_q.weight"]; ok && len(q.Dims) == 2 && cfg.EmbeddingDim > 0 {
 		projDim := q.Dims[0]
-		if uint32(q.Dims[1]) != cfg.EmbeddingDim {
+		if intconv.To[uint32](q.Dims[1]) != cfg.EmbeddingDim {
 			projDim = q.Dims[1]
 		}
 		headDim := uint32(64)
@@ -322,15 +333,15 @@ func (e *ONNXExtractor) extractConfig() formats.ModelConfig {
 			headDim = 128
 		}
 		cfg.HeadDim = headDim
-		cfg.HeadCount = uint32(projDim) / headDim
+		cfg.HeadCount = intconv.To[uint32](projDim) / headDim
 		cfg.KVHeadCount = cfg.HeadCount
 
 		if k, ok := e.mappedTensors["blk.0.attn_k.weight"]; ok && len(k.Dims) == 2 {
 			kProjDim := k.Dims[0]
-			if uint32(k.Dims[1]) != cfg.EmbeddingDim {
+			if intconv.To[uint32](k.Dims[1]) != cfg.EmbeddingDim {
 				kProjDim = k.Dims[1]
 			}
-			cfg.KVHeadCount = uint32(kProjDim) / headDim
+			cfg.KVHeadCount = intconv.To[uint32](kProjDim) / headDim
 		}
 	} else {
 		cfg.HeadCount = 32
@@ -339,10 +350,10 @@ func (e *ONNXExtractor) extractConfig() formats.ModelConfig {
 	}
 
 	if gate, ok := e.mappedTensors["blk.0.ffn_gate.weight"]; ok && len(gate.Dims) == 2 {
-		if uint32(gate.Dims[0]) == cfg.EmbeddingDim {
-			cfg.IntermediateDim = uint32(gate.Dims[1])
+		if intconv.To[uint32](gate.Dims[0]) == cfg.EmbeddingDim {
+			cfg.IntermediateDim = intconv.To[uint32](gate.Dims[1])
 		} else {
-			cfg.IntermediateDim = uint32(gate.Dims[0])
+			cfg.IntermediateDim = intconv.To[uint32](gate.Dims[0])
 		}
 	} else if cfg.EmbeddingDim > 0 {
 		cfg.IntermediateDim = (cfg.EmbeddingDim * 8) / 3

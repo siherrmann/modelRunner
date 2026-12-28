@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -301,7 +302,7 @@ func (m *Manager) TruncateStream(p *models.RollbackPlan, removed map[models.Ref]
 	}
 	cur := len(log)
 	nKept = len(sc.streamRefs())
-	newLen := int(p.CutPos)
+	newLen := intconv.To[int](p.CutPos)
 	if !p.HasCut || p.CutPos == 0 || newLen > cur {
 		newLen = nKept * models.StreamBlockTokens
 	}

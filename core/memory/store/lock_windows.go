@@ -2,11 +2,19 @@
 
 package store
 
-import "syscall"
+import (
+	"syscall"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+)
 
 // processAlive reports whether a process with this pid exists (a stale LOCK file left by a crashed process names a dead pid).
 func processAlive(pid int) bool {
-	h, err := syscall.OpenProcess(syscall.PROCESS_QUERY_INFORMATION, false, uint32(pid))
+	id, ok := intconv.Try[uint32](pid)
+	if !ok {
+		return false
+	}
+	h, err := syscall.OpenProcess(syscall.PROCESS_QUERY_INFORMATION, false, id)
 	if err != nil {
 		return false
 	}

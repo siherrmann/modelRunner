@@ -9,13 +9,14 @@ import (
 	"strings"
 
 	"github.com/siherrmann/gpuer/core/graph/affinity"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	ev "github.com/siherrmann/modelrunner/core/memory/eval"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
 // LoadQuestions reads the R2 fixture.
 func LoadQuestions(path string) ([]ev.Q, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- the evaluation reads the repository and files the user names
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +143,7 @@ func Pairs(log []CoRetrieval) []Pair {
 // pairs sampled from the graph's own edges that were NOT co-retrieved (label 0). X are the channel values of the edge in view (zeros when there is
 // no edge). Deterministic for a seed.
 func Samples(view *affinity.View, log []CoRetrieval, seed int64) []affinity.Sample {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	pos := map[Pair]bool{}
 	var out []affinity.Sample
 	xs := func(u, v int32) []float32 {
@@ -167,7 +168,7 @@ func Samples(view *affinity.View, log []CoRetrieval, seed int64) []affinity.Samp
 	}
 	n := view.N()
 	for neg := 0; neg < len(plist); {
-		u := int32(rng.Intn(n))
+		u := intconv.To[int32](rng.Intn(n))
 		nb := view.Neighbors(u)
 		if len(nb) == 0 {
 			continue

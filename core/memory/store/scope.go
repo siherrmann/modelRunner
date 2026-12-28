@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -91,7 +92,7 @@ func (sc *Scope) streamPosLocked() int64 {
 			defer v.release()
 			for _, id := range v.sourceBlocks(streamSource, -1) {
 				if bi, ok := v.lookup(id); ok && bi.src == sid {
-					sc.streamPos = max(sc.streamPos, int64(bi.pos0)+int64(bi.n))
+					sc.streamPos = max(sc.streamPos, intconv.Wrap[int64](bi.pos0)+int64(bi.n))
 				}
 			}
 		}
@@ -147,7 +148,7 @@ func (sc *Scope) Add(b *models.Block, sm models.SourceMeta) (models.Ref, bool, e
 	if err != nil {
 		return 0, false, err
 	}
-	id, isNew, err := cb.addBlock(b.Tokens, sm.Version, uint64(sm.Pos0), sm.Level)
+	id, isNew, err := cb.addBlock(b.Tokens, sm.Version, intconv.Wrap[uint64](sm.Pos0), sm.Level)
 	if err != nil {
 		cb.abort()
 		return 0, false, err
@@ -227,7 +228,7 @@ func (sc *Scope) AppendStreamBy(member uint32, blocks []*models.Block) ([]models
 	offs := make([]uint64, len(blocks))
 	p := pos
 	for i, b := range blocks {
-		offs[i] = uint64(p)
+		offs[i] = intconv.Wrap[uint64](p)
 		p += int64(len(b.Tokens))
 	}
 	refs, _, err := sc.addBatched(member, streamSource, 0, blocks, func(i int) uint64 { return offs[i] })
@@ -516,7 +517,7 @@ func (sc *Scope) Stats() models.Stats {
 	cs.mu.RLock()
 	g := cs.cur
 	st := models.Stats{Blocks: cs.nLive, Tokens: cs.tokens, Runs: len(g.runs), Epoch: uint64(cs.epoch()),
-		TailBatches: int(g.tail.agg.Batches), TailUnits: int64(g.tail.agg.Units), LastSeal: time.Duration(cs.lastSeal.Load())}
+		TailBatches: intconv.To[int](g.tail.agg.Batches), TailUnits: intconv.To[int64](g.tail.agg.Units), LastSeal: time.Duration(cs.lastSeal.Load())}
 	for _, r := range g.runs {
 		st.DiskBytes += r.run.Bytes
 	}

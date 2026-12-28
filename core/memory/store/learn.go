@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/graph/affinity"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -117,7 +118,7 @@ func (x *index) coRetrieve(events []models.CoRetrieval, o LearnOpts) (LearnRepor
 	var order []unitPair
 	for _, e := range events {
 		if seed == 1 {
-			seed = int64(e.Seq)
+			seed = intconv.Wrap[int64](e.Seq)
 		}
 		used := x.bi.units(e.Used)
 		if len(used) > o.MaxUnits {
@@ -164,7 +165,7 @@ func (x *index) coRetrieve(events []models.CoRetrieval, o LearnOpts) (LearnRepor
 	if len(samples) == 0 {
 		return rep, false
 	}
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	// negatives: edges of the graph around the positives that nobody co-retrieved
 	if len(order) > 0 {
 		want := int(math.Ceil(o.NegPerPos * float64(len(order))))
@@ -305,7 +306,7 @@ func markLearnReset(pm *Memory) error {
 	if pm.Dir == "" {
 		return nil
 	}
-	return os.WriteFile(pm.File("learn-reset"), []byte("reset\n"), 0o644)
+	return os.WriteFile(pm.File("learn-reset"), []byte("reset\n"), 0o600)
 }
 
 // saveCombiner writes the combiner state atomically.
@@ -314,7 +315,7 @@ func (pm *Memory) saveCombiner(x *index) error {
 		return nil
 	}
 	p := pm.File("affinity.bin")
-	if err := os.WriteFile(p+".tmp", x.comb.Marshal(), 0o644); err != nil {
+	if err := os.WriteFile(p+".tmp", x.comb.Marshal(), 0o600); err != nil {
 		return err
 	}
 	return os.Rename(p+".tmp", p)
@@ -386,7 +387,7 @@ func (s *Snapshot) LearnedUse() (edges int, total float64) {
 	}
 	sort.Ints(ids)
 	for _, u := range ids {
-		r := m.G.Row(int32(u))
+		r := m.G.Row(intconv.To[int32](u))
 		for i := range r.To {
 			if v := r.Channels(i)[models.AffUse]; v > 0 {
 				edges++

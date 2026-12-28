@@ -85,7 +85,7 @@ func Apply(m *arch.Model, cfg Config) (*Adapter, error) {
 	if len(cfg.Targets) == 0 {
 		return nil, fmt.Errorf("lora: no targets given")
 	}
-	rng := rand.New(rand.NewSource(cfg.Seed))
+	rng := rand.New(rand.NewSource(cfg.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	ad := &Adapter{Cfg: cfg}
 	for _, l := range m.Linears {
 		if !cfg.matches(l.Name) {

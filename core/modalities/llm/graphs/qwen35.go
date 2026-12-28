@@ -40,6 +40,7 @@ import (
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // ---------------------------------------------------------------------
@@ -126,55 +127,55 @@ func CreateQwen35Scratch(hiddenDim, interDim int, fullAttnNHeads, fullAttnNKVHea
 	valueDim := numVHeads * deltaHeadDim
 
 	s.HiddenIn = curr
-	curr += uint64(hiddenDim * rows)
+	curr += intconv.To[uint64](hiddenDim * rows)
 	s.NormIn = curr
-	curr += uint64(hiddenDim * rows)
+	curr += intconv.To[uint64](hiddenDim * rows)
 
 	s.QGateRaw = curr
-	curr += uint64(rows * fullAttnNHeads * fullAttnHeadDim * 2)
+	curr += intconv.To[uint64](rows * fullAttnNHeads * fullAttnHeadDim * 2)
 	s.ActQ = curr
-	curr += uint64(rows * fullAttnNHeads * fullAttnHeadDim)
+	curr += intconv.To[uint64](rows * fullAttnNHeads * fullAttnHeadDim)
 	s.Gate = curr
-	curr += uint64(rows * fullAttnNHeads * fullAttnHeadDim)
+	curr += intconv.To[uint64](rows * fullAttnNHeads * fullAttnHeadDim)
 	s.ActK = curr
-	curr += uint64(rows * fullAttnNKVHeads * fullAttnHeadDim)
+	curr += intconv.To[uint64](rows * fullAttnNKVHeads * fullAttnHeadDim)
 	s.ActV = curr
-	curr += uint64(rows * fullAttnNKVHeads * fullAttnHeadDim)
+	curr += intconv.To[uint64](rows * fullAttnNKVHeads * fullAttnHeadDim)
 	s.AttnScores = curr
 	nRows := rows
 	if nRows < 1 {
 		nRows = 1
 	}
-	curr += uint64(nRows * fullAttnNHeads * 16 * (fullAttnHeadDim + 2))
+	curr += intconv.To[uint64](nRows * fullAttnNHeads * 16 * (fullAttnHeadDim + 2))
 	s.AttnOut = curr
-	curr += uint64(rows * fullAttnNHeads * fullAttnHeadDim)
+	curr += intconv.To[uint64](rows * fullAttnNHeads * fullAttnHeadDim)
 
 	s.MixedQKVRaw = curr
-	curr += uint64(rows * convDim)
+	curr += intconv.To[uint64](rows * convDim)
 	s.MixedQKVConv = curr
-	curr += uint64(rows * convDim)
+	curr += intconv.To[uint64](rows * convDim)
 	s.QKVPlanar = curr
-	curr += uint64(rows * convDim)
+	curr += intconv.To[uint64](rows * convDim)
 	s.BetaRaw = curr
-	curr += uint64(rows * numVHeads)
+	curr += intconv.To[uint64](rows * numVHeads)
 	s.AlphaRaw = curr
-	curr += uint64(rows * numVHeads)
+	curr += intconv.To[uint64](rows * numVHeads)
 	s.ZGate = curr
-	curr += uint64(rows * valueDim)
+	curr += intconv.To[uint64](rows * valueDim)
 	s.DeltaOut = curr
-	curr += uint64(rows * valueDim)
+	curr += intconv.To[uint64](rows * valueDim)
 
 	s.MLP.HiddenIn = s.HiddenIn
 	s.MLP.FFNIn = curr
-	curr += uint64(hiddenDim * rows)
+	curr += intconv.To[uint64](hiddenDim * rows)
 	s.MLP.FFNGate = curr
-	curr += uint64(interDim * rows)
+	curr += intconv.To[uint64](interDim * rows)
 	s.MLP.FFNUp = curr
-	curr += uint64(interDim * rows)
+	curr += intconv.To[uint64](interDim * rows)
 	s.MLP.FFNActOut = curr
-	curr += uint64(interDim * rows)
+	curr += intconv.To[uint64](interDim * rows)
 	s.MLP.FFNDownOut = curr
-	curr += uint64(hiddenDim * rows)
+	curr += intconv.To[uint64](hiddenDim * rows)
 
 	s.TotalFloats = curr
 	return s
@@ -311,7 +312,7 @@ func buildQwen35DeltaNetBlock(
 	b = b.DeinterleaveQKV(s.MixedQKVConv, s.QKVPlanar, rows, keyDim, valueDim)
 
 	qOff := s.QKVPlanar
-	kOff := qOff + uint64(rows*keyDim)
+	kOff := qOff + intconv.To[uint64](rows*keyDim)
 	const l2Eps = 1e-6
 	b = b.L2NormQK(qOff, rows, numKHeads, headDim, l2Eps)
 	b = b.L2NormQK(kOff, rows, numKHeads, headDim, l2Eps)
@@ -440,8 +441,8 @@ func (s Qwen35Scratch) WithLoRA(rows, rank, maxOut int) Qwen35Scratch {
 		return s
 	}
 	s.MLP.LoRATmp = s.TotalFloats
-	s.MLP.LoRADelta = s.MLP.LoRATmp + uint64(rows*rank)
-	s.TotalFloats = s.MLP.LoRADelta + uint64(rows*maxOut)
+	s.MLP.LoRADelta = s.MLP.LoRATmp + intconv.To[uint64](rows*rank)
+	s.TotalFloats = s.MLP.LoRADelta + intconv.To[uint64](rows*maxOut)
 	return s
 }
 

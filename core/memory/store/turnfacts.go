@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // turnfacts.go (W9): the time axis and the measures of a person's stream. A history ("my diary", "our chat of the last year") is asked for counts, averages and
@@ -59,7 +61,7 @@ func (s *Stream) Facts() *TurnFacts {
 		s.facts = f
 	}
 	for i := len(f.facts); i < len(s.Turns); i++ {
-		f.add(int32(i), s.Turns[i].U)
+		f.add(intconv.To[int32](i), s.Turns[i].U)
 	}
 	return f
 }
@@ -75,7 +77,7 @@ func (f *TurnFacts) add(i int32, text string) {
 	}
 	headEnd := 0
 	if d, _, e, ok := firstDate(head); ok {
-		tf.day = int32(d.Unix() / 86400)
+		tf.day = intconv.To[int32](d.Unix() / 86400)
 		headEnd = e
 		f.dayIx = append(f.dayIx, dayTurn{tf.day, i})
 		f.sorted = false

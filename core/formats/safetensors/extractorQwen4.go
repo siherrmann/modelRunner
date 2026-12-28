@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // qwen4TextConfigJSON is the text part of a Qwen4 MoE config.json (text_config of model_type "qwen4_moe").
@@ -86,16 +87,16 @@ func qwen4Config(data []byte) (formats.ModelConfig, error) {
 		return formats.ModelConfig{}, err
 	}
 	cfg := formats.ModelConfig{
-		Architecture: "qwen4", EmbeddingDim: uint32(t.HiddenSize), BlockCount: uint32(t.NumHiddenLayers),
-		TotalBlockCount: uint32(t.NumHiddenLayers), HeadCount: uint32(t.NumAttentionHeads), KVHeadCount: uint32(t.NumKeyValueHeads),
-		HeadDim: uint32(t.HeadDim), VocabularySize: uint32(t.VocabSize), ContextLength: uint32(t.MaxPositionEmbeddings),
+		Architecture: "qwen4", EmbeddingDim: intconv.To[uint32](t.HiddenSize), BlockCount: intconv.To[uint32](t.NumHiddenLayers),
+		TotalBlockCount: intconv.To[uint32](t.NumHiddenLayers), HeadCount: intconv.To[uint32](t.NumAttentionHeads), KVHeadCount: intconv.To[uint32](t.NumKeyValueHeads),
+		HeadDim: intconv.To[uint32](t.HeadDim), VocabularySize: intconv.To[uint32](t.VocabSize), ContextLength: intconv.To[uint32](t.MaxPositionEmbeddings),
 		RMSNormEPS: t.RMSNormEPS, RopeTheta: t.RopeParameters.RopeTheta, PartialRotaryFactor: t.PartialRotaryFactor,
 		ScalingFactor: 1, ActivationType: "silu",
-		RoutedExperts: uint32(t.NumExperts), RoutedExpertsUsed: uint32(t.NumExpertsPerTok), RoutedExpertFF: uint32(t.MoEIntermediateSize),
-		SharedExpertFF: uint32(t.SharedExpertIntermediate), RouterRenorm: true, RouterScale: 1,
-		SSMConvKernel: uint32(t.LinearConvKernelDim), SSMGroupCount: uint32(t.LinearNumKeyHeads),
-		SSMInnerSize: uint32(t.LinearNumValueHeads * t.LinearValueHeadDim), SSMStateSize: uint32(t.LinearKeyHeadDim),
-		SSMTimeStepRank: uint32(t.LinearNumValueHeads),
+		RoutedExperts: intconv.To[uint32](t.NumExperts), RoutedExpertsUsed: intconv.To[uint32](t.NumExpertsPerTok), RoutedExpertFF: intconv.To[uint32](t.MoEIntermediateSize),
+		SharedExpertFF: intconv.To[uint32](t.SharedExpertIntermediate), RouterRenorm: true, RouterScale: 1,
+		SSMConvKernel: intconv.To[uint32](t.LinearConvKernelDim), SSMGroupCount: intconv.To[uint32](t.LinearNumKeyHeads),
+		SSMInnerSize: intconv.To[uint32](t.LinearNumValueHeads * t.LinearValueHeadDim), SSMStateSize: intconv.To[uint32](t.LinearKeyHeadDim),
+		SSMTimeStepRank: intconv.To[uint32](t.LinearNumValueHeads),
 		Qwen4: &formats.Qwen4Config{
 			HCCount: t.HCCount, HCLowRank: t.HCLowRank, NgramSize: t.NgramSize, HeadsPerNgram: t.HeadsPerNgram,
 			NgramVocabSizeBase: t.NgramVocabSizeBase, PLEEmbedDim: t.PLEEmbedDim, PLEConvKernel: t.PLEConvKernelSize,

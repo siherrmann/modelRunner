@@ -3,6 +3,7 @@ package ops
 import (
 	"fmt"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
 
@@ -44,7 +45,7 @@ func (l *Linear) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 		y = l.W.(DevWeight).MulTDev(d, x, m)
 	}
 	if l.Bias != nil {
-		must(d.Launch("bias_add_rows_kernel", g1(y.Size()), block256, y, l.Bias.W, int32(m), int32(out)))
+		must(d.Launch("bias_add_rows_kernel", g1(y.Size()), block256, y, l.Bias.W, intconv.To[int32](m), intconv.To[int32](out)))
 	}
 	if sv == nil && l.LoRA != nil && l.LoRA.Enabled {
 		r := l.LoRA.Rank()
@@ -52,7 +53,7 @@ func (l *Linear) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 		must(d.MatMul(t, x, l.LoRA.A.W, m, r, inW, false, true)) // x . A^T
 		delta := d.Alloc(m, out)
 		must(d.MatMul(delta, t, l.LoRA.B.W, m, out, r, false, true)) // t . B^T
-		launch1D(d, "add_scaled_kernel", y.Size(), y, delta, y, int32(y.Size()), l.LoRA.Scale)
+		launch1D(d, "add_scaled_kernel", y.Size(), y, delta, y, intconv.To[int32](y.Size()), l.LoRA.Scale)
 		delta.Free()
 		sv = &linearDevSaved{t: t}
 	}
@@ -87,7 +88,7 @@ func (l *Linear) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	}
 	if l.Bias != nil && l.Bias.Trainable {
 		g := gradDev(l.Bias)
-		must(d.Launch("colsum_acc_kernel", [3]int{(out + 255) / 256, 1, 1}, block256, dy, g, int32(m), int32(out)))
+		must(d.Launch("colsum_acc_kernel", [3]int{(out + 255) / 256, 1, 1}, block256, dy, g, intconv.To[int32](m), intconv.To[int32](out)))
 		d.MarkWritten(g)
 	}
 	if !fused && sv != nil && sv.t != nil {
@@ -98,20 +99,20 @@ func (l *Linear) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 			tmp := d.Alloc(out, r)
 			must(d.MatMul(tmp, dy, sv.t, out, r, m, true, false))
 			g := gradDev(lo.B)
-			launch1D(d, "add_scaled_kernel", tmp.Size(), g, tmp, g, int32(tmp.Size()), lo.Scale)
+			launch1D(d, "add_scaled_kernel", tmp.Size(), g, tmp, g, intconv.To[int32](tmp.Size()), lo.Scale)
 			d.MarkWritten(g)
 			tmp.Free()
 		}
 		// dt[m,r] = scale * dy . B
 		dt := d.Alloc(m, r)
 		must(d.MatMul(dt, dy, lo.B.W, m, r, out, false, false))
-		launch1D(d, "scale_kernel", dt.Size(), dt, dt, int32(dt.Size()), lo.Scale)
+		launch1D(d, "scale_kernel", dt.Size(), dt, dt, intconv.To[int32](dt.Size()), lo.Scale)
 		if lo.A.Trainable {
 			// dA[r,in] += dt^T . x
 			tmp := d.Alloc(r, in)
 			must(d.MatMul(tmp, dt, x, r, in, m, true, false))
 			g := gradDev(lo.A)
-			launch1D(d, "add_scaled_kernel", tmp.Size(), g, tmp, g, int32(tmp.Size()), float32(1))
+			launch1D(d, "add_scaled_kernel", tmp.Size(), g, tmp, g, intconv.To[int32](tmp.Size()), float32(1))
 			d.MarkWritten(g)
 			tmp.Free()
 		}
@@ -171,7 +172,7 @@ func (h *HeadLoss) chunkLogits(d Dev, hidden *tensor.T, rows []int, lo, hi int) 
 	cols := hidden.Cols()
 	idx := idxTensor(rows[lo:hi])
 	hb = d.Alloc(n, cols)
-	launch1D(d, "gather_rows_kernel", hb.Size(), hidden, idx, hb, int32(n), int32(cols))
+	launch1D(d, "gather_rows_kernel", hb.Size(), hidden, idx, hb, intconv.To[int32](n), intconv.To[int32](cols))
 	idx.Free()
 	logits = h.W.(DevWeight).MulTDev(d, hb, n)
 	return hb, logits
@@ -196,7 +197,7 @@ func (h *HeadLoss) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 			ids.Data[i], wts.Data[i] = float32(tg.IDs[r]), tg.Data[r]
 		}
 		lr, cr := d.Alloc(n), d.Alloc(n)
-		must(d.Launch("ce_rows_kernel", [3]int{n, 1, 1}, block256, logits, ids, wts, lr, cr, int32(v), h.Softcap, float32(0)))
+		must(d.Launch("ce_rows_kernel", [3]int{n, 1, 1}, block256, logits, ids, wts, lr, cr, intconv.To[int32](v), h.Softcap, float32(0)))
 		lh, ch2 := lr.Host(), cr.Host()
 		for i := 0; i < n; i++ {
 			total += float64(lh[i])
@@ -237,10 +238,10 @@ func (h *HeadLoss) BackwardDev(d Dev, bc *BackCtx, dOut *tensor.T) []*tensor.T {
 			ids.Data[i], wts.Data[i] = float32(tg.IDs[r]), tg.Data[r]
 		}
 		lr, cr := d.Alloc(n), d.Alloc(n)
-		must(d.Launch("ce_rows_kernel", [3]int{n, 1, 1}, block256, logits, ids, wts, lr, cr, int32(v), h.Softcap, seed))
+		must(d.Launch("ce_rows_kernel", [3]int{n, 1, 1}, block256, logits, ids, wts, lr, cr, intconv.To[int32](v), h.Softcap, seed))
 		dhb := h.W.(DevWeight).MulBackDev(d, logits, n) // logits now holds dL/dz_raw
 		idx := idxTensor(rows[lo:hi])
-		launch1D(d, "scatter_rows_kernel", dhb.Size(), dhb, idx, dh, int32(n), int32(cols))
+		launch1D(d, "scatter_rows_kernel", dhb.Size(), dhb, idx, dh, intconv.To[int32](n), intconv.To[int32](cols))
 		for _, t := range []*tensor.T{hb, logits, lr, cr, dhb, ids, wts, idx} {
 			t.Free()
 		}

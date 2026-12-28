@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // nemoChonkBound is the soft bound of the activation, which the metadata does not name.
@@ -52,7 +53,7 @@ func applyNemoChonk(reader *Reader, cfg *formats.ModelConfig) {
 			cfg.LayerIntermediateDims[l] = cfg.IntermediateDim
 		}
 		if beta, ok := reader.Tensors()[fmt.Sprintf("blk.%d.ssm_beta.weight", l)]; ok && len(beta.Dims) == 2 && cfg.SSMGroupCount > 0 {
-			c.Updates = int(beta.Dims[1]) / int(cfg.SSMGroupCount)
+			c.Updates = intconv.To[int](beta.Dims[1]) / int(cfg.SSMGroupCount)
 		}
 	}
 	cfg.NemoChonk = c

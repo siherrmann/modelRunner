@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Gemma4AudioMMProjMapping is the canonical(HF) -> stored(mmproj GGUF)
@@ -176,14 +177,14 @@ func Gemma4AudioSpecFromMMProj(f *mmproj.File) (*Gemma4AudioSpec, error) {
 	// is the last dimension.
 	for i, name := range []string{"a.conv1d.0.weight", "a.conv1d.1.weight"} {
 		if dims, ok := f.TensorDims(name); ok && len(dims) == 4 {
-			spec.ConvChannels[i] = int(dims[3])
+			spec.ConvChannels[i] = intconv.To[int](dims[3])
 		}
 	}
 	if dims, ok := f.TensorDims("a.blk.0.conv_dw.weight"); ok && len(dims) >= 1 {
-		spec.ConvKernelSize = int(dims[0])
+		spec.ConvKernelSize = intconv.To[int](dims[0])
 	}
 	if dims, ok := f.TensorDims("a.pre_encode.out.bias"); ok && len(dims) >= 1 {
-		spec.OutputDim = int(dims[0])
+		spec.OutputDim = intconv.To[int](dims[0])
 	}
 
 	for _, req := range []struct {

@@ -59,7 +59,7 @@ type GoldenLog struct {
 
 // OpenGoldenLog opens (creating) dir/golden.jsonl.
 func OpenGoldenLog(dir string) (*GoldenLog, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	l := &GoldenLog{path: filepath.Join(dir, "golden.jsonl")}
@@ -107,7 +107,7 @@ func (l *GoldenLog) Append(e GoldenEntry) (GoldenEntry, error) {
 	if err != nil {
 		return e, err
 	}
-	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return e, err
 	}
@@ -161,7 +161,7 @@ func (l *GoldenLog) Remove(drop func(GoldenEntry) bool) (int, error) {
 		sb.WriteByte('\n')
 	}
 	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(sb.String()), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
 		return 0, err
 	}
 	return n, os.Rename(tmp, l.path)

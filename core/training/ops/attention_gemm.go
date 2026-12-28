@@ -1,6 +1,10 @@
 package ops
 
-import "github.com/siherrmann/modelrunner/core/training/tensor"
+import (
+	"github.com/siherrmann/modelrunner/core/training/tensor"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+)
 
 // Attention on the device is batched matrix products over chunks of query rows
 // (training_gemm on tensor cores) with the element-wise parts between them in training_attention_gemm
@@ -74,11 +78,11 @@ func (a *Attention) forwardGemm(g Dev, q, k, v *tensor.T, seg []int32) (*tensor.
 		must(g.Gemm(GemmArgs{Precise: true, A: q, AOff: r0 * qw, LDA: qw, B: k, BOff: k0 * kw, LDB: kw, TransB: true, C: scratch, LDC: ld,
 			M: rows, N: kr, K: hd, Batch: nH, StrideA: hd, StrideB: hd, BDiv: group, StrideC: hs}))
 		must(g.Launch("attn_chunk_softmax_kernel", [3]int{rows, nH, 1}, [3]int{256, 1, 1}, scratch, scratch, lse, segT,
-			int32(T), int32(nH), int32(r0), int32(k0), int32(kr), int32(ld), uint64(hs), int32(a.Window), b2i(a.Bidirectional), a.scale(), a.Softcap, int32(0), useSeg))
+			intconv.To[int32](T), intconv.To[int32](nH), int32(r0), intconv.To[int32](k0), intconv.To[int32](kr), intconv.To[int32](ld), intconv.To[uint64](hs), intconv.To[int32](a.Window), b2i(a.Bidirectional), a.scale(), a.Softcap, int32(0), useSeg))
 		if len(a.Sinks) > 0 {
 			// fold the learned sink into the denominator: lse and P are rescaled, the product with V then sees the sink-aware probabilities
 			must(g.Launch("attn_sink_fix_kernel", [3]int{rows, nH, 1}, [3]int{256, 1, 1}, scratch, lse, a.sinkTensor(),
-				int32(T), int32(nH), int32(r0), int32(kr), int32(ld), uint64(hs)))
+				intconv.To[int32](T), intconv.To[int32](nH), int32(r0), intconv.To[int32](kr), intconv.To[int32](ld), intconv.To[uint64](hs)))
 		}
 		must(g.Gemm(GemmArgs{Precise: true, A: scratch, LDA: ld, B: v, BOff: k0 * kw, LDB: kw, C: o, COff: r0 * qw, LDC: qw,
 			M: rows, N: hd, K: kr, Batch: nH, StrideA: hs, StrideB: hd, BDiv: group, StrideC: hd}))
@@ -97,7 +101,7 @@ func (a *Attention) backwardGemm(g Dev, bc *BackCtx, dO *tensor.T) []*tensor.T {
 	qw, kw := nH*hd, nKV*hd
 	delta := g.Alloc(T * nH)
 	defer delta.Free()
-	must(g.Launch("attn_bwd_delta_kernel", [3]int{T * nH, 1, 1}, [3]int{128, 1, 1}, dO, bc.Out, delta, int32(hd)))
+	must(g.Launch("attn_bwd_delta_kernel", [3]int{T * nH, 1, 1}, [3]int{128, 1, 1}, dO, bc.Out, delta, intconv.To[int32](hd)))
 	dq := g.Alloc(T, qw)
 	dk, dv := g.Zeros(T, kw), g.Zeros(T, kw)
 	cr := a.chunkRows(T)
@@ -118,11 +122,11 @@ func (a *Attention) backwardGemm(g Dev, bc *BackCtx, dO *tensor.T) []*tensor.T {
 		must(g.Gemm(GemmArgs{Precise: true, A: q, AOff: r0 * qw, LDA: qw, B: k, BOff: k0 * kw, LDB: kw, TransB: true, C: sBuf, LDC: ld,
 			M: rows, N: kr, K: hd, Batch: nH, StrideA: hd, StrideB: hd, BDiv: group, StrideC: hs}))
 		must(g.Launch("attn_chunk_softmax_kernel", [3]int{rows, nH, 1}, [3]int{256, 1, 1}, sBuf, pBuf, lse, segT,
-			int32(T), int32(nH), int32(r0), int32(k0), int32(kr), int32(ld), uint64(hs), int32(a.Window), b2i(a.Bidirectional), a.scale(), a.Softcap, int32(1), useSeg))
+			intconv.To[int32](T), intconv.To[int32](nH), int32(r0), intconv.To[int32](k0), intconv.To[int32](kr), intconv.To[int32](ld), intconv.To[uint64](hs), intconv.To[int32](a.Window), b2i(a.Bidirectional), a.scale(), a.Softcap, int32(1), useSeg))
 		must(g.Gemm(GemmArgs{Precise: true, A: dO, AOff: r0 * qw, LDA: qw, B: v, BOff: k0 * kw, LDB: kw, TransB: true, C: dBuf, LDC: ld,
 			M: rows, N: kr, K: hd, Batch: nH, StrideA: hd, StrideB: hd, BDiv: group, StrideC: hs}))
 		must(g.Launch("attn_chunk_ds_kernel", [3]int{rows, nH, 1}, [3]int{256, 1, 1}, sBuf, pBuf, dBuf, delta,
-			int32(T), int32(nH), int32(r0), int32(k0), int32(kr), int32(ld), uint64(hs), a.scale(), a.Softcap))
+			intconv.To[int32](T), intconv.To[int32](nH), int32(r0), intconv.To[int32](k0), intconv.To[int32](kr), intconv.To[int32](ld), intconv.To[uint64](hs), a.scale(), a.Softcap))
 		// dQ = dS K
 		must(g.Gemm(GemmArgs{Precise: true, A: dBuf, LDA: ld, B: k, BOff: k0 * kw, LDB: kw, C: dq, COff: r0 * qw, LDC: qw,
 			M: rows, N: hd, K: kr, Batch: nH, StrideA: hs, StrideB: hd, BDiv: group, StrideC: hd}))

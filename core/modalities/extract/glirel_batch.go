@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 type batchGlirel struct {
@@ -205,7 +206,7 @@ func (g *LoadedGlirel) relBatch(seqs []relSeq, relationTypes []string, threshold
 		for t, id := range s.ids {
 			ids = append(ids, id)
 			if id == g.cfg.RelTokenIndex {
-				relPos = append(relPos, int32(seqOff[k]+t))
+				relPos = append(relPos, intconv.To[int32](seqOff[k]+t))
 			}
 		}
 	}
@@ -236,27 +237,27 @@ func (g *LoadedGlirel) relBatch(seqs []relSeq, relationTypes []string, threshold
 	for k, s := range seqs {
 		for t, m := range s.wm {
 			if m > 0 {
-				meta[off[2]+k*Wp+int(m)-1] = int32(seqOff[k] + t)
+				meta[off[2]+k*Wp+int(m)-1] = intconv.To[int32](seqOff[k] + t)
 			}
 		}
-		meta[off[4]+k] = int32(len(s.words))
+		meta[off[4]+k] = intconv.To[int32](len(s.words))
 		for i, e := range s.ents {
-			meta[off[5]+k*Ep+i] = int32(k*Wp + e.Start)
-			meta[off[6]+k*Ep+i] = int32(k*Wp + e.End)
+			meta[off[5]+k*Ep+i] = intconv.To[int32](k*Wp + e.Start)
+			meta[off[6]+k*Ep+i] = intconv.To[int32](k*Wp + e.End)
 		}
 		pj, n := 0, len(s.ents)
 		for i := 0; i < n; i++ { // ordered pairs i != j, in the standard path's order
 			for j := 0; j < n; j++ {
 				if i != j {
-					meta[off[7]+k*Pp+pj] = int32(k*Ep + i)
-					meta[off[8]+k*Pp+pj] = int32(k*Ep + j)
+					meta[off[7]+k*Pp+pj] = intconv.To[int32](k*Ep + i)
+					meta[off[8]+k*Pp+pj] = intconv.To[int32](k*Ep + j)
 					pj++
 				}
 			}
 		}
 	}
 	for k := 0; k < Bw; k++ {
-		meta[off[3]+k] = int32(k * Wp)
+		meta[off[3]+k] = intconv.To[int32](k * Wp)
 	}
 	c, err := rt.headProgram(headKey{kind: 1, b: Bw, w: Wp, n: R, e: Ep, thr: math.Float32bits(threshold)}, lay.n, func(b *bp, mb backend.DevicePtr, aux *stageAux) {
 		g.recordRel(b, mb, aux, Bw, Wp, R, Ep, threshold, off)

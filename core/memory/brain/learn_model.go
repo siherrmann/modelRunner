@@ -14,6 +14,7 @@ import (
 	"github.com/siherrmann/gpuer/core/learn/adapter"
 	"github.com/siherrmann/gpuer/core/learn/gate"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/worker"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/finetune"
@@ -72,7 +73,7 @@ func OpenModelInfo(path string) (*ModelInfo, error) {
 		end, suffix = "", "<think>\n\n</think>\n\n"
 		ids := tok.StopIDs()
 		if id, ok := r.GetMetadataUint32("tokenizer.ggml.eos_token_id"); ok {
-			ids = append([]int32{int32(id)}, ids...)
+			ids = append([]int32{intconv.Wrap[int32](id)}, ids...)
 		}
 		if toks, ok := r.GetMetadataStringSlice("tokenizer.ggml.tokens"); ok && len(ids) > 0 && int(ids[0]) < len(toks) {
 			end = toks[ids[0]] // the text of the EOS token (Decode skips special tokens)
@@ -114,7 +115,7 @@ func (t ExecTrainer) Train(ctx context.Context, user string) error {
 	for i, a := range t.Args {
 		args[i] = strings.ReplaceAll(a, "{user}", user)
 	}
-	out, err := exec.CommandContext(ctx, t.Name, args...).CombinedOutput()
+	out, err := exec.CommandContext(ctx, t.Name, args...).CombinedOutput() // #nosec G204 -- the host configures the trainer command
 	if err != nil {
 		tail := strings.TrimSpace(string(out))
 		if len(tail) > 400 {
@@ -274,7 +275,7 @@ type RunnerMeasurer struct {
 // Close releases the loaded runner and the trainer.
 func (m *RunnerMeasurer) Close() {
 	if m.pipe != nil {
-		m.pipe.Close()
+		_ = m.pipe.Close()
 		m.pipe, m.rank = nil, 0
 	}
 	if m.ft != nil {

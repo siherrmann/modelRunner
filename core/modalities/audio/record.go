@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // The compiled path of the audio models (plan platform-unification T6d, migration B1).
@@ -275,7 +276,7 @@ func f32Bytes(v []float32) []byte {
 	b := make([]byte, 4*len(v))
 	for i, x := range v {
 		u := math.Float32bits(x)
-		b[4*i], b[4*i+1], b[4*i+2], b[4*i+3] = byte(u), byte(u>>8), byte(u>>16), byte(u>>24)
+		b[4*i], b[4*i+1], b[4*i+2], b[4*i+3] = intconv.Wrap[byte](u), intconv.Wrap[byte](u>>8), intconv.Wrap[byte](u>>16), byte(u>>24)
 	}
 	return b
 }
@@ -335,8 +336,8 @@ func (c *cprog) write(ctx core.GPUContext, i int, data []byte) error {
 func int32Bytes(v []int32) []byte {
 	b := make([]byte, 4*len(v))
 	for i, x := range v {
-		u := uint32(x)
-		b[4*i], b[4*i+1], b[4*i+2], b[4*i+3] = byte(u), byte(u>>8), byte(u>>16), byte(u>>24)
+		u := intconv.Wrap[uint32](x)
+		b[4*i], b[4*i+1], b[4*i+2], b[4*i+3] = intconv.Wrap[byte](u), intconv.Wrap[byte](u>>8), intconv.Wrap[byte](u>>16), byte(u>>24)
 	}
 	return b
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/templates"
 )
@@ -27,11 +28,11 @@ func LoadTokenizer(reader *gguf.Reader) (*text.BPETokenizer, error) {
 
 	tok := &text.BPETokenizer{}
 	specialTokens := map[string]int32{
-		"<unk>": int32(uVocab.SpecialTokens.UNK),
-		"<s>":   int32(uVocab.SpecialTokens.BOS),
-		"</s>":  int32(uVocab.SpecialTokens.EOS),
-		"<bos>": int32(uVocab.SpecialTokens.BOS),
-		"<eos>": int32(uVocab.SpecialTokens.EOS),
+		"<unk>": intconv.Wrap[int32](uVocab.SpecialTokens.UNK),
+		"<s>":   intconv.Wrap[int32](uVocab.SpecialTokens.BOS),
+		"</s>":  intconv.Wrap[int32](uVocab.SpecialTokens.EOS),
+		"<bos>": intconv.Wrap[int32](uVocab.SpecialTokens.BOS),
+		"<eos>": intconv.Wrap[int32](uVocab.SpecialTokens.EOS),
 	}
 	for id, str := range uVocab.IDToToken {
 		if (strings.HasPrefix(str, "<") && strings.HasSuffix(str, ">")) ||
@@ -50,10 +51,10 @@ func LoadTokenizer(reader *gguf.Reader) (*text.BPETokenizer, error) {
 		return nil, err
 	}
 	if bos, okB := reader.GetMetadataUint32("tokenizer.ggml.bos_token_id"); okB {
-		tok.SetBOS(int32(bos))
+		tok.SetBOS(intconv.Wrap[int32](bos))
 	}
 	if eos, okE := reader.GetMetadataUint32("tokenizer.ggml.eos_token_id"); okE {
-		tok.SetEOS(int32(eos))
+		tok.SetEOS(intconv.Wrap[int32](eos))
 	}
 	if len(uVocab.BPEMerges) > 0 {
 		tok.InitMergesMap(uVocab.BPEMerges)
@@ -71,7 +72,7 @@ func LoadTokenizer(reader *gguf.Reader) (*text.BPETokenizer, error) {
 	// Generation ends on any of the end-of-generation ids of the file, not just the single eos id.
 	if ids, ok := reader.GetMetadataUint32Slice("tokenizer.ggml.eog_token_ids"); ok {
 		for _, id := range ids {
-			tok.AddStopID(int32(id))
+			tok.AddStopID(intconv.Wrap[int32](id))
 		}
 	}
 	if !reader.AddsBOS() {
@@ -106,7 +107,7 @@ func LoadTokenizerFromJSON(jsonPath string) (*text.BPETokenizer, error) {
 func resolveGenerationStopIDs(dir string) ([]int32, error) {
 	tryFile := func(name string) ([]int32, error) {
 		path := filepath.Join(dir, name)
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) // #nosec G304 -- a file of the checkpoint the caller names
 		if err != nil {
 			return nil, nil
 		}

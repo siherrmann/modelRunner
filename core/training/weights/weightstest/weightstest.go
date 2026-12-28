@@ -12,6 +12,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/arch"
 )
 
@@ -38,7 +39,7 @@ func wstr(b *bytes.Buffer, s string) {
 
 func warr(b *bytes.Buffer, elem uint32, n int) {
 	_ = binary.Write(b, binary.LittleEndian, elem)
-	_ = binary.Write(b, binary.LittleEndian, uint64(n))
+	_ = binary.Write(b, binary.LittleEndian, intconv.To[uint64](n))
 }
 
 func boolByte(v bool) uint8 {
@@ -83,7 +84,7 @@ func WriteGGUF(kvs []KV, ts []Tensor) []byte {
 	var off uint64
 	for _, t := range ts {
 		wstr(&b, t.Name)
-		_ = binary.Write(&b, binary.LittleEndian, uint32(len(t.Dims)))
+		_ = binary.Write(&b, binary.LittleEndian, intconv.To[uint32](len(t.Dims)))
 		for _, d := range t.Dims {
 			_ = binary.Write(&b, binary.LittleEndian, d)
 		}
@@ -150,7 +151,7 @@ func (m Meta) KVs() []KV {
 	for _, k := range keys {
 		switch v := m[k].(type) {
 		case int:
-			kvs = append(kvs, KV{k, 4, uint32(v)})
+			kvs = append(kvs, KV{k, 4, intconv.To[uint32](v)})
 		case float64:
 			kvs = append(kvs, KV{k, 6, float32(v)})
 		case string:
@@ -162,7 +163,7 @@ func (m Meta) KVs() []KV {
 		case []int:
 			iv := make([]int32, len(v))
 			for i, x := range v {
-				iv[i] = int32(x)
+				iv[i] = intconv.To[int32](x)
 			}
 			kvs = append(kvs, KV{k, 9, iv})
 		case []string:
@@ -226,9 +227,9 @@ func Fixture(t testing.TB, q Quant, seed int64) (ref *arch.Model, spec arch.Spec
 				t.Fatal(err)
 			}
 			copy(p.W.Data, bytesF32(back))
-			ts = append(ts, Tensor{p.Name, []uint64{uint64(p.W.Shape[1]), uint64(p.W.Shape[0])}, q.Type, dst})
+			ts = append(ts, Tensor{p.Name, []uint64{intconv.To[uint64](p.W.Shape[1]), intconv.To[uint64](p.W.Shape[0])}, q.Type, dst})
 		} else {
-			ts = append(ts, Tensor{p.Name, []uint64{uint64(p.W.Shape[0])}, 0, f32bytes(p.W.Data)})
+			ts = append(ts, Tensor{p.Name, []uint64{intconv.To[uint64](p.W.Shape[0])}, 0, f32bytes(p.W.Data)})
 		}
 	}
 	return ref, spec, WriteGGUF(meta.KVs(), ts)

@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // This file implements just enough of Python's pickle protocol to parse the
@@ -83,7 +85,7 @@ func parsePyTorchStateDict(data []byte) (map[string]*ptTensor, error) {
 	}
 	readInt32LE := func() (int32, error) {
 		v, err := readUint32LE()
-		return int32(v), err
+		return intconv.Wrap[int32](v), err
 	}
 	readLine := func() (string, error) {
 		line, err := r.ReadString('\n')

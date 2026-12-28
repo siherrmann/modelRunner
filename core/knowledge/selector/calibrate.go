@@ -324,7 +324,7 @@ func planProbes(samples []Sample, o CalibrateOptions) ([]plan, error) {
 	if o.Seed == 0 {
 		o.Seed = 1
 	}
-	rng := rand.New(rand.NewSource(o.Seed))
+	rng := rand.New(rand.NewSource(o.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	plans := make([]plan, 0, o.Probes)
 	shift := 0 // a kind the drawn passage cannot give (no heading, too short) moves on to the next kind
 	for i := 0; len(plans) < o.Probes; i++ {

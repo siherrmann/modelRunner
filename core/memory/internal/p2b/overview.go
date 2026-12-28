@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/gpuer/core/agg"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/internal/p2b/layer"
 )
 
@@ -145,7 +146,7 @@ func (c OverviewCfg) NewSrcHead(id, text string, df map[uint64]int, nsrc int) *S
 	s := &SrcHead{ID: id, Dir: dir, Name: name, Ext: ext, Tokens: int64(tokens), Card: text[:min(len(text), 400)]}
 	tc := make(map[uint64]uint64, len(tf))
 	for w, n := range tf {
-		tc[uint64(uint32(hashStr(w)))] += uint64(n)
+		tc[uint64(intconv.Wrap[uint32](hashStr(w)))] += intconv.Wrap[uint64](n)
 	}
 	if c.IdfSelect {
 		s.Terms = through(c.termAgg(), topByIdf(tc, c.KTerms, df, nsrc), 2)
@@ -154,7 +155,7 @@ func (c OverviewCfg) NewSrcHead(id, text string, df map[uint64]int, nsrc int) *S
 	}
 	rc := make(map[uint64]uint64, len(refs))
 	for r, n := range refs {
-		rc[hashStr(r)] += uint64(n)
+		rc[hashStr(r)] += intconv.Wrap[uint64](n)
 	}
 	s.Refs = through(c.refAgg(), topFromCounts(rc, c.KRefs), 2)
 	bl := agg.NewBloom(max(len(tf), 1), c.BloomP)
@@ -228,7 +229,7 @@ func BuildOverview(cfg OverviewCfg, ids []string, texts map[string]string) *Head
 		for _, id := range ids {
 			tf, _, _ := Extract(texts[id])
 			for w := range tf {
-				df[uint64(uint32(hashStr(w)))]++
+				df[uint64(intconv.Wrap[uint32](hashStr(w)))]++
 			}
 		}
 	}
@@ -307,7 +308,7 @@ func (h *Heads) Bytes() int { return h.bytes }
 // ---- queries (the same questions the prototype answers) ----
 
 func (h *Heads) termCount(s *SrcHead, term string) (float64, bool) {
-	k := uint64(uint32(hashStr(term)))
+	k := uint64(intconv.Wrap[uint32](hashStr(term)))
 	for _, e := range s.Terms.E {
 		if e.Key == k {
 			return float64(e.Count), true
@@ -366,7 +367,7 @@ func (h *Heads) OutRefs(p string) []layer.DirRef {
 		if !ok || len(ds) != 1 {
 			continue
 		}
-		rs = append(rs, r{h.kstr[e.Key], int(e.Count), ds[0]})
+		rs = append(rs, r{h.kstr[e.Key], intconv.To[int](e.Count), ds[0]})
 	}
 	sort.Slice(rs, func(i, j int) bool {
 		if len(rs[i].ref) != len(rs[j].ref) {
@@ -412,7 +413,7 @@ func (h *Heads) GoFiles(p string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	return int(d.Direct[0]), true
+	return intconv.Wrap[int](d.Direct[0]), true
 }
 
 // TitleSearch ranks sources by the idf-weighted overlap of the query words with their head card.

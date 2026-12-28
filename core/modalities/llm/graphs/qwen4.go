@@ -31,6 +31,7 @@ import (
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Qwen4Config carries the Qwen4 architecture facts of one dispatch.
@@ -120,11 +121,11 @@ func (c Qwen4Config) ConvDim() int { return 2*c.NumKHeads*c.DeltaHeadDim + c.Num
 
 // StateFloats is the DeltaNet state of one sequence in one layer.
 func (c Qwen4Config) StateFloats() uint64 {
-	return uint64(c.NumVHeads * c.DeltaHeadDim * c.DeltaHeadDim)
+	return intconv.To[uint64](c.NumVHeads * c.DeltaHeadDim * c.DeltaHeadDim)
 }
 
 // HistFloats is one convolution history of one sequence (DeltaNet and PLE alike).
-func (c Qwen4Config) HistFloats() uint64 { return uint64(c.ConvDim() * (c.ConvTaps - 1)) }
+func (c Qwen4Config) HistFloats() uint64 { return intconv.To[uint64](c.ConvDim() * (c.ConvTaps - 1)) }
 
 // Qwen4StateSite is one per-sequence region of a recurrent pool: region b starts at Off + b*PerSeq floats.
 type Qwen4StateSite struct {
@@ -185,8 +186,8 @@ type Qwen4Scratch struct {
 
 // CreateQwen4Scratch lays out the scratch of c's dispatch after mem.
 func CreateQwen4Scratch(c Qwen4Config, mem gengine.ActivationMemoryPlan) Qwen4Scratch {
-	rows := uint64(c.rows())
-	H, HS := uint64(c.HiddenDim), uint64(c.HiddenDim*c.Streams)
+	rows := intconv.To[uint64](c.rows())
+	H, HS := intconv.To[uint64](c.HiddenDim), intconv.To[uint64](c.HiddenDim*c.Streams)
 	s := Qwen4Scratch{Hidden: mem.HiddenIn}
 	cur := uint64(mem.TotalAllocFloats)
 	take := func(n uint64) uint64 {
@@ -194,17 +195,17 @@ func CreateQwen4Scratch(c Qwen4Config, mem gengine.ActivationMemoryPlan) Qwen4Sc
 		cur = off + n
 		return off
 	}
-	qd := rows * uint64(c.NHeads*c.HeadDim)
-	kd := rows * uint64(c.NKVHeads*c.HeadDim)
-	keyDim, valDim := uint64(c.NumKHeads*c.DeltaHeadDim), uint64(c.NumVHeads*c.DeltaHeadDim)
+	qd := rows * intconv.To[uint64](c.NHeads*c.HeadDim)
+	kd := rows * intconv.To[uint64](c.NKVHeads*c.HeadDim)
+	keyDim, valDim := intconv.To[uint64](c.NumKHeads*c.DeltaHeadDim), intconv.To[uint64](c.NumVHeads*c.DeltaHeadDim)
 	convDim := 2*keyDim + valDim
-	nv := uint64(c.NumVHeads)
+	nv := intconv.To[uint64](c.NumVHeads)
 	s.Hyper = take(rows * HS)
 	s.HN = take(rows * HS)
-	s.Down = take(rows * uint64(c.LowRank))
+	s.Down = take(rows * intconv.To[uint64](c.LowRank))
 	s.Mix = take(rows * HS)
 	s.Mixed = take(rows * H)
-	s.Inj = take(rows * uint64(c.Streams))
+	s.Inj = take(rows * intconv.To[uint64](c.Streams))
 	s.Zero = take(rows * H)
 	s.Y = take(rows * H)
 	s.QGateRaw = take(2 * qd)
@@ -212,11 +213,11 @@ func CreateQwen4Scratch(c Qwen4Config, mem gengine.ActivationMemoryPlan) Qwen4Sc
 	s.Gate = take(qd)
 	s.K = take(kd)
 	s.V = take(kd)
-	s.Partials = take(rows * uint64(c.NHeads*16*(c.HeadDim+2)))
+	s.Partials = take(rows * intconv.To[uint64](c.NHeads*16*(c.HeadDim+2)))
 	s.Attn = take(qd)
-	s.IQ = take(rows * uint64(c.IndexerHeads*c.IndexerHeadDim))
-	s.IK = take(rows * uint64(c.IndexerHeadDim))
-	s.Scores = take(rows * uint64(c.groupStride()))
+	s.IQ = take(rows * intconv.To[uint64](c.IndexerHeads*c.IndexerHeadDim))
+	s.IK = take(rows * intconv.To[uint64](c.IndexerHeadDim))
+	s.Scores = take(rows * intconv.To[uint64](c.groupStride()))
 	s.Sel = take(2 * rows)
 	s.QKVRaw = take(rows * convDim)
 	s.QKVConv = take(rows * convDim)
@@ -235,7 +236,7 @@ func CreateQwen4Scratch(c Qwen4Config, mem gengine.ActivationMemoryPlan) Qwen4Sc
 		s.XRot = take(rows * H)
 	}
 	if len(c.PLELayers) > 0 {
-		s.PLEEmb = take(uint64(len(c.PLELayers)) * rows * uint64(c.PLEEmbedDim))
+		s.PLEEmb = take(uint64(len(c.PLELayers)) * rows * intconv.To[uint64](c.PLEEmbedDim))
 		s.PK = take(rows * HS)
 		s.PV = take(rows * H)
 		s.PQ = take(rows * HS)
@@ -327,7 +328,7 @@ func (qb *qwen4Builder) inject(b *gprogram.ProgramBuilder) *gprogram.ProgramBuil
 func (qb *qwen4Builder) ple(b *gprogram.ProgramBuilder, w qwen4Layer, l int) *gprogram.ProgramBuilder {
 	c, s, rows := qb.c, qb.s, qb.rows
 	H, HS, E := c.HiddenDim, c.HiddenDim*c.Streams, c.PLEEmbedDim
-	emb := s.PLEEmb + uint64(c.pleIndex(l)*rows*E)
+	emb := s.PLEEmb + intconv.To[uint64](c.pleIndex(l)*rows*E)
 	b = qb.gemm(b, w, "ple_key", emb, s.PK, E, HS)
 	b = b.RMSNormGrouped(s.PK, qb.w(w, "ple_norm_key"), s.PK, rows, c.Streams, H, c.RMSNormEPS, 0)
 	b = qb.gemm(b, w, "ple_value", emb, s.PV, E, H)
@@ -398,7 +399,7 @@ func (qb *qwen4Builder) deltaNet(b *gprogram.ProgramBuilder, w qwen4Layer, l int
 	b = b.CausalConv1DSiLU(s.QKVRaw, qb.w(w, "ssm_conv"), qwen4SiteOff(qb.sites, l, true, false), s.QKVConv, rows, convDim, c.ConvTaps, rps)
 	b = b.DeinterleaveQKV(s.QKVConv, s.QKVPlanar, rows, keyDim, valDim)
 	qOff := s.QKVPlanar
-	kOff := qOff + uint64(rows*keyDim)
+	kOff := qOff + intconv.To[uint64](rows*keyDim)
 	b = b.L2NormQK(qOff, rows, c.NumKHeads, hd, 1e-6)
 	b = b.L2NormQK(kOff, rows, c.NumKHeads, hd, 1e-6)
 	b = b.Scale(qOff, qOff, rows*keyDim, float32(1/math.Sqrt(float64(hd))))
@@ -470,7 +471,7 @@ func Qwen4Stack(
 		// stream (2 * sigmoid(0) = 1, exactly).
 		b = b.Scale(s.Hidden, s.Zero, rows*H, 0)
 		for st := 0; st < c.Streams; st++ {
-			b = b.Scale(s.Hidden, s.Hyper+uint64(st*rows*H), rows*H, 0)
+			b = b.Scale(s.Hidden, s.Hyper+intconv.To[uint64](st*rows*H), rows*H, 0)
 		}
 		return b.SigmoidGatedAdd(s.Hidden, s.Zero, s.Hyper, rows, c.Streams, H, 2)
 	}

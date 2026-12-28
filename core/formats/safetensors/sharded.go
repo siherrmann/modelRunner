@@ -27,7 +27,7 @@ type MultiReader struct {
 
 // TODO: add comment
 func ParseIndexFile(indexPath string) (*MultiReader, error) {
-	data, err := os.ReadFile(indexPath)
+	data, err := os.ReadFile(indexPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("failed to read safetensors index file: %w", err)
 	}
@@ -80,7 +80,7 @@ func ParseDir(dirPath string) (*MultiReader, error) {
 		r, err := ParseFile(filePath)
 		if err != nil {
 			for _, openR := range readers {
-				openR.Close()
+				_ = openR.Close()
 			}
 			return nil, fmt.Errorf("failed to parse safetensors file %q: %w", entry.Name(), err)
 		}

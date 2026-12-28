@@ -51,6 +51,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/encoder"
 )
 
@@ -89,10 +90,10 @@ func LoadSegment(ctx backend.DriverContext, eng backend.MathEngine, dir string) 
 	if !ok {
 		return nil, fmt.Errorf("segment: tensor classifier.weight not found -- is %s a SaT/token-classification checkpoint?", dir)
 	}
-	if len(wInfo.Dims) != 2 || int(wInfo.Dims[1]) != hiddenDim || wInfo.Dims[0] == 0 {
+	if len(wInfo.Dims) != 2 || intconv.To[int](wInfo.Dims[1]) != hiddenDim || wInfo.Dims[0] == 0 {
 		return nil, fmt.Errorf("segment: unexpected classifier.weight shape %v (want [numLabels>0, %d])", wInfo.Dims, hiddenDim)
 	}
-	numLabels := int(wInfo.Dims[0])
+	numLabels := intconv.To[int](wInfo.Dims[0])
 
 	getF32 := func(name string, n int) ([]float32, error) {
 		info, ok := extractor.GetTensorInfo(name)
@@ -122,27 +123,27 @@ func LoadSegment(ctx backend.DriverContext, eng backend.MathEngine, dir string) 
 		return nil, fmt.Errorf("segment: alloc classifier weight: %w", err)
 	}
 	if err := drv.MemcpyH2D(dW0, f32SliceToBytes(classifierWFull[:hiddenDim])); err != nil {
-		drv.Free(dW0)
+		_ = drv.Free(dW0)
 		model.Close()
 		return nil, fmt.Errorf("segment: upload classifier weight: %w", err)
 	}
 	dB0, err := drv.Alloc(4)
 	if err != nil {
-		drv.Free(dW0)
+		_ = drv.Free(dW0)
 		model.Close()
 		return nil, fmt.Errorf("segment: alloc classifier bias: %w", err)
 	}
 	if err := drv.MemcpyH2D(dB0, f32SliceToBytes(classifierBFull[:1])); err != nil {
-		drv.Free(dW0)
-		drv.Free(dB0)
+		_ = drv.Free(dW0)
+		_ = drv.Free(dB0)
 		model.Close()
 		return nil, fmt.Errorf("segment: upload classifier bias: %w", err)
 	}
 
 	block := min(satBlockSize, model.MaxSeqLen()-2)
 	if block < 1 {
-		drv.Free(dW0)
-		drv.Free(dB0)
+		_ = drv.Free(dW0)
+		_ = drv.Free(dB0)
 		model.Close()
 		return nil, fmt.Errorf("segment: a forward pass of %d tokens has no room for text between CLS and SEP", model.MaxSeqLen())
 	}
@@ -159,10 +160,10 @@ func LoadSegment(ctx backend.DriverContext, eng backend.MathEngine, dir string) 
 func (s *LoadedSegment) Close() {
 	drv := s.Model.Driver()
 	if s.dClassifierW0 != nil {
-		drv.Free(s.dClassifierW0)
+		_ = drv.Free(s.dClassifierW0)
 	}
 	if s.dClassifierB0 != nil {
-		drv.Free(s.dClassifierB0)
+		_ = drv.Free(s.dClassifierB0)
 	}
 	s.Model.Close()
 }
@@ -171,9 +172,9 @@ func f32SliceToBytes(s []float32) []byte {
 	b := make([]byte, len(s)*4)
 	for i, v := range s {
 		bits := math.Float32bits(v)
-		b[i*4] = byte(bits)
-		b[i*4+1] = byte(bits >> 8)
-		b[i*4+2] = byte(bits >> 16)
+		b[i*4] = intconv.Wrap[byte](bits)
+		b[i*4+1] = intconv.Wrap[byte](bits >> 8)
+		b[i*4+2] = intconv.Wrap[byte](bits >> 16)
 		b[i*4+3] = byte(bits >> 24)
 	}
 	return b

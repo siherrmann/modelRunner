@@ -16,10 +16,12 @@ import (
 	"archive/zip"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // ptDTypeInfo maps a torch storage dtype name (ptStorageRef.DType, e.g.
@@ -127,13 +129,21 @@ func indexZipFiles(zr *zip.Reader, prefix string) map[string]*zip.File {
 	return out
 }
 
+// readZipFile reads an entry. PyTorch stores its entries uncompressed; a compressed one is refused, because a few bytes of it can fill the memory.
 func readZipFile(f *zip.File) ([]byte, error) {
+	if f.Method != zip.Store {
+		return nil, fmt.Errorf("zip entry %q is compressed", f.Name)
+	}
+	size, ok := intconv.Try[int64](f.UncompressedSize64)
+	if !ok || size == math.MaxInt64 {
+		return nil, fmt.Errorf("zip entry %q is too large", f.Name)
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rc.Close() }()
-	return io.ReadAll(rc)
+	return io.ReadAll(io.LimitReader(rc, size+1)) // one byte more, so that the end is reached and the checksum verified
 }
 
 // TODO: add comment

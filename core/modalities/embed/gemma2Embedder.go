@@ -75,17 +75,17 @@ func newGemma2Embedder(g *gpuer.Gpuer, dir string) (*gemma2Embedder, error) {
 	}
 	tok, err := llm.LoadTokenizerFromJSON(filepath.Join(dir, "tokenizer.json"))
 	if err != nil {
-		ck.Close()
+		_ = ck.Close()
 		return nil, fmt.Errorf("embed: load tokenizer: %w", err)
 	}
 	stream, err := g.Driver.CreateStream()
 	if err != nil {
-		ck.Close()
+		_ = ck.Close()
 		return nil, err
 	}
 	txt, err := newGemma2Text(ck, g.Driver, g.Engine, stream)
 	if err != nil {
-		ck.Close()
+		_ = ck.Close()
 		return nil, err
 	}
 	return &gemma2Embedder{ck: ck, g: g, stream: stream, tok: tok, txt: txt}, nil
@@ -106,7 +106,7 @@ func (e *gemma2Embedder) Close() {
 		e.txt.Close()
 	}
 	if e.ck != nil {
-		e.ck.Close()
+		_ = e.ck.Close()
 	}
 }
 
@@ -176,7 +176,7 @@ func (e *gemma2Embedder) buildIDs(item EmbedItem) ([]int32, []mediaSpan, error) 
 		return nil, nil, fmt.Errorf("embed: video placeholders are not supported")
 	}
 
-	ids := []int32{int32(cfg.Text.BOSTokenID)}
+	ids := []int32{cfg.Text.BOSTokenID}
 	var spans []mediaSpan
 	imgIdx, audIdx := 0, 0
 	for len(body) > 0 {
@@ -210,12 +210,12 @@ func (e *gemma2Embedder) buildIDs(item EmbedItem) ([]int32, []mediaSpan, error) 
 				return nil, nil, err
 			}
 			n := tower.NumSoftTokens(len(item.Audio[audIdx]), sr)
-			ids = append(ids, int32(cfg.BOATokenID))
+			ids = append(ids, cfg.BOATokenID)
 			spans = append(spans, mediaSpan{audio: true, index: audIdx, start: len(ids), n: n})
 			for i := 0; i < n; i++ {
-				ids = append(ids, int32(cfg.AudioTokenID))
+				ids = append(ids, cfg.AudioTokenID)
 			}
-			ids = append(ids, int32(cfg.EOATokenID))
+			ids = append(ids, cfg.EOATokenID)
 			audIdx++
 			body = body[next+len(gemma2AudioHolder):]
 		} else {
@@ -228,17 +228,17 @@ func (e *gemma2Embedder) buildIDs(item EmbedItem) ([]int32, []mediaSpan, error) 
 			}
 			img := item.Images[imgIdx]
 			n := tower.NumSoftTokens(img.Height, img.Width)
-			ids = append(ids, int32(cfg.BOITokenID))
+			ids = append(ids, cfg.BOITokenID)
 			spans = append(spans, mediaSpan{index: imgIdx, start: len(ids), n: n})
 			for i := 0; i < n; i++ {
-				ids = append(ids, int32(cfg.ImageTokenID))
+				ids = append(ids, cfg.ImageTokenID)
 			}
-			ids = append(ids, int32(cfg.EOITokenID))
+			ids = append(ids, cfg.EOITokenID)
 			imgIdx++
 			body = body[next+len(gemma2Placeholder):]
 		}
 	}
-	ids = append(ids, int32(cfg.Text.EOSTokenID))
+	ids = append(ids, cfg.Text.EOSTokenID)
 	return ids, spans, nil
 }
 

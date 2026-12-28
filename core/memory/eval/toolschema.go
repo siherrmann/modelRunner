@@ -29,7 +29,7 @@ type Schema struct{ Cmds []*ToolCmd }
 
 // ParseTool parses one coder `.tool` definition file.
 func ParseTool(path string) ([]*ToolCmd, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- the evaluation reads the repository and files the user names
 	if err != nil {
 		return nil, err
 	}

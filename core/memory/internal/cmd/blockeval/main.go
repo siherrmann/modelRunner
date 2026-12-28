@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/siherrmann/gpuer/core/vec"
+	"github.com/siherrmann/modelrunner/core/intconv"
 
 	"github.com/siherrmann/modelrunner/core/memory/eval"
 	"github.com/siherrmann/modelrunner/core/memory/models"
@@ -169,7 +170,9 @@ func main() {
 		for i := range c.blocks {
 			b.Block(models.Ref(i), c.blockText(i))
 		}
-		b.Commit()
+		if _, err := b.Commit(); err != nil {
+			panic(err)
+		}
 		w.Close()
 		snap := pm.Snapshot(store.SnapOpts{Settle: true})
 		if *showMap {
@@ -188,7 +191,7 @@ func main() {
 			}
 			var emHits []int
 			for _, h := range snap.Query(q.Text, 32) {
-				emHits = append(emHits, int(h.Key))
+				emHits = append(emHits, intconv.To[int](h.Key))
 			}
 			lx := lex.search(q.Text, 32)
 			fu := rrf(lx, emHits, 10)

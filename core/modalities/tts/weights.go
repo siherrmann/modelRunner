@@ -8,11 +8,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 const (
@@ -126,7 +127,7 @@ func loadWeights(drv backend.GPUDriver, path string, cfg Config, withEncoder boo
 		}
 		dims := make([]int64, len(info.Dims))
 		for i, d := range info.Dims {
-			dims[i] = int64(d)
+			dims[i] = intconv.To[int64](d)
 		}
 		w.shapes[name] = dims
 	}
@@ -280,8 +281,5 @@ func bytesToF32(b []byte) []float32 {
 }
 
 func f32Bytes(s []float32) []byte {
-	if len(s) == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), len(s)*4)
+	return membytes.Of(s)
 }

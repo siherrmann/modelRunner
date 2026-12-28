@@ -287,6 +287,11 @@ func TestReader_ReleasePageCache(t *testing.T) {
 	t.Run("empty data", func(t *testing.T) {
 		assert.NoError(t, (&Reader{}).ReleasePageCache())
 	})
+	t.Run("in-memory data stays untouched", func(t *testing.T) {
+		data := bytes.Repeat([]byte{7}, 1<<20) // large enough to be page aligned
+		assert.NoError(t, (&Reader{data: data}).ReleasePageCache())
+		assert.Equal(t, bytes.Repeat([]byte{7}, 1<<20), data)
+	})
 	t.Run("mapped file", func(t *testing.T) {
 		p := filepath.Join(t.TempDir(), "model.gguf")
 		require.NoError(t, os.WriteFile(p, sampleGGUF(t), 0644))
@@ -386,6 +391,16 @@ func TestReader_parseHeaders(t *testing.T) {
 		v, ok := r.GetMetadataUint32("k")
 		assert.True(t, ok)
 		assert.Equal(t, uint32(77), v)
+	})
+	t.Run("alignment that is no power of two", func(t *testing.T) {
+		for _, a := range []uint64{0, 24} {
+			_, err := ParseBytes(createSyntheticGGUF(t, map[string]any{"general.alignment": a}, nil))
+			assert.ErrorContains(t, err, "power of two")
+		}
+	})
+	t.Run("dimensions whose product wraps around", func(t *testing.T) {
+		_, err := ParseBytes(createSyntheticGGUF(t, nil, []syntheticTensor{{Name: "t", Dims: []uint64{1 << 30, 1 << 30, 1 << 4}, Type: 0}}))
+		assert.ErrorContains(t, err, "too many elements")
 	})
 	t.Run("custom alignment", func(t *testing.T) {
 		r := parseSynthetic(t, map[string]any{"general.alignment": uint64(64)}, nil)

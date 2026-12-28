@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
 )
 
@@ -337,7 +338,7 @@ func (v *Qwen25VLVisionEncoder) Encode(img *mediaimage.PatchedImage) (backend.De
 	}
 	rows, err := v.Forward(VisionForwardInput{
 		Patches: patches, HPos: h, WPos: w, NumPatches: img.NumPatches(),
-		CuSeqlens: []int32{0, int32(img.NumPatches())}, CuWindowSeqlens: window.CuWindowSeqlens,
+		CuSeqlens: []int32{0, intconv.To[int32](img.NumPatches())}, CuWindowSeqlens: window.CuWindowSeqlens,
 		ReverseIndex: window.ReverseIndex, MergeUnit: unit,
 	})
 	if err != nil {

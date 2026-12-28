@@ -47,7 +47,7 @@ func WriteFile(path string, entries []Entry) (err error) {
 		return fmt.Errorf("safetensors: marshal header: %w", err)
 	}
 
-	out, err := os.Create(path)
+	out, err := os.Create(path) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return err
 	}

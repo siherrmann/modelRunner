@@ -27,7 +27,7 @@ func NewClip(data []byte) (*Clip, error) {
 
 // OpenClip reads a recording from a file, see NewClip.
 func OpenClip(path string) (*Clip, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("audio: %w", err)
 	}

@@ -78,7 +78,7 @@ func qwen4Eyes(dir string) (*eyes, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &eyes{
+	return &eyes{ // #nosec G101 -- token is the name of a special token
 		width: c.Vision.OutHiddenDim, token: "<|image_pad|>", prompt: DEFAULT_IMAGE_PROMPT, sections: c.MRoPESections, positions: &c.Positions,
 		layout: qwenLayout(c.Preprocess, DEFAULT_QWEN_4_LONG_SIDE),
 		load: func(g *gpuer.Gpuer) (*tower[*mediaimage.File], error) {
@@ -153,9 +153,13 @@ func qwen25Eyes(source qwen25Source, mr *llm.ModelRunner) (*eyes, error) {
 	}
 	pre, positions := mediaimage.DefaultQwen2VLPreprocessConfig(), DefaultQwen25VLMRoPEConfig()
 	pre.PatchSize, positions.ImageTokenID = cfg.PatchSize, mr.Tokenizer.LookupToken("<|image_pad|>")
-	return &eyes{
+	longSide := DEFAULT_OLM_OCR_2_LONG_SIDE
+	if mr.ImageLongSide > 0 {
+		longSide, pre.MaxPixels = mr.ImageLongSide, mr.ImageLongSide*mr.ImageLongSide
+	}
+	return &eyes{ // #nosec G101 -- token is the name of a special token
 		width: cfg.OutHiddenDim, token: "<|image_pad|>", prompt: DEFAULT_OLM_OCR_2_PROMPT, sections: sections, positions: &positions,
-		layout: qwenLayout(pre, DEFAULT_OLM_OCR_2_LONG_SIDE),
+		layout: qwenLayout(pre, longSide),
 		load: func(g *gpuer.Gpuer) (*tower[*mediaimage.File], error) {
 			file, cfg, provider, err := source.open()
 			if err != nil {
@@ -172,7 +176,7 @@ func qwen25Eyes(source qwen25Source, mr *llm.ModelRunner) (*eyes, error) {
 				return nil, err
 			}
 			return &tower[*mediaimage.File]{
-				encode: decoded(qwenEncode(pre, DEFAULT_OLM_OCR_2_LONG_SIDE, enc.Encode)),
+				encode: decoded(qwenEncode(pre, longSide, enc.Encode)),
 				close:  func() { enc.Close(); w.Close(g.Driver) },
 			}, nil
 		},
@@ -205,7 +209,7 @@ func gemma4Eyes(checkpoint, mmprojPath string) (*eyes, error) {
 			}
 			enc, err := NewGemma4VisionEncoder(g.Driver, g.Engine, stream, provider, spec)
 			if err != nil {
-				g.Driver.DestroyStream(stream)
+				_ = g.Driver.DestroyStream(stream)
 				return nil, err
 			}
 			return &tower[*mediaimage.File]{
@@ -214,7 +218,7 @@ func gemma4Eyes(checkpoint, mmprojPath string) (*eyes, error) {
 					rows, _, err := enc.Forward(enc.gpuCtx(stream), patches, x, y, gridH, gridW)
 					return rows, err
 				}),
-				close: func() { enc.Close(); g.Driver.DestroyStream(stream) },
+				close: func() { enc.Close(); _ = g.Driver.DestroyStream(stream) },
 			}, nil
 		},
 	}, nil
@@ -248,7 +252,7 @@ func gemma4Ears(checkpoint, mmprojPath string) (*ears, error) {
 			}
 			enc, err := NewGemma4AudioEncoder(g.Driver, g.Engine, stream, provider, spec)
 			if err != nil {
-				g.Driver.DestroyStream(stream)
+				_ = g.Driver.DestroyStream(stream)
 				return nil, err
 			}
 			return &tower[*mediaaudio.Clip]{
@@ -256,7 +260,7 @@ func gemma4Ears(checkpoint, mmprojPath string) (*ears, error) {
 					rows, _, err := enc.Encode(clip.PCM, clip.SampleRate)
 					return rows, err
 				},
-				close: func() { enc.Close(); g.Driver.DestroyStream(stream) },
+				close: func() { enc.Close(); _ = g.Driver.DestroyStream(stream) },
 			}, nil
 		},
 	}, nil
@@ -366,7 +370,7 @@ func idefics3Eyes(path string, c *mmproj.EncoderConfig, width int) (*eyes, error
 					defer g.Driver.Free(features)
 					return proj.Forward(ctx, features, side/c.PatchSize, side/c.PatchSize)
 				}),
-				close: func() { enc.Close(); proj.Close(); pool.Clear() },
+				close: func() { enc.Close(); proj.Close(); _ = pool.Clear() },
 			}, nil
 		},
 	}, nil

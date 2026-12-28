@@ -1,6 +1,10 @@
 package vlm
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+)
 
 // Window attention index computation for Qwen2-VL/Qwen2.5-VL's vision
 // transformer -- a direct port of transformers' get_vision_window_index
@@ -73,7 +77,7 @@ func ComputeVisionWindowIndex(gridT, gridH, gridW, mergeSize, windowSize, patchS
 	numWinW := (llmGridW + padW) / winMerged
 
 	for t := 0; t < gridT; t++ {
-		frameBase := int32(t * llmGridH * llmGridW)
+		frameBase := intconv.To[int32](t * llmGridH * llmGridW)
 		for wh := 0; wh < numWinH; wh++ {
 			for ww := 0; ww < numWinW; ww++ {
 				hStart := wh * winMerged
@@ -89,11 +93,11 @@ func ComputeVisionWindowIndex(gridT, gridH, gridW, mergeSize, windowSize, patchS
 				count := int32(0)
 				for h := hStart; h < hEnd; h++ {
 					for w := wStart; w < wEnd; w++ {
-						index = append(index, frameBase+int32(h*llmGridW+w))
+						index = append(index, frameBase+intconv.To[int32](h*llmGridW+w))
 						count++
 					}
 				}
-				cu = append(cu, cu[len(cu)-1]+count*int32(mergeSize*mergeSize))
+				cu = append(cu, cu[len(cu)-1]+count*intconv.To[int32](mergeSize*mergeSize))
 			}
 		}
 	}

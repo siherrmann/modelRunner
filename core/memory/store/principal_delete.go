@@ -260,6 +260,11 @@ func (m *Manager) exportPrincipal(pid string, w io.Writer) error {
 		_ = tw.WriteHeader(&tar.Header{Name: "principal.json", Mode: 0o644, Size: int64(len(b))})
 		_, _ = tw.Write(b)
 	}
+	root, err := os.OpenRoot(sc.dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	err = filepath.WalkDir(sc.dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
@@ -268,7 +273,7 @@ func (m *Manager) exportPrincipal(pid string, w io.Writer) error {
 		if rel == lockFile { // the process lock is not data
 			return nil
 		}
-		f, err := os.Open(path)
+		f, err := root.Open(rel)
 		if err != nil {
 			return err
 		}

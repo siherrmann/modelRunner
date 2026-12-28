@@ -6,6 +6,7 @@ import (
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
 
@@ -162,7 +163,7 @@ func (s *Session) Alloc(shape ...int) *tensor.T {
 // Zeros returns a transient device tensor filled with zeros.
 func (s *Session) Zeros(shape ...int) *tensor.T {
 	t := s.Alloc(shape...)
-	if err := s.Launch("fill_kernel", [3]int{grid1D(t.Size()), 1, 1}, [3]int{256, 1, 1}, t, int32(t.Size()), float32(0)); err != nil {
+	if err := s.Launch("fill_kernel", [3]int{grid1D(t.Size()), 1, 1}, [3]int{256, 1, 1}, t, intconv.To[int32](t.Size()), float32(0)); err != nil {
 		panic(err)
 	}
 	return t
@@ -198,7 +199,7 @@ func (s *Session) Launch(kernel string, grid, block [3]int, args ...any) error {
 			}
 			bufs = append(bufs, p)
 		case int:
-			scalars = append(scalars, int32(v))
+			scalars = append(scalars, intconv.To[int32](v))
 		case int32, uint32, float32, uint64:
 			scalars = append(scalars, v)
 		case float64:
@@ -215,8 +216,8 @@ func (s *Session) Launch(kernel string, grid, block [3]int, args ...any) error {
 	}
 	t0 := time.Now()
 	defer func() { s.prof.Launches++; s.prof.LaunchTime += time.Since(t0) }()
-	g := [3]uint32{uint32(grid[0]), uint32(grid[1]), uint32(grid[2])}
-	b := [3]uint32{uint32(block[0]), uint32(block[1]), uint32(block[2])}
+	g := [3]uint32{intconv.To[uint32](grid[0]), intconv.To[uint32](grid[1]), intconv.To[uint32](grid[2])}
+	b := [3]uint32{intconv.To[uint32](block[0]), intconv.To[uint32](block[1]), intconv.To[uint32](block[2])}
 	return s.G.Engine.DispatchKernel(s.ctx, kernel, g, b, bufs, scalars)
 }
 
@@ -241,7 +242,7 @@ func (s *Session) MatMul(c, a, b *tensor.T, m, n, k int, transA, transB bool) er
 // Add returns a new transient tensor a+b.
 func (s *Session) Add(a, b *tensor.T) *tensor.T {
 	y := s.Alloc(a.Shape...)
-	if err := s.Launch("add_kernel", [3]int{grid1D(y.Size()), 1, 1}, [3]int{256, 1, 1}, a, b, y, int32(y.Size())); err != nil {
+	if err := s.Launch("add_kernel", [3]int{grid1D(y.Size()), 1, 1}, [3]int{256, 1, 1}, a, b, y, intconv.To[int32](y.Size())); err != nil {
 		panic(err)
 	}
 	return y
@@ -249,7 +250,7 @@ func (s *Session) Add(a, b *tensor.T) *tensor.T {
 
 // AddInto does dst += src on the device; dst becomes device-authoritative.
 func (s *Session) AddInto(dst, src *tensor.T) error {
-	if err := s.Launch("add_scaled_kernel", [3]int{grid1D(dst.Size()), 1, 1}, [3]int{256, 1, 1}, dst, src, dst, int32(dst.Size()), float32(1)); err != nil {
+	if err := s.Launch("add_scaled_kernel", [3]int{grid1D(dst.Size()), 1, 1}, [3]int{256, 1, 1}, dst, src, dst, intconv.To[int32](dst.Size()), float32(1)); err != nil {
 		return err
 	}
 	s.MarkWritten(dst)
@@ -298,7 +299,7 @@ func (s *Session) ResetProfile() { s.prof = Profile{} }
 
 // ZeroDev implements tensor.Residency.
 func (s *Session) ZeroDev(t *tensor.T) {
-	if err := s.Launch("fill_kernel", [3]int{grid1D(t.Size()), 1, 1}, [3]int{256, 1, 1}, t, int32(t.Size()), float32(0)); err != nil {
+	if err := s.Launch("fill_kernel", [3]int{grid1D(t.Size()), 1, 1}, [3]int{256, 1, 1}, t, intconv.To[int32](t.Size()), float32(0)); err != nil {
 		panic(err)
 	}
 }

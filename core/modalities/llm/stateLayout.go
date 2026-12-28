@@ -5,6 +5,7 @@ import (
 
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 
@@ -67,10 +68,10 @@ func stateLayoutOf(cfg formats.ModelConfig, fam family, batch int) stateLayout {
 	var s stateLayout
 	if fam.stack == STACK_NEMO_CHONK {
 		d := gprogram.DeltaProduct{Heads: int(cfg.SSMGroupCount), Updates: cfg.NemoChonk.Updates}
-		s.stateRow, s.histRow = uint64(d.Heads*gprogram.DELTA_PRODUCT_KEY*gprogram.DELTA_PRODUCT_VALUE), uint64(d.MixedDim()*taps)
+		s.stateRow, s.histRow = intconv.To[uint64](d.Heads*gprogram.DELTA_PRODUCT_KEY*gprogram.DELTA_PRODUCT_VALUE), intconv.To[uint64](d.MixedDim()*taps)
 	} else {
 		v, k, dim := int(cfg.SSMTimeStepRank), int(cfg.SSMGroupCount), int(cfg.SSMStateSize)
-		s.stateRow, s.histRow = uint64(v*dim*dim), uint64((2*k+v)*dim*taps)
+		s.stateRow, s.histRow = intconv.To[uint64](v*dim*dim), intconv.To[uint64]((2*k+v)*dim*taps)
 	}
 	s.stateOff, s.histOff, s.stateFloats, s.histFloats = graphs.DeltaNetLayout(batch, cfg.LayerIsLinearAttn, s.stateRow, s.histRow)
 	for l, linear := range cfg.LayerIsLinearAttn {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -73,7 +74,7 @@ func (f *titleFile) find(ref uint64) (run, k int, ok bool) {
 	if i < 0 || ref >= f.runs[i].ref+uint64(f.runs[i].n) {
 		return 0, 0, false
 	}
-	return i, int(ref - f.runs[i].ref), true
+	return i, intconv.To[int](ref - f.runs[i].ref), true
 }
 
 // scan builds the index of the file (one sequential read; only the ref of every line is parsed).
@@ -291,7 +292,7 @@ func (ms *Memories) NoteTitles(pm *Memory, doc models.Document, refs []models.Re
 		title = doc.ID
 	}
 	path := pm.File("titles.jsonl")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		return
 	}
@@ -381,7 +382,7 @@ func enclosingTops(texts []string) []string {
 
 // AppendSummaries appends summary units to the principal's summaries file.
 func (pm *Memory) AppendSummaries(recs []models.SummaryRec) error {
-	f, err := os.OpenFile(pm.File("summaries.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(pm.File("summaries.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

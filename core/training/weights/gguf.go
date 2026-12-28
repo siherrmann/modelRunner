@@ -11,6 +11,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/arch"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
@@ -42,7 +43,7 @@ func (g *GGUF) Spec() (arch.Spec, error) {
 	if !ok || len(te.Dims) != 2 {
 		return arch.Spec{}, fmt.Errorf("weights: checkpoint has no 2-D token_embd.weight")
 	}
-	return SpecOf(g.R, int(te.Dims[1]))
+	return SpecOf(g.R, intconv.To[int](te.Dims[1]))
 }
 
 // SpecOf resolves the architecture preset of a parsed GGUF with vocab embedding rows.
@@ -78,13 +79,13 @@ func (g *GGUF) quant(name string, out, in int) (*QWeight, error) {
 		return nil, err
 	}
 	// GGUF lists dims fastest-first: [in, out] for a projection.
-	if len(t.Dims) != 2 || int(t.Dims[0]) != in || int(t.Dims[1]) != out {
+	if len(t.Dims) != 2 || intconv.To[int](t.Dims[0]) != in || intconv.To[int](t.Dims[1]) != out {
 		return nil, fmt.Errorf("load: tensor %q has dims %v, want [%d %d] (in, out)", name, t.Dims, in, out)
 	}
-	if t.SizeInBytes%uint64(out) != 0 {
+	if t.SizeInBytes%intconv.To[uint64](out) != 0 {
 		return nil, fmt.Errorf("load: tensor %q: %d bytes do not split into %d rows", name, t.SizeInBytes, out)
 	}
-	w := &QWeight{name: name, typ: t.Type, out: out, in: in, rowBytes: int(t.SizeInBytes) / out, data: t.Data}
+	w := &QWeight{name: name, typ: t.Type, out: out, in: in, rowBytes: intconv.To[int](t.SizeInBytes) / out, data: t.Data}
 	// fail now, not mid-training, on a quantization the dequantizer lacks
 	probe := make([]float32, in)
 	if err := w.dequantRows(0, 1, probe); err != nil {
@@ -146,7 +147,7 @@ func (w *QWeight) dequantRows(lo, hi int, dst []float32) error {
 	src := w.data[lo*w.rowBytes : hi*w.rowBytes]
 	b := unsafeBytes(dst[:n])
 	return formats.DequantizeTensor(formats.TensorInfo{
-		Name: w.name, Dims: []uint64{uint64(w.in), uint64(hi - lo)}, Type: w.typ,
+		Name: w.name, Dims: []uint64{intconv.To[uint64](w.in), intconv.To[uint64](hi - lo)}, Type: w.typ,
 		Data: src, SizeInBytes: uint64(len(src)),
 	}, b)
 }
@@ -229,13 +230,13 @@ func (g *GGUF) ExpertStack(name string, n, out, in int) (*ExpertStack, error) {
 		return nil, err
 	}
 	// GGUF dims, fastest first: [in, out, n]
-	if len(t.Dims) != 3 || int(t.Dims[0]) != in || int(t.Dims[1]) != out || int(t.Dims[2]) != n {
+	if len(t.Dims) != 3 || intconv.To[int](t.Dims[0]) != in || intconv.To[int](t.Dims[1]) != out || intconv.To[int](t.Dims[2]) != n {
 		return nil, fmt.Errorf("load: tensor %q has dims %v, want [%d %d %d] (in, out, experts)", name, t.Dims, in, out, n)
 	}
-	if t.SizeInBytes%uint64(n*out) != 0 {
+	if t.SizeInBytes%intconv.To[uint64](n*out) != 0 {
 		return nil, fmt.Errorf("load: tensor %q: %d bytes do not split into %d experts of %d rows", name, t.SizeInBytes, n, out)
 	}
-	return &ExpertStack{Raw: t.Data, Type: t.Type, N: n, Out: out, In: in, BytesPerExp: int(t.SizeInBytes) / n}, nil
+	return &ExpertStack{Raw: t.Data, Type: t.Type, N: n, Out: out, In: in, BytesPerExp: intconv.To[int](t.SizeInBytes) / n}, nil
 }
 
 // Experts implements arch.ExpertWeights with host-side (lazily dequantized) views of the stacked tensor.

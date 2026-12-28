@@ -4,6 +4,7 @@ import (
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TODO: add comment
@@ -49,7 +50,7 @@ func BuildHighwayPLE(
 	}
 
 	if pleDim > 0 {
-		pleOffset := mem.PLEScratch + uint64(layerIdx*batchSize*pleDim)
+		pleOffset := mem.PLEScratch + intconv.To[uint64](layerIdx*batchSize*pleDim)
 		b = b.ElementwiseMul(mem.PLEGate, pleOffset, mem.PLEGate, batchSize*pleDim)
 	}
 

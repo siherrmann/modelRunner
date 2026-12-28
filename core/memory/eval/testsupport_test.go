@@ -60,6 +60,16 @@ func putFile(t *testing.T, root, rel, text string) {
 	require.NoError(t, os.WriteFile(p, []byte(text), 0o644))
 }
 
+// useToolFixtures reads the tool grammar from MINER_TOOL and FILE_TOOL for this test instead of from a coder checkout next to modelrunner (CI has none).
+func useToolFixtures(t *testing.T) {
+	t.Helper()
+	dir, old := t.TempDir(), toolFiles
+	putFile(t, dir, "miner.tool", MINER_TOOL)
+	putFile(t, dir, "file.tool", FILE_TOOL)
+	toolFiles = []string{filepath.Join(dir, "miner.tool"), filepath.Join(dir, "file.tool")}
+	t.Cleanup(func() { toolFiles = old })
+}
+
 // goSource renders a Go file of package pkg with the given imports and body.
 func goSource(pkg string, imports []string, body string) string {
 	var sb strings.Builder

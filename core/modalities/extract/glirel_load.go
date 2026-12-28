@@ -62,7 +62,7 @@ type LoadedGlirel struct {
 // TODO: add comment
 func LoadGlirel(ctx backend.DriverContext, eng backend.MathEngine, dir string) (*LoadedGlirel, error) {
 	extraPath := filepath.Join(dir, "glirel_extra_config.json")
-	extraData, err := os.ReadFile(extraPath)
+	extraData, err := os.ReadFile(extraPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("extract: %s: %w", extraPath, err)
 	}
@@ -199,8 +199,8 @@ func LoadGlirel(ctx backend.DriverContext, eng backend.MathEngine, dir string) (
 func (g *LoadedGlirel) Close() {
 	g.closeBatch()
 	drv := g.Model.Driver()
-	drv.Free(g.dProjW)
-	drv.Free(g.dProjB)
+	_ = drv.Free(g.dProjW)
+	_ = drv.Free(g.dProjB)
 	g.promptRepMLP.close(drv)
 	g.projectStart.close(drv)
 	g.projectEnd.close(drv)

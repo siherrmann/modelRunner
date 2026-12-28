@@ -46,7 +46,7 @@ type Random struct {
 
 func (r *Random) init() {
 	if r.rng == nil {
-		r.rng = rand.New(rand.NewSource(r.Seed))
+		r.rng = rand.New(rand.NewSource(r.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 		r.dense = map[string]*ops.Dense{}
 		r.vecs = map[string]*ops.Param{}
 		if r.Std == 0 {

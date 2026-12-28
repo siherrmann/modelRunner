@@ -4,6 +4,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // What the layer blobs of the architectures that keep their tensors by role (TransformerWeightsLayout.Extra) have in common: Inkling 2, Qwen4
@@ -35,7 +36,7 @@ func newRoleLayout(cfg formats.ModelConfig, l int, totalBytes int64) gkvcache.Tr
 func tensorElems(t formats.TensorInfo) int {
 	n := 1
 	for _, d := range t.Dims {
-		n *= int(d)
+		n *= intconv.To[int](d)
 	}
 	return n
 }

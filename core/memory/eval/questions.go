@@ -187,7 +187,7 @@ func FactQuestions(paras, all []Para, n int, seed int64) []Q {
 			}
 		}
 	}
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	rng.Shuffle(len(cands), func(i, j int) { cands[i], cands[j] = cands[j], cands[i] })
 	var out []Q
 	seenDoc := map[string]int{}
@@ -208,7 +208,7 @@ func FactQuestions(paras, all []Para, n int, seed int64) []Q {
 // OverviewQuestions builds structure questions with truth from go/ast, the import graph, the file tree and the markdown headings.
 // Fabricated: the question wording only.
 func OverviewQuestions(r *Repo, perKind int, seed int64) []Q {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var qs []Q
 	add := func(q Q) {
 		q.ID = fmt.Sprintf("%s-%d", q.Kind, len(qs))

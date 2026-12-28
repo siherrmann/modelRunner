@@ -12,6 +12,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/resolver"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 const (
@@ -57,10 +58,7 @@ func ParseOffloadStorage(name string) (OffloadStorage, error) {
 
 // TODO: add comment
 func Float32ToBytes(slice []float32) []byte {
-	if len(slice) == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&slice[0])), len(slice)*4)
+	return membytes.Of(slice)
 }
 
 // TODO: add comment
@@ -68,7 +66,7 @@ func BytesToFloat32(b []byte) []float32 {
 	if len(b) == 0 {
 		return nil
 	}
-	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), len(b)/4)
+	return unsafe.Slice((*float32)(unsafe.Pointer(&b[0])), len(b)/4) // #nosec G103 -- the view covers whole floats inside b
 }
 
 // TensorFloat32Provider defines an interface for fetching float32 weight tensors.
@@ -395,7 +393,7 @@ func (wm *ModelLoader) GetEagerGPUWeight(name string) backend.DevicePtr {
 	}
 
 	if err := driver.MemcpyH2D(dPtr, bytes); err != nil {
-		driver.Free(dPtr)
+		_ = driver.Free(dPtr)
 		panic(fmt.Sprintf("CRITICAL: MemcpyH2D failed for weight tensor %q: %v", name, err))
 	}
 
@@ -553,7 +551,7 @@ func (wm *ModelLoader) Close() {
 	if driver != nil {
 		for _, ptr := range wm.gpuWeights {
 			if ptr != nil {
-				driver.Free(ptr)
+				_ = driver.Free(ptr)
 			}
 		}
 		for _, w := range wm.formatted {

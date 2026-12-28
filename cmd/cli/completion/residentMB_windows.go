@@ -34,7 +34,7 @@ func residentMB() float64 {
 	h, _, _ := procGetCurrentProcess.Call()
 	var c processMemoryCounters
 	c.cb = uint32(unsafe.Sizeof(c))
-	if ok, _, _ := procGetProcessMemoryInfo.Call(h, uintptr(unsafe.Pointer(&c)), uintptr(c.cb)); ok == 0 {
+	if ok, _, _ := procGetProcessMemoryInfo.Call(h, uintptr(unsafe.Pointer(&c)), uintptr(c.cb)); ok == 0 { // #nosec G103 -- the system call takes the address of the value
 		return 0
 	}
 	return float64(c.WorkingSetSize) / (1 << 20)

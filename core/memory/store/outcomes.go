@@ -310,14 +310,14 @@ func (o *OutcomeLog) Revert(p *models.RollbackPlan) (int, error) {
 		}
 		b, _ := json.Marshal(r)
 		if _, err := nl.Append(uint8(r.Kind), b); err != nil {
-			nl.Close()
+			_ = nl.Close()
 			return 0, err
 		}
 	}
 	if err := nl.Close(); err != nil {
 		return 0, err
 	}
-	if err := os.WriteFile(filepath.Join(o.dir+".new", genFile), []byte(strconv.FormatUint(gen, 10)), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(o.dir+".new", genFile), []byte(strconv.FormatUint(gen, 10)), 0o600); err != nil {
 		return 0, err
 	}
 	_ = os.RemoveAll(o.dir + ".old")
@@ -360,12 +360,12 @@ func (o *OutcomeLog) SetWatermark(name string, m OutcomeMark) error {
 	if o.dir == "" {
 		return errNoOutcomeDir
 	}
-	if err := os.MkdirAll(o.dir+"-marks", 0o755); err != nil {
+	if err := os.MkdirAll(o.dir+"-marks", 0o750); err != nil {
 		return err
 	}
 	b, _ := json.Marshal(m)
 	p := o.watermarkPath(name)
-	if err := os.WriteFile(p+".tmp", b, 0o644); err != nil {
+	if err := os.WriteFile(p+".tmp", b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(p+".tmp", p)

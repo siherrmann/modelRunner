@@ -40,10 +40,10 @@ func newGPUMLP(drv backend.GPUDriver, w1, b1, w2, b2 []float32, inDim, midDim, o
 }
 
 func (p gpuMLP) close(drv backend.GPUDriver) {
-	drv.Free(p.dW1)
-	drv.Free(p.dB1)
-	drv.Free(p.dW2)
-	drv.Free(p.dB2)
+	_ = drv.Free(p.dW1)
+	_ = drv.Free(p.dB1)
+	_ = drv.Free(p.dW2)
+	_ = drv.Free(p.dB2)
 }
 
 // TODO: add comment

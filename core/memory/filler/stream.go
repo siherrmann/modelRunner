@@ -1,6 +1,7 @@
 package filler
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -65,8 +66,7 @@ func (s *Session) finish() error {
 	if err := s.Seal(); err != nil {
 		return err
 	}
-	s.mark()
-	return nil
+	return s.mark()
 }
 
 // Seal stores every complete 128-token block of the stream log that is not stored yet (also the crash recovery at activation).
@@ -100,23 +100,25 @@ func (s *Session) target(ordinal int, blk *models.Block) error {
 		w := s.Mem.AcquireWriter()
 		b := w.Begin(s.Ctx.Member())
 		b.Block(refs[0], f.text(blk.Tokens))
-		b.Commit()
+		_, err = b.Commit()
 		w.Close()
 	}
 	f.addAppended(time.Since(t0))
-	return aerr
+	return errors.Join(aerr, err)
 }
 
 // mark records the end of a write in the provenance log of the personal scope: every turn gets its own write epoch and the stream position after it,
 // so a rollback to that epoch cuts the stream exactly there.
-func (s *Session) mark() {
+func (s *Session) mark() error {
 	if s.Ctx != nil && s.Ctx.UserScope() != nil && s.Mem != nil {
 		w := s.Mem.AcquireWriter()
 		b := w.Begin(s.Ctx.Member())
 		b.Mark(uint64(len(s.Stream.Log)))
-		b.Commit()
+		_, err := b.Commit()
 		w.Close()
+		return err
 	}
+	return nil
 }
 
 // Share writes one exchange as units into the target principal (a group the active user has the writer role in), attributed to the active user. The
@@ -141,8 +143,9 @@ func (s *Session) Share(target, u, a string, withIndex bool) error {
 		for i, r := range refs {
 			b.Block(r, f.text(blocks[i].Tokens))
 		}
-		b.Commit()
+		_, err := b.Commit()
 		w.Close()
+		return err
 	}
 	return nil
 }

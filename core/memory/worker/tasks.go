@@ -208,7 +208,7 @@ func (s *TaskSet) Save(dir string) error {
 	if len(s.Items) == 0 {
 		return fmt.Errorf("monitor: frozen task set has no items")
 	}
-	if err := os.MkdirAll(tasksDir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(tasksDir(dir), 0o750); err != nil {
 		return err
 	}
 	p := filepath.Join(tasksDir(dir), s.ID+".json")
@@ -220,7 +220,7 @@ func (s *TaskSet) Save(dir string) error {
 		return err
 	}
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o444); err != nil {
+	if err := os.WriteFile(tmp, b, 0o400); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)
@@ -228,7 +228,7 @@ func (s *TaskSet) Save(dir string) error {
 
 // LoadTaskSet reads a task set and verifies its hash (a modified set is refused).
 func LoadTaskSet(dir, id string) (*TaskSet, error) {
-	b, err := os.ReadFile(filepath.Join(tasksDir(dir), id+".json"))
+	b, err := os.ReadFile(filepath.Join(tasksDir(dir), id+".json")) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +279,7 @@ func LatestTaskSet(dir string, kind TaskKind) (*TaskSet, error) {
 
 func removeTaskSet(dir, id string) error {
 	p := filepath.Join(tasksDir(dir), id+".json")
-	_ = os.Chmod(p, 0o644)
+	_ = os.Chmod(p, 0o600)
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err
 	}

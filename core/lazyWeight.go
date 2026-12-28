@@ -6,6 +6,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // lazyWeightIDs hands out the unique pseudo addresses of lazy weights. They start
@@ -109,7 +110,7 @@ func (wm *ModelLoader) lazyWeight(name string) *LazyWeight {
 	}
 	n := int64(1)
 	for _, d := range info.Dims {
-		n *= int64(d)
+		n *= intconv.To[int64](d)
 	}
 	l := &LazyWeight{provider: wm.getProvider(), name: pn, bytes: n * 4, id: lazyWeightIDBase + uintptr(lazyWeightIDs.Add(1))<<8}
 	wm.mu.Lock()

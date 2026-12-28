@@ -6,6 +6,7 @@ import (
 
 	"github.com/siherrmann/gpuer/core/graph"
 	"github.com/siherrmann/gpuer/core/vec"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -74,7 +75,7 @@ func (b *blockIndex) computeCommunities() *commCache {
 	for u := 0; u < m.nUnits; u++ {
 		dense[u] = -1
 		if _, dead := m.deadU[int32(u)]; !dead && !isSum[int32(u)] {
-			dense[u] = int32(len(back))
+			dense[u] = intconv.To[int32](len(back))
 			back = append(back, int32(u))
 		}
 	}
@@ -283,7 +284,7 @@ func (b *blockIndex) addSummaryUnit(txt string, members []int32) int32 {
 			}
 		}
 	}
-	u := &models.Unit{ID: int32(m.nUnits), Start: -1, End: -1, Text: txt, Cent: qv}
+	u := &models.Unit{ID: intconv.To[int32](m.nUnits), Start: -1, End: -1, Text: txt, Cent: qv}
 	m.install(u)
 	m.sumUnits = append(m.sumUnits, u.ID)
 	for _, mem := range members {

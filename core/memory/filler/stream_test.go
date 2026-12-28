@@ -215,24 +215,24 @@ func TestSession_mark(t *testing.T) {
 		f := newFiller(t, 1024)
 		s := userSession(t, f, "alice", true)
 		s.Stream.Log = tokens("abc")
-		assert.NotPanics(t, s.mark)
+		assert.NoError(t, s.mark())
 	})
 	t.Run("an anonymous context is not marked", func(t *testing.T) {
 		f := newFiller(t, 1024)
 		anon, err := f.Mgr.Context(models.Principal{})
 		require.NoError(t, err)
 		s := f.Session(anon, nil, &store.Stream{})
-		assert.NotPanics(t, s.mark)
+		assert.NoError(t, s.mark())
 	})
 	t.Run("without a memory nothing is marked", func(t *testing.T) {
 		f := newFiller(t, 1024)
 		s := userSession(t, f, "alice", false)
 		s.Mem = nil
-		assert.NotPanics(t, s.mark)
+		assert.NoError(t, s.mark())
 	})
 	t.Run("without a context nothing is marked", func(t *testing.T) {
 		s := (&Filler{}).Session(nil, nil, &store.Stream{})
-		assert.NotPanics(t, s.mark)
+		assert.NoError(t, s.mark())
 	})
 }
 

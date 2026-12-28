@@ -294,7 +294,7 @@ func (m *MMDiTDenoiser) readTensor(pick func(*compiledFlux) (ggraph.TensorID, in
 		return nil, fmt.Errorf("MMDiT denoiser: alloc output: %w", err)
 	}
 	if err := m.Driver.MemcpyD2D(out, 0, c.g.View(id, n), 0, int64(n)*4); err != nil {
-		m.Driver.Free(out)
+		_ = m.Driver.Free(out)
 		return nil, fmt.Errorf("MMDiT denoiser: read output: %w", err)
 	}
 	return out, nil
@@ -302,7 +302,7 @@ func (m *MMDiTDenoiser) readTensor(pick func(*compiledFlux) (ggraph.TensorID, in
 
 func (m *MMDiTDenoiser) releaseLocked() {
 	if m.dTime != nil && m.Driver != nil {
-		m.Driver.Free(m.dTime)
+		_ = m.Driver.Free(m.dTime)
 		m.dTime = nil
 	}
 	if m.graph != nil && m.Driver != nil {

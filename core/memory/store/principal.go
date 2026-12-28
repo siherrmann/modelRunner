@@ -97,7 +97,7 @@ func (m *Manager) savePrincipals() error { return writeJSON(m.principalsPath(), 
 // Audit appends an entry to the manager's audit log (membership changes, rollbacks, deletions; layers above add their own).
 func (m *Manager) Audit(actor, action, principal, detail string) {
 	b, _ := json.Marshal(models.AuditEntry{Time: time.Now().UnixMilli(), Actor: actor, Action: action, Principal: principal, Detail: detail})
-	f, err := os.OpenFile(m.auditPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(m.auditPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}

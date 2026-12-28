@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/vec"
+	"github.com/siherrmann/modelrunner/core/intconv"
 
 	"github.com/siherrmann/modelrunner/core/memory/eval"
 	"github.com/siherrmann/modelrunner/core/memory/models"
@@ -29,7 +30,9 @@ func diaryGroups() {
 	for i, e := range c.Entries {
 		b.Block(models.Ref(i), e.Text)
 	}
-	b.Commit()
+	if _, err := b.Commit(); err != nil {
+		panic(err)
+	}
 	w.Close()
 	pm.Snapshot(store.SnapOpts{Settle: true}).Close()
 	st := &stubSum{}
@@ -40,7 +43,7 @@ func diaryGroups() {
 		sizes = append(sizes, len(r.Members))
 		ms := map[int]bool{}
 		for _, k := range r.Members {
-			ms[int(c.Entries[int(k)].Date.Month())] = true
+			ms[int(c.Entries[intconv.To[int](k)].Date.Month())] = true
 		}
 		months[len(ms)]++
 	}

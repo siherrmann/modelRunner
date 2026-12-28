@@ -8,6 +8,7 @@ import (
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // weightLoader.go: the loader entry points of the weight-format rule (weightFormat.go).
@@ -41,7 +42,7 @@ func (wm *ModelLoader) GetFormattedWeight(name string, class WeightClass) (backe
 		g := wm.Base.Gpuer
 		var elems int64 = 1
 		for _, d := range info.Dims {
-			elems *= int64(d)
+			elems *= intconv.To[int64](d)
 		}
 		ptr, f, err := FormatAndUpload(g, info.Data, src, elems, ColsOfGGUF(info.Dims), class, wm.formatPolicy())
 		if err != nil {
@@ -151,7 +152,7 @@ func UploadMatMulWeight(g *gpuer.Gpuer, provider TensorFloat32Provider, name str
 	}
 	var elems int64 = 1
 	for _, d := range shape {
-		elems *= int64(d)
+		elems *= intconv.To[int64](d)
 	}
 	cols := ColsOfGGUF(shape)
 	if rowMajor {
@@ -203,7 +204,7 @@ func UploadMatMulBytes(g *gpuer.Gpuer, data []byte, typ uint32, shape []uint64, 
 	}
 	var elems int64 = 1
 	for _, d := range shape {
-		elems *= int64(d)
+		elems *= intconv.To[int64](d)
 	}
 	cols := ColsOfGGUF(shape)
 	if rowMajor {

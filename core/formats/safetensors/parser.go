@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 const (
@@ -65,21 +66,21 @@ func ParseFile(filePath string) (*Reader, error) {
 
 // TODO: add comment
 func ParseFileWithDirectDisk(filePath string, directDisk bool) (*Reader, error) {
-	file, err := os.Open(filePath)
+	file, err := os.Open(filePath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("failed to open safetensors file: %w", err)
 	}
 
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to stat safetensors file: %w", err)
 	}
 
 	size := info.Size()
 	data, err := formats.MmapFileWithDirectDisk(file, size, directDisk)
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to mmap safetensors file: %w", err)
 	}
 
@@ -93,7 +94,7 @@ func ParseFileWithDirectDisk(filePath string, directDisk bool) (*Reader, error) 
 	}
 
 	if err := r.parseHeaders(); err != nil {
-		r.Close()
+		_ = r.Close()
 		return nil, err
 	}
 
@@ -116,9 +117,10 @@ func ParseBytes(data []byte) (*Reader, error) {
 	return r, nil
 }
 
-// TODO: add comment
+// ReleasePageCache drops the resident pages of the mapped file. Data given to ParseBytes is Go memory, not a mapping: there is nothing to release, and
+// madvise(MADV_DONTNEED) on it fails or zeroes it.
 func (r *Reader) ReleasePageCache() error {
-	if r == nil || len(r.data) == 0 {
+	if r == nil || r.file == nil || len(r.data) == 0 {
 		return nil
 	}
 	return formats.AdviseDontNeed(r.data)
@@ -150,13 +152,13 @@ func (r *Reader) parseHeaders() error {
 	}
 
 	r.headerSize = binary.LittleEndian.Uint64(r.data[0:8])
-	r.dataOffset = 8 + r.headerSize
-
-	if r.dataOffset > uint64(len(r.data)) {
+	if r.headerSize > intconv.To[uint64](len(r.data)-8) {
 		return fmt.Errorf("safetensors header size %d exceeds total file size %d", r.headerSize, len(r.data))
 	}
 
+	r.dataOffset = 8 + r.headerSize
 	headerJSON := r.data[8:r.dataOffset]
+	dataSize := uint64(len(r.data)) - r.dataOffset
 
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(headerJSON, &rawMap); err != nil {
@@ -181,15 +183,21 @@ func (r *Reader) parseHeaders() error {
 			return fmt.Errorf("invalid data_offsets for tensor %q: expected 2 elements, got %d", key, len(tMeta.DataOffsets))
 		}
 
-		startByte := r.dataOffset + tMeta.DataOffsets[0]
-		endByte := r.dataOffset + tMeta.DataOffsets[1]
-
-		if startByte > uint64(len(r.data)) || endByte > uint64(len(r.data)) || startByte > endByte {
+		if tMeta.DataOffsets[0] > tMeta.DataOffsets[1] || tMeta.DataOffsets[1] > dataSize {
 			return fmt.Errorf("tensor %q data offsets [%d, %d] out of bounds for file size %d", key, tMeta.DataOffsets[0], tMeta.DataOffsets[1], len(r.data))
 		}
 
+		startByte, endByte := r.dataOffset+tMeta.DataOffsets[0], r.dataOffset+tMeta.DataOffsets[1]
+
 		tType := MapDtypeToTypeID(tMeta.Dtype)
 		sizeInBytes := tMeta.DataOffsets[1] - tMeta.DataOffsets[0]
+		elements, err := formats.CheckShape(tMeta.Shape)
+		if err != nil {
+			return fmt.Errorf("tensor %q: %w", key, err)
+		}
+		if elements > 8*sizeInBytes { // no type packs an element into less than a bit
+			return fmt.Errorf("tensor %q: shape %v does not fit into its %d bytes", key, tMeta.Shape, sizeInBytes)
+		}
 		tensorData := r.data[startByte:endByte]
 
 		tInfo := formats.TensorInfo{
@@ -290,7 +298,7 @@ func (r *Reader) GetTensorFloat32(name string) ([]float32, error) {
 
 	numElements := 1
 	for _, d := range tensor.Dims {
-		numElements *= int(d)
+		numElements *= intconv.To[int](d)
 	}
 	if numElements == 0 {
 		return []float32{}, nil

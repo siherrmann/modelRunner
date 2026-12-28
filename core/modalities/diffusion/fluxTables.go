@@ -56,12 +56,12 @@ func FluxRopeTablesDevice(ctx backend.DriverContext, eng backend.MathEngine, hea
 		return nil, nil, err
 	}
 	if dSin, err = drv.Alloc(tableBytes); err != nil {
-		drv.Free(dCos)
+		_ = drv.Free(dCos)
 		return nil, nil, err
 	}
 	fail := func(e error) (backend.DevicePtr, backend.DevicePtr, error) {
-		drv.Free(dCos)
-		drv.Free(dSin)
+		_ = drv.Free(dCos)
+		_ = drv.Free(dSin)
 		return nil, nil, e
 	}
 

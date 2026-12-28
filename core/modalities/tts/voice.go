@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 const (
@@ -97,11 +98,11 @@ func LoadVoice(path, name string, cfg Config) (*Voice, error) {
 		if len(info.Dims) != 5 || info.Dims[0] != 2 || info.Dims[1] != 1 {
 			return nil, fmt.Errorf("tts: voice %q layer %d cache has shape %v, want [2, 1, T, heads, headDim]", name, l, info.Dims)
 		}
-		prefix := int(info.Dims[2])
-		if got, want := int(info.Dims[3]), cfg.NumHeads; got != want {
+		prefix := intconv.To[int](info.Dims[2])
+		if got, want := intconv.To[int](info.Dims[3]), cfg.NumHeads; got != want {
 			return nil, fmt.Errorf("tts: voice %q layer %d has %d heads, model has %d", name, l, got, want)
 		}
-		if got, want := int(info.Dims[4]), cfg.HeadDim(); got != want {
+		if got, want := intconv.To[int](info.Dims[4]), cfg.HeadDim(); got != want {
 			return nil, fmt.Errorf("tts: voice %q layer %d has head dim %d, model has %d", name, l, got, want)
 		}
 

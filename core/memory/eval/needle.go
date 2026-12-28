@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // needle.go: synthetic data of the endless-memory evaluation: unguessable personal facts stated inside a long realistic conversation,
@@ -23,7 +25,7 @@ func evalWord(r *rand.Rand, minSyl, maxSyl int) string {
 }
 
 func evalCode(r *rand.Rand) string {
-	return fmt.Sprintf("%d%d%d%d-%c%c", r.Intn(10), r.Intn(10), r.Intn(10), r.Intn(10), 'A'+rune(r.Intn(26)), 'A'+rune(r.Intn(26)))
+	return fmt.Sprintf("%d%d%d%d-%c%c", r.Intn(10), r.Intn(10), r.Intn(10), r.Intn(10), 'A'+intconv.To[rune](r.Intn(26)), 'A'+intconv.To[rune](r.Intn(26)))
 }
 
 // NeedleFact is one fact stated in the conversation and a question about it.
@@ -35,7 +37,7 @@ type NeedleFact struct {
 
 // MakeNeedleFacts returns n unguessable personal facts with questions; they are spread over the stream at fractions in (0, 0.9).
 func MakeNeedleFacts(seed int64, n int) []NeedleFact {
-	r := rand.New(rand.NewSource(seed))
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var out []NeedleFact
 	for i := 0; i < n; i++ {
 		var f NeedleFact
@@ -47,7 +49,7 @@ func MakeNeedleFacts(seed int64, n int) []NeedleFact {
 			nm, age := evalWord(r, 2, 3), 3+r.Intn(12)
 			f = NeedleFact{fmt.Sprintf("My neighbour's parrot is called %s and it is %d years old.", nm, age), "What is my neighbour's parrot called, and how old is it?", []string{nm, fmt.Sprint(age)}, 0}
 		case 2:
-			fl, city := fmt.Sprintf("%c%c%d", 'A'+rune(r.Intn(26)), 'A'+rune(r.Intn(26)), 100+r.Intn(900)), evalWord(r, 2, 3)
+			fl, city := fmt.Sprintf("%c%c%d", 'A'+intconv.To[rune](r.Intn(26)), 'A'+intconv.To[rune](r.Intn(26)), 100+r.Intn(900)), evalWord(r, 2, 3)
 			f = NeedleFact{fmt.Sprintf("I booked flight %s to %s for next spring.", fl, city), "Which flight did I book, and to which city?", []string{fl, city}, 0}
 		case 3:
 			w, num := evalWord(r, 2, 2), 100+r.Intn(900)
@@ -71,7 +73,7 @@ func MakeNeedleFacts(seed int64, n int) []NeedleFact {
 			nm, mo := evalWord(r, 2, 3), 2+r.Intn(30)
 			f = NeedleFact{fmt.Sprintf("My sister's hamster is named %s and it is %d months old.", nm, mo), "What is my sister's hamster named, and how many months old is it?", []string{nm, fmt.Sprint(mo)}, 0}
 		case 10:
-			seat, city := fmt.Sprintf("%d%c", 1+r.Intn(40), 'A'+rune(r.Intn(6))), evalWord(r, 2, 3)
+			seat, city := fmt.Sprintf("%d%c", 1+r.Intn(40), 'A'+intconv.To[rune](r.Intn(6))), evalWord(r, 2, 3)
 			f = NeedleFact{fmt.Sprintf("I reserved seat %s on the night train to %s.", seat, city), "Which seat did I reserve on the night train, and to which city?", []string{seat, city}, 0}
 		case 11:
 			w, n := evalWord(r, 2, 2), 1000+r.Intn(9000)
@@ -97,7 +99,7 @@ func MakeNeedleFacts(seed int64, n int) []NeedleFact {
 
 // FillerParagraphs splits a corpus into paragraphs of 40..160 words (realistic user messages) in order.
 func FillerParagraphs(corpus string, seed int64) []string {
-	r := rand.New(rand.NewSource(seed))
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	words := strings.Fields(corpus)
 	var out []string
 	for i := 0; i < len(words); {
@@ -117,7 +119,7 @@ type StreamTurn struct{ User, Assistant string }
 // BuildStream interleaves the facts into filler turns until the stream holds about the requested number of words
 // (approx wordsPerToken tokens per word is the caller's business). paragraphs are consumed cyclically.
 func BuildStream(paragraphs []string, facts []NeedleFact, targetWords int, seed int64) []StreamTurn {
-	r := rand.New(rand.NewSource(seed))
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var turns []StreamTurn
 	words := 0
 	fi := 0
@@ -166,7 +168,7 @@ func loneInteraction(r *rand.Rand, names map[string]bool) string {
 
 // MakeSheets returns n synthetic drug fact sheets (names, doses, half-lives no model can know) with questions.
 func MakeSheets(seed int64, n int) []Sheet {
-	r := rand.New(rand.NewSource(seed))
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	names := map[string]bool{}
 	var drugs []string
 	for len(drugs) < n {

@@ -31,7 +31,7 @@ type MonitorStore struct{ Dir string }
 
 // OpenMonitorStore opens (creating) the store.
 func OpenMonitorStore(dir string) (*MonitorStore, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	return &MonitorStore{Dir: dir}, nil
@@ -48,7 +48,7 @@ func (s *MonitorStore) Append(r MetricRecord) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(s.metricsPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(s.metricsPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func (s *MonitorStore) DropRecordsAfter(epoch uint64) (int, error) {
 		return 0, nil
 	}
 	tmp := s.metricsPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(sb.String()), 0o644); err != nil {
+	if err := os.WriteFile(tmp, []byte(sb.String()), 0o600); err != nil {
 		return 0, err
 	}
 	return n, os.Rename(tmp, s.metricsPath())
@@ -116,12 +116,12 @@ func (s *MonitorStore) scorePath(frozen, version string) string {
 // PutScores caches the scores of a version on a frozen set (version "" = no principal adapter / the base stack).
 func (s *MonitorStore) PutScores(frozen, version string, c gate.ClozeScores) error {
 	p := s.scorePath(frozen, version)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		return err
 	}
 	b, _ := json.Marshal(c)
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)
@@ -178,7 +178,7 @@ func (s *MonitorStore) SetAnchor(a Anchor) error {
 	}
 	a.T = time.Now().UnixMilli()
 	b, _ := json.Marshal(a)
-	return os.WriteFile(s.anchorPath(), b, 0o644)
+	return os.WriteFile(s.anchorPath(), b, 0o600)
 }
 
 // ClearAnchor forgets the anchor.

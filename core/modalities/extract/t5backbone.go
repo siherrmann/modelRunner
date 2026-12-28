@@ -16,6 +16,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 )
 
@@ -54,7 +55,7 @@ type glinerHubConfig struct {
 
 // isGlinerHubT5Dir reports whether dir holds a hub-layout GLiNER checkpoint with a T5 / mT5 encoder (gliner_config.json).
 func isGlinerHubT5Dir(dir string) bool {
-	b, err := os.ReadFile(filepath.Join(dir, "gliner_config.json"))
+	b, err := os.ReadFile(filepath.Join(dir, "gliner_config.json")) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return false
 	}
@@ -123,18 +124,18 @@ func t5RelativeBucket(rel, buckets, maxDist int) int32 {
 	}
 	maxExact := n / 2
 	if rel < maxExact {
-		return int32(b + rel)
+		return intconv.To[int32](b + rel)
 	}
 	r := float32(rel) / float32(maxExact)
 	l := float32(math.Log(float64(r))) / float32(math.Log(float64(maxDist)/float64(maxExact))) * float32(n-maxExact)
 	large := maxExact + int(l)
-	return int32(b + min(large, n-1))
+	return intconv.To[int32](b + min(large, n-1))
 }
 
 // LoadGlinerT5 loads a hub-layout GLiNER checkpoint with an mT5 encoder (knowledgator/gliner-x-base): gliner_config.json,
 // added_tokens.json, spiece.model, model.safetensors.
 func LoadGlinerT5(ctx backend.DriverContext, eng backend.MathEngine, dir string) (*LoadedGliner, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "gliner_config.json"))
+	raw, err := os.ReadFile(filepath.Join(dir, "gliner_config.json")) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("extract: %w", err)
 	}
@@ -155,7 +156,7 @@ func LoadGlinerT5(ctx backend.DriverContext, eng backend.MathEngine, dir string)
 		return nil, fmt.Errorf("extract: d_model %d, hidden_size %d, heads %d x d_kv %d disagree (a projection layer is not supported)", c.DModel, hc.HiddenSize, c.Heads, c.DKV)
 	}
 	var added map[string]int32
-	if ab, err := os.ReadFile(filepath.Join(dir, "added_tokens.json")); err == nil {
+	if ab, err := os.ReadFile(filepath.Join(dir, "added_tokens.json")); err == nil { // #nosec G304 -- a file of the checkpoint the caller names
 		if err := json.Unmarshal(ab, &added); err != nil {
 			return nil, fmt.Errorf("extract: added_tokens.json: %w", err)
 		}
@@ -167,7 +168,7 @@ func LoadGlinerT5(ctx backend.DriverContext, eng backend.MathEngine, dir string)
 	if ent, ok := added["<<ENT>>"]; ok && ent != hc.ClassToken {
 		return nil, fmt.Errorf("extract: <<ENT>> id %d differs from class_token_index %d", ent, hc.ClassToken)
 	}
-	spm, err := os.ReadFile(filepath.Join(dir, "spiece.model"))
+	spm, err := os.ReadFile(filepath.Join(dir, "spiece.model")) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("extract: %w", err)
 	}

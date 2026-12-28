@@ -3,6 +3,8 @@ package text
 import (
 	"context"
 	"fmt"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Tokenizer defines the abstract text tokenization interface across all model modalities.
@@ -45,7 +47,11 @@ func (b *BPETokenizerWrapper) Decode(ctx context.Context, tokens []int) (string,
 	}
 	toks32 := make([]int32, len(tokens))
 	for i, v := range tokens {
-		toks32[i] = int32(v)
+		id, ok := intconv.Try[int32](v)
+		if !ok {
+			return "", fmt.Errorf("token id %d is out of range", v)
+		}
+		toks32[i] = id
 	}
 	return b.bpe.Decode(toks32)
 }
@@ -91,7 +97,11 @@ func (w *WordPieceTokenizerWrapper) Decode(ctx context.Context, tokens []int) (s
 	}
 	toks32 := make([]int32, len(tokens))
 	for i, v := range tokens {
-		toks32[i] = int32(v)
+		id, ok := intconv.Try[int32](v)
+		if !ok {
+			return "", fmt.Errorf("token id %d is out of range", v)
+		}
+		toks32[i] = id
 	}
 	return w.wpm.Decode(toks32)
 }

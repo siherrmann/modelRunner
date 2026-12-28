@@ -9,6 +9,7 @@ import (
 	"time"
 
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // stitchFloorAndBeyondChunks plans a model's weight chunks with an explicit
@@ -71,7 +72,7 @@ func stitchFloorAndBeyondChunks(perLayerBytes []int64, floorLayers int, safetyBy
 	floorChunkCount = len(fCS)
 	var floorTotalBytes uint64
 	for _, b := range perLayerBytes[:floorLayers] {
-		floorTotalBytes += uint64(b)
+		floorTotalBytes += intconv.To[uint64](b)
 	}
 
 	chunkOfLayer = make([]int, n)
@@ -177,7 +178,7 @@ func (mr *ModelRunner) PromoteLayer(ctx context.Context) error {
 	if mr.layerLogicalOffset == nil {
 		mr.layerLogicalOffset = make([]uint64, n)
 	}
-	mr.layerLogicalOffset[l] = mr.chunkLogicalBase[c] + uint64(mr.offsetInChunk[l])
+	mr.layerLogicalOffset[l] = mr.chunkLogicalBase[c] + intconv.To[uint64](mr.offsetInChunk[l])
 	if l < len(mr.residentLayers) {
 		if l == 0 {
 			mr.residentLayers[0] = buf

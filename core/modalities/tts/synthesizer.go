@@ -109,7 +109,7 @@ func NewSynthesizer(dir string, platform gpuer.Platform) (*Synthesizer, error) {
 	}
 	stream, err := g.Driver.CreateStream()
 	if err != nil {
-		g.Close()
+		_ = g.Close()
 		return nil, fmt.Errorf("tts: creating stream: %w", err)
 	}
 	pool := gkvcache.NewBufferPool(g.Driver)
@@ -129,20 +129,20 @@ func NewSynthesizer(dir string, platform gpuer.Platform) (*Synthesizer, error) {
 	}
 
 	if s.weights, err = LoadWeights(g.Driver, modelPath, cfg); err != nil {
-		s.Close()
+		_ = s.Close()
 		return nil, err
 	}
-	raw, err := os.ReadFile(tokPath)
+	raw, err := os.ReadFile(tokPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
-		s.Close()
+		_ = s.Close()
 		return nil, fmt.Errorf("tts: reading tokenizer: %w", err)
 	}
 	if s.tok, err = text.LoadUnigramTokenizerFromSPM(raw); err != nil {
-		s.Close()
+		_ = s.Close()
 		return nil, fmt.Errorf("tts: loading tokenizer: %w", err)
 	}
 	if s.tok.VocabSize() != cfg.VocabSize {
-		s.Close()
+		_ = s.Close()
 		return nil, fmt.Errorf("tts: tokenizer has %d pieces, model expects %d", s.tok.VocabSize(), cfg.VocabSize)
 	}
 	return s, nil
@@ -345,7 +345,7 @@ func (s *Synthesizer) Close() error {
 		if s.ctx.Stream != nil {
 			_ = s.gp.Driver.DestroyStream(s.ctx.Stream)
 		}
-		s.gp.Close()
+		_ = s.gp.Close()
 		s.gp = nil
 	}
 	return nil

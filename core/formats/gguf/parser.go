@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // MetadataValue represents a parsed GGUF metadata key-value pair.
@@ -137,7 +138,7 @@ func ParseFileWithDirectDisk(filePath string, directDisk bool) (*Reader, error) 
 		return nil, err
 	}
 	if err := r.openParts(directDisk); err != nil {
-		r.Close()
+		_ = r.Close()
 		return nil, err
 	}
 	return r, nil
@@ -145,21 +146,21 @@ func ParseFileWithDirectDisk(filePath string, directDisk bool) (*Reader, error) 
 
 // openFile maps and parses a single file.
 func openFile(filePath string, directDisk bool) (*Reader, error) {
-	file, err := os.Open(filePath)
+	file, err := os.Open(filePath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file: %w", err)
 	}
 
 	info, err := file.Stat()
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to stat file: %w", err)
 	}
 
 	size := info.Size()
 	data, err := formats.MmapFileWithDirectDisk(file, size, directDisk)
 	if err != nil {
-		file.Close()
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to mmap file: %w", err)
 	}
 
@@ -171,7 +172,7 @@ func openFile(filePath string, directDisk bool) (*Reader, error) {
 	}
 
 	if err := r.parseHeaders(); err != nil {
-		r.Close()
+		_ = r.Close()
 		return nil, err
 	}
 
@@ -193,9 +194,10 @@ func ParseBytes(data []byte) (*Reader, error) {
 	return r, nil
 }
 
-// TODO: add comment
+// ReleasePageCache drops the resident pages of the mapped file. Data given to ParseBytes is Go memory, not a mapping: there is nothing to release, and
+// madvise(MADV_DONTNEED) on it fails or zeroes it.
 func (r *Reader) ReleasePageCache() error {
-	if r == nil || len(r.data) == 0 {
+	if r == nil || r.file == nil || len(r.data) == 0 {
 		return nil
 	}
 	for _, p := range r.parts {
@@ -303,7 +305,7 @@ func (r *Reader) parseHeaders() error {
 	// beyond the cap for genuinely large models.
 	const maxPrealloc = 1 << 16
 	capHint := r.tensorCount
-	if remaining := uint64(len(br.data)-br.offset) / 24; capHint > remaining {
+	if remaining := intconv.To[uint64](len(br.data)-br.offset) / 24; capHint > remaining {
 		capHint = remaining
 	}
 	if capHint > maxPrealloc {
@@ -324,14 +326,16 @@ func (r *Reader) parseHeaders() error {
 			return fmt.Errorf("tensor %q has too many dimensions: %d", name, nDims)
 		}
 		dims := make([]uint64, nDims)
-		numElements := uint64(1)
 		for j := uint32(0); j < nDims; j++ {
 			dim, err := br.ReadUint64()
 			if err != nil {
 				return fmt.Errorf("failed to read dimension %d for tensor %q: %w", j, name, err)
 			}
 			dims[j] = dim
-			numElements *= dim
+		}
+		numElements, err := formats.CheckShape(dims)
+		if err != nil {
+			return fmt.Errorf("tensor %q: %w", name, err)
 		}
 		// Some writers fill every shape up to four dimensions with ones, others leave them out.
 		for len(dims) > 1 && nDims == 4 && dims[len(dims)-1] == 1 {
@@ -364,8 +368,11 @@ func (r *Reader) parseHeaders() error {
 	if alignVal, ok := r.GetMetadataUint64("general.alignment"); ok {
 		alignment = alignVal
 	}
+	if alignment == 0 || alignment > math.MaxUint32 || alignment&(alignment-1) != 0 {
+		return fmt.Errorf("general.alignment %d is not a power of two", alignment)
+	}
 
-	currentOffset := uint64(br.offset)
+	currentOffset := intconv.To[uint64](br.offset)
 	dataStart := (currentOffset + alignment - 1) & ^(alignment - 1)
 	r.dataOffset = dataStart
 
@@ -391,17 +398,17 @@ func parseMetadataValue(br *binaryReader, valType uint32) (any, error) {
 		return br.ReadByte()
 	case 1:
 		b, err := br.ReadByte()
-		return int8(b), err
+		return intconv.Wrap[int8](b), err
 	case 2:
 		return br.ReadUint16()
 	case 3:
 		v, err := br.ReadUint16()
-		return int16(v), err
+		return intconv.Wrap[int16](v), err
 	case 4:
 		return br.ReadUint32()
 	case 5:
 		v, err := br.ReadUint32()
-		return int32(v), err
+		return intconv.Wrap[int32](v), err
 	case 6:
 		return br.ReadFloat32()
 	case 7:
@@ -434,7 +441,7 @@ func parseMetadataValue(br *binaryReader, valType uint32) (any, error) {
 		return br.ReadUint64()
 	case 11:
 		v, err := br.ReadUint64()
-		return int64(v), err
+		return intconv.Wrap[int64](v), err
 	case 12:
 		return br.ReadFloat64()
 	default:
@@ -584,20 +591,21 @@ func (r *Reader) GetMetadataUint64(key string) (uint64, bool) {
 	case uint8:
 		return uint64(v), true
 	case int64:
-		return uint64(v), true
+		return intconv.Wrap[uint64](v), true
 	case int32:
-		return uint64(v), true
+		return intconv.Wrap[uint64](v), true
 	case int16:
-		return uint64(v), true
+		return intconv.Wrap[uint64](v), true
 	case int8:
-		return uint64(v), true
+		return intconv.Wrap[uint64](v), true
 	}
 	return 0, false
 }
 
+// GetMetadataUint32 returns an integer value as 32 bits. A negative value (the -1 of an unset token id) keeps its two's complement form.
 func (r *Reader) GetMetadataUint32(key string) (uint32, bool) {
 	val, ok := r.GetMetadataUint64(key)
-	return uint32(val), ok
+	return intconv.Wrap[uint32](val), ok
 }
 
 func (r *Reader) GetMetadataFloat32(key string) (float32, bool) {
@@ -686,21 +694,21 @@ func (r *Reader) GetMetadataUint32Slice(key string) ([]uint32, bool) {
 		case uint32:
 			return v, true
 		case uint64:
-			return uint32(v), true
+			return intconv.Wrap[uint32](v), true
 		case uint16:
 			return uint32(v), true
 		case uint8:
 			return uint32(v), true
 		case int32:
-			return uint32(v), true
+			return intconv.Wrap[uint32](v), true
 		case int64:
-			return uint32(v), true
+			return intconv.Wrap[uint32](v), true
 		case int16:
-			return uint32(v), true
+			return intconv.Wrap[uint32](v), true
 		case int8:
-			return uint32(v), true
+			return intconv.Wrap[uint32](v), true
 		case int:
-			return uint32(v), true
+			return intconv.Wrap[uint32](v), true
 		}
 		return 0, false
 	}
@@ -761,7 +769,7 @@ func (r *Reader) GetTensorFloat32(name string) ([]float32, error) {
 
 	numElements := 1
 	for _, d := range tensor.Dims {
-		numElements *= int(d)
+		numElements *= intconv.To[int](d)
 	}
 	out := make([]float32, numElements)
 
@@ -841,10 +849,10 @@ func (r *Reader) ReadTensorAt(name string, off int64, dst []byte) (ok bool, err 
 	if !found || r.file == nil {
 		return false, nil
 	}
-	if off < 0 || off+int64(len(dst)) > int64(t.SizeInBytes) {
+	if off < 0 || off+int64(len(dst)) > intconv.To[int64](t.SizeInBytes) {
 		return true, fmt.Errorf("gguf: read of %d bytes at %d outside tensor %q (%d bytes)", len(dst), off, name, t.SizeInBytes)
 	}
-	n, err := r.file.ReadAt(dst, int64(r.dataOffset+t.Offset)+off)
+	n, err := r.file.ReadAt(dst, intconv.To[int64](r.dataOffset+t.Offset)+off)
 	if err != nil && !(err == io.EOF && n == len(dst)) {
 		return true, fmt.Errorf("gguf: reading tensor %q: %w", name, err)
 	}
@@ -858,7 +866,7 @@ func (r *Reader) TensorFileOffset(name string) (int64, bool) {
 	if !ok || r.partOf[name] != nil {
 		return 0, false
 	}
-	return int64(r.dataOffset + t.Offset), true
+	return intconv.To[int64](r.dataOffset + t.Offset), true
 }
 
 // Path is the file the reader was opened from ("" for ParseBytes readers).

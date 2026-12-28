@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // The ternary GGUF types of the TernaryNet llama.cpp fork (ggml-common.h there): every weight is a small integer code
@@ -65,7 +66,7 @@ func uCodes(blk []byte, parts int, q *[128]int8) {
 			}
 		}
 		for r, v := range acc {
-			q[32*c+r] = int8(v)
+			q[32*c+r] = intconv.Wrap[int8](v)
 		}
 	}
 }
@@ -103,7 +104,7 @@ func RepackUToQ8_0Bytes(ggmlType uint32, src, dst []byte) error {
 			out := dst[(4*i+c)*34:]
 			out[0], out[1] = blk[0], blk[1]
 			for r := 0; r < 32; r++ {
-				out[2+r] = byte(q[32*c+r])
+				out[2+r] = intconv.Wrap[byte](q[32*c+r])
 			}
 		}
 	}
@@ -196,7 +197,7 @@ func DequantizeP5_1ToF32Bytes(src, dst []byte) error {
 				a, b := uint32(blk[8*c+j]), uint32(blk[8*c+4+j])
 				p5Digits(a&0xFE, 3, w[j:])
 				p5Digits(b&0xFE, 3, w[12+j:])
-				p5Digits((a&1|(b&1)<<1|uint32(h>>(12*c+3*j))&7<<2)<<3, 2, w[24+j:])
+				p5Digits((a&1|(b&1)<<1|intconv.Wrap[uint32](h>>(12*c+3*j))&7<<2)<<3, 2, w[24+j:])
 			}
 		}
 		for r, v := range codes {

@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/storage/seglog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -37,7 +38,7 @@ func (w *WAL) Replay(from models.WALPos, after models.Epoch, fn func(*models.WAL
 	var cbErr error
 	goodEnd := map[uint32]int64{}
 	err := w.log.Scan(func(r seglog.Record) bool {
-		goodEnd[r.Loc.Seg] = int64(r.Loc.Off) + r.Loc.Span(1)
+		goodEnd[r.Loc.Seg] = intconv.To[int64](r.Loc.Off) + r.Loc.Span(1)
 		pos := models.WALPos{Seg: r.Loc.Seg, Off: r.Loc.Off}
 		if pos.Less(from) {
 			res.Before++
@@ -69,7 +70,7 @@ func (w *WAL) Replay(from models.WALPos, after models.Epoch, fn func(*models.WAL
 		}
 		res.Batches++
 		res.Last = ep
-		res.End = models.WALPos{Seg: r.Loc.Seg, Off: uint64(goodEnd[r.Loc.Seg])}
+		res.End = models.WALPos{Seg: r.Loc.Seg, Off: intconv.To[uint64](goodEnd[r.Loc.Seg])}
 		expect++
 		return true
 	})
@@ -151,13 +152,13 @@ func (t *Tail) Apply(b *models.WALBatch) error {
 	if ep <= t.Epoch {
 		return fmt.Errorf("store: tail got epoch %d after %d", ep, t.Epoch)
 	}
-	next := t.VocabBase + uint32(len(t.Vocab))
+	next := t.VocabBase + intconv.To[uint32](len(t.Vocab))
 	for _, v := range b.Vocab {
 		if v.First != next {
 			return fmt.Errorf("store: tail vocabulary of epoch %d starts at word %d, expected %d", ep, v.First, next)
 		}
 		t.Vocab = append(t.Vocab, v.Words...)
-		next += uint32(len(v.Words))
+		next += intconv.To[uint32](len(v.Words))
 	}
 	t.Sources[b.Begin.Source.ID] = b.Begin.Source
 	for i := range b.Blocks {

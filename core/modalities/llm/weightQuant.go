@@ -9,6 +9,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // weightQuant.go: in which format the weights of a model live, one rule for every architecture and every weight that is multiplied or looked up
@@ -194,9 +195,9 @@ func rowWidth(ex formats.LayerWeightExtractor, info formats.TensorInfo) int {
 	case len(info.Dims) == 0:
 		return 0
 	case isSafetensorsExtractor(ex):
-		return int(info.Dims[len(info.Dims)-1])
+		return intconv.To[int](info.Dims[len(info.Dims)-1])
 	}
-	return int(info.Dims[0])
+	return intconv.To[int](info.Dims[0])
 }
 
 // keptWeight is how the matrix info with the given data is kept, and its row width. floatBytes is its size in fp32, for a checkpoint that does not say
@@ -205,7 +206,7 @@ func keptWeight(ex formats.LayerWeightExtractor, quant weightQuant, info formats
 	info.Data = data
 	cols := rowWidth(ex, info)
 	if len(info.Dims) == 0 {
-		info.Dims = []uint64{uint64(floatBytes / 4)}
+		info.Dims = []uint64{intconv.To[uint64](floatBytes / 4)}
 	}
 	return info, cols, quant.weight(info, cols)
 }

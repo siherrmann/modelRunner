@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/siherrmann/gpuer/storage/lsm"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/filler"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 	"github.com/siherrmann/modelrunner/core/memory/store"
@@ -73,13 +74,13 @@ const zipfVocab = 50000
 
 // scaleDoc returns document i (deterministic): its first token is a marker unique to the document, so a lexical query finds it again.
 func scaleDoc(i, nBlocks int) []int32 {
-	rng := rand.New(rand.NewSource(int64(i)*7919 + 1))
+	rng := rand.New(rand.NewSource(int64(i)*7919 + 1)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	z := rand.NewZipf(rng, 1.15, 8, uint64(zipfVocab-1))
 	toks := make([]int32, nBlocks*blockTokens)
 	for k := range toks {
-		toks[k] = int32(z.Uint64())
+		toks[k] = intconv.To[int32](z.Uint64())
 	}
-	toks[0] = int32(1_000_000 + i)
+	toks[0] = intconv.To[int32](1_000_000 + i)
 	return toks
 }
 
@@ -91,7 +92,9 @@ type scaleBench struct {
 
 func (b scaleBench) weave(doc models.Document) ([]*models.Block, error) {
 	var i int
-	fmt.Sscanf(doc.ID, "doc%d", &i)
+	if _, err := fmt.Sscanf(doc.ID, "doc%d", &i); err != nil {
+		return nil, fmt.Errorf("scale document %q: %w", doc.ID, err)
+	}
 	toks := scaleDoc(i, b.docBlocks)
 	var out []*models.Block
 	for k := 0; k+blockTokens <= len(toks); k += blockTokens {
@@ -401,7 +404,7 @@ func (b scaleBench) childArgs(mode, dir string) []string {
 
 func scaleChildOpen(env *Env, b scaleBench, dir string) (vals, error) {
 	args := append(append([]string(nil), env.Self[1:]...), b.childArgs("open", dir)...)
-	out, err := exec.Command(env.Self[0], args...).Output()
+	out, err := exec.Command(env.Self[0], args...).Output() // #nosec G204 -- the harness starts itself
 	if err != nil {
 		return nil, fmt.Errorf("open child: %w", err)
 	}
@@ -470,7 +473,7 @@ func (b scaleBench) verify(d string, acked []int) error {
 	}
 	defer m.Close()
 	for _, i := range acked {
-		if h := m.Global().LexSearch([]int32{int32(1_000_000 + i)}, 2); len(h) == 0 {
+		if h := m.Global().LexSearch([]int32{intconv.To[int32](1_000_000 + i)}, 2); len(h) == 0 {
 			return fmt.Errorf("acknowledged document %d lost", i)
 		}
 	}
@@ -511,7 +514,7 @@ func scaleCrashMatrix(b scaleBench, every int) (pts, ops, bad int, el time.Durat
 				bad++
 				fmt.Printf("FAIL crash before op %d torn=%v: %v\n", n, torn, err)
 			}
-			os.RemoveAll(d)
+			_ = os.RemoveAll(d)
 		}
 	}
 	return pts, ops, bad, time.Since(t0)
@@ -541,7 +544,9 @@ func ScaleChild(mode, dir string, withStruct bool, docBlocks, start int, out io.
 				return err
 			}
 			fmt.Fprintf(w, "ACK %d\n", i)
-			w.Flush()
+			if err := w.Flush(); err != nil {
+				return err
+			}
 			if i%3 == 2 {
 				ms.Global().Snapshot(store.SnapOpts{Settle: true}).Close()
 			}
@@ -563,12 +568,12 @@ func scaleKill(env *Env, b scaleBench, rounds int, res *Result) (bad, n int, err
 		return 0, 0, err
 	}
 	defer os.RemoveAll(d)
-	rng := rand.New(rand.NewSource(env.Opts.Seed))
+	rng := rand.New(rand.NewSource(env.Opts.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	next := 0
 	var acked []int
 	for r := 0; r < rounds; r++ {
 		args := append(append(append([]string(nil), env.Self[1:]...), b.childArgs("kill", d)...), "--start", strconv.Itoa(next))
-		cmd := exec.Command(env.Self[0], args...)
+		cmd := exec.Command(env.Self[0], args...) // #nosec G204 -- the harness starts itself
 		pipe, _ := cmd.StdoutPipe()
 		cmd.Stderr = os.Stderr
 		if err := cmd.Start(); err != nil {

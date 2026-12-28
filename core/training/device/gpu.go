@@ -19,10 +19,10 @@ import (
 	"container/list"
 	"fmt"
 	"sync"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/membytes"
 	"github.com/siherrmann/modelrunner/core/training/arch"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/weights"
@@ -138,10 +138,7 @@ func (s *Session) grow(b *scratch, bytes int64) error {
 }
 
 func f32bytes(f []float32) []byte {
-	if len(f) == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&f[0])), len(f)*4)
+	return membytes.Of(f)
 }
 
 func (s *Session) upload(b *scratch, f []float32) (backend.DevicePtr, error) {

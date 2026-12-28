@@ -5,6 +5,8 @@ import (
 	"math"
 
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // spmPiece is one entry of a SentencePiece model's vocabulary.
@@ -124,7 +126,7 @@ func parseSPMPiece(data []byte) (spmPiece, error) {
 			if n < 0 {
 				return p, fmt.Errorf("spm: bad piece.type: %w", protowire.ParseError(n))
 			}
-			p.Type = int32(v)
+			p.Type = intconv.Wrap[int32](v)
 			data = data[n:]
 		default:
 			n := protowire.ConsumeFieldValue(num, typ, data)
@@ -151,7 +153,7 @@ func parseSPMTrainerSpec(data []byte, m *spmModel) error {
 			if n < 0 {
 				return fmt.Errorf("spm: bad trainer_spec.model_type: %w", protowire.ParseError(n))
 			}
-			m.ModelType = int32(v)
+			m.ModelType = intconv.Wrap[int32](v)
 			data = data[n:]
 		case 35:
 			v, n := protowire.ConsumeVarint(data)
@@ -165,28 +167,28 @@ func parseSPMTrainerSpec(data []byte, m *spmModel) error {
 			if n < 0 {
 				return fmt.Errorf("spm: bad trainer_spec.unk_id: %w", protowire.ParseError(n))
 			}
-			m.UnkID = int32(v)
+			m.UnkID = intconv.Wrap[int32](v)
 			data = data[n:]
 		case 41:
 			v, n := protowire.ConsumeVarint(data)
 			if n < 0 {
 				return fmt.Errorf("spm: bad trainer_spec.bos_id: %w", protowire.ParseError(n))
 			}
-			m.BosID = int32(v)
+			m.BosID = intconv.Wrap[int32](v)
 			data = data[n:]
 		case 42:
 			v, n := protowire.ConsumeVarint(data)
 			if n < 0 {
 				return fmt.Errorf("spm: bad trainer_spec.eos_id: %w", protowire.ParseError(n))
 			}
-			m.EosID = int32(v)
+			m.EosID = intconv.Wrap[int32](v)
 			data = data[n:]
 		case 43:
 			v, n := protowire.ConsumeVarint(data)
 			if n < 0 {
 				return fmt.Errorf("spm: bad trainer_spec.pad_id: %w", protowire.ParseError(n))
 			}
-			m.PadID = int32(v)
+			m.PadID = intconv.Wrap[int32](v)
 			data = data[n:]
 		default:
 			n := protowire.ConsumeFieldValue(num, typ, data)

@@ -88,8 +88,8 @@ func (w *LearnWorker) load() LearnState {
 
 func (w *LearnWorker) save(s LearnState) {
 	b, _ := json.Marshal(s)
-	_ = os.MkdirAll(filepath.Dir(w.statePath()), 0o755)
-	_ = os.WriteFile(w.statePath(), b, 0o644)
+	_ = os.MkdirAll(filepath.Dir(w.statePath()), 0o750)
+	_ = os.WriteFile(w.statePath(), b, 0o600)
 }
 
 // Tick runs the three steps once.

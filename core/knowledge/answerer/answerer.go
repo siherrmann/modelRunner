@@ -76,7 +76,7 @@ func Open(o Options) (*Answerer, error) {
 		st, err := headstore.Open(mr, headstore.Options{Dir: o.MemHeadDir})
 		if err != nil {
 			if own {
-				mr.Close()
+				_ = mr.Close()
 			}
 			return nil, fmt.Errorf("answerer: head store %s: %w", o.MemHeadDir, err)
 		}

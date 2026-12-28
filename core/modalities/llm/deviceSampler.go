@@ -7,6 +7,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/gpuer/core/spec/tree"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 )
 
@@ -56,7 +57,7 @@ type deviceSampler struct {
 func samplerSeed(cfgs []text.SamplingConfig) uint64 {
 	for _, c := range cfgs {
 		if c.Seed != 0 {
-			return uint64(c.Seed)
+			return intconv.Wrap[uint64](c.Seed)
 		}
 	}
 	return uint64(time.Now().UnixNano())
@@ -136,7 +137,7 @@ type samplerRound struct {
 	cons       *Constrainer // grammar rows (single-token steps only)
 }
 
-func f32bits(v float32) int32 { return int32(math.Float32bits(v)) }
+func f32bits(v float32) int32 { return intconv.Wrap[int32](math.Float32bits(v)) }
 
 // launch fills the parameter records, uploads them and enqueues the sampler kernel on
 // the stream behind the top-k.
@@ -162,8 +163,8 @@ func (d *deviceSampler) launch(ctx backend.DriverContext, r samplerRound) error 
 			continue
 		}
 		c := r.cfg[s]
-		m[backend.SamplerMetaTopK] = int32(c.TopK)
-		m[backend.SamplerMetaPos], m[backend.SamplerMetaKey] = r.pos[s], int32(r.key[s])
+		m[backend.SamplerMetaTopK] = intconv.To[int32](c.TopK)
+		m[backend.SamplerMetaPos], m[backend.SamplerMetaKey] = r.pos[s], intconv.To[int32](r.key[s])
 		m[backend.SamplerMetaTemp], m[backend.SamplerMetaTopP], m[backend.SamplerMetaMinP] = f32bits(c.Temperature), f32bits(c.TopP), f32bits(c.MinP)
 		m[backend.SamplerMetaRep], m[backend.SamplerMetaFreq], m[backend.SamplerMetaPres] = f32bits(c.RepetitionPenalty), f32bits(c.FrequencyPenalty), f32bits(c.PresencePenalty)
 		if usesPenalty(c) && d.histCap > 0 {
@@ -172,7 +173,7 @@ func (d *deviceSampler) launch(ctx backend.DriverContext, r samplerRound) error 
 				h = h[len(h)-d.histCap:]
 			}
 			copy(d.hist[s*d.histCap:], h)
-			m[backend.SamplerMetaHistLen] = int32(len(h))
+			m[backend.SamplerMetaHistLen] = intconv.To[int32](len(h))
 			maxHist = max(maxHist, s*d.histCap+len(h))
 			anyHist = true
 		}
@@ -181,13 +182,13 @@ func (d *deviceSampler) launch(ctx backend.DriverContext, r samplerRound) error 
 			m[backend.SamplerMetaFlags] = backend.SamplerFlagGrammar
 		case r.trees != nil && r.trees[s] != nil:
 			t := r.trees[s]
-			m[backend.SamplerMetaNodes] = int32(t.Len())
+			m[backend.SamplerMetaNodes] = intconv.To[int32](t.Len())
 			for i, nd := range t.Nodes {
 				tr[i], tr[T+i] = nd.Token, nd.Parent+1
 			}
 		default:
 			dr := r.drafts[s]
-			m[backend.SamplerMetaNodes] = int32(len(dr))
+			m[backend.SamplerMetaNodes] = intconv.To[int32](len(dr))
 			for i, tok := range dr {
 				tr[i], tr[T+i] = tok, int32(i)
 			}

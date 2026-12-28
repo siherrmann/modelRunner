@@ -116,7 +116,7 @@ func openWith(o Options, sig string) (*Head, error) {
 	st, err := headstore.Open(mr, headstore.Options{Dir: o.Dir, ModelSig: sig, Reset: o.Reset, BatchAtoms: o.BatchAtoms, MaxPlaces: o.MaxPlaces})
 	if err != nil {
 		if own {
-			mr.Close()
+			_ = mr.Close()
 		}
 		if errors.Is(err, headstore.ErrModelChanged) {
 			return nil, errors.Join(ErrModelChanged, err)

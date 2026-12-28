@@ -7,13 +7,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 // expertStore holds the routed experts of a mixture-of-experts model outside the per-layer weight blobs (Recursive Flint: 47 layers x 256 experts, ~23 GB
@@ -282,7 +282,7 @@ func (s *expertStore) swap(l, out, in int) error {
 
 // uploadTable brings the pointer table to the device.
 func (s *expertStore) uploadTable() error {
-	if err := s.driver.MemcpyH2D(s.table, unsafe.Slice((*byte)(unsafe.Pointer(&s.tableShadow[0])), len(s.tableShadow)*8)); err != nil {
+	if err := s.driver.MemcpyH2D(s.table, membytes.Of(s.tableShadow)); err != nil {
 		return fmt.Errorf("expert store: table upload: %w", err)
 	}
 	return nil

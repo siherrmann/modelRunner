@@ -7,6 +7,7 @@ import (
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // gemma2Layer holds the device weights of one EmbeddingGemma 2 encoder layer.
@@ -147,7 +148,7 @@ func newGemma2Text(ck *gemma2Checkpoint, drv backend.GPUDriver, eng backend.Math
 func (t *gemma2Text) Close() {
 	for _, p := range t.allocs {
 		if p != nil {
-			t.drv.Free(p)
+			_ = t.drv.Free(p)
 		}
 	}
 	t.allocs = nil
@@ -161,7 +162,7 @@ func (t *gemma2Text) dropProjections() {
 	drop := func(p *backend.DevicePtr) {
 		if *p != nil {
 			freed[(*p).Uintptr()] = true
-			t.drv.Free(*p)
+			_ = t.drv.Free(*p)
 			*p = nil
 		}
 	}
@@ -195,7 +196,7 @@ func uploadEmbedTable(ck *gemma2Checkpoint, drv backend.GPUDriver, eng backend.M
 	}
 	var elems int64 = 1
 	for _, d := range info.Dims {
-		elems *= int64(d)
+		elems *= intconv.To[int64](d)
 	}
 	ptr, f, err := core.FormatAndUpload(&gpuer.Gpuer{Driver: drv, Engine: eng}, info.Data, src, elems, core.ColsOfRowMajor(info.Dims), core.ClassLookup, core.DefaultFormatPolicy)
 	if err != nil {

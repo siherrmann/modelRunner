@@ -158,7 +158,7 @@ func (t *Trainer) Apply() (model.StepInfo, bool, error) {
 // cancellation the partial window is discarded so the weights never hold a
 // half-accumulated update.
 func (t *Trainer) Fit(ctx context.Context, ds []data.Example) (model.TrainResult, error) {
-	rng := rand.New(rand.NewSource(t.Cfg.Seed))
+	rng := rand.New(rand.NewSource(t.Cfg.Seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var res model.TrainResult
 	first := true
 	done := 0

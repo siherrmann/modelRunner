@@ -62,7 +62,7 @@ func (pm *Memory) noteCard(doc models.Document, blocks []*models.Block) {
 	pm.cards.mu.Lock()
 	defer pm.cards.mu.Unlock()
 	if p := pm.cardFile(); p != "" {
-		if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil { // #nosec G304 -- a file of the memory directory the caller opened
 			_, _ = f.Write(encodeCard(c))
 			_ = f.Close()
 		}
@@ -200,7 +200,7 @@ func (pm *Memory) repairCards(v *csView) {
 		c := ExtractCard(n, 0, sb.String(), tok, 0)
 		pm.cards.mu.Lock()
 		if p := pm.cardFile(); p != "" {
-			if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil { // #nosec G304 -- a file of the memory directory the caller opened
 				_, _ = f.Write(encodeCard(c))
 				_ = f.Close()
 			}

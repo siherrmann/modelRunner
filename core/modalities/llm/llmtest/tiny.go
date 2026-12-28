@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 const (
@@ -122,7 +123,7 @@ type Model struct {
 // WriteTinyFlintGGUF writes the toy Flint checkpoint (seeded) and returns its path and the reference model.
 func WriteTinyFlintGGUF(t *testing.T, seed int64) (string, *Model) {
 	t.Helper()
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	f32s := func(n int, scale, offset float64) ([]byte, []float64) {
 		b := make([]byte, n*4)
 		v := make([]float64, n)
@@ -142,7 +143,7 @@ func WriteTinyFlintGGUF(t *testing.T, seed int64) (string, *Model) {
 			binary.LittleEndian.PutUint16(data[i*20:], f32ToHalf(d))
 			binary.LittleEndian.PutUint16(data[i*20+2:], f32ToHalf(m))
 			for j := 0; j < 16; j++ {
-				data[i*20+4+j] = byte(rng.Intn(256))
+				data[i*20+4+j] = intconv.To[byte](rng.Intn(256))
 			}
 		}
 		return data, tfQ4{rows: rows, k: k, data: data}
@@ -242,7 +243,7 @@ func WriteTinyFlintGGUF(t *testing.T, seed int64) (string, *Model) {
 		"flint.attention.key_length":              uint32(tfHD),
 		"flint.attention.value_length":            uint32(tfHD),
 		"flint.attention.layer_norm_rms_epsilon":  float32(1e-6),
-		"flint.attention.sliding_window":          uint32(Window),
+		"flint.attention.sliding_window":          intconv.To[uint32](Window),
 		"flint.attention.rope_pattern":            tfRoPE,
 		"flint.attention.sliding_window_pattern":  tfSWA,
 		"flint.feed_forward_length":               uint32(tfDenseI),
@@ -266,7 +267,7 @@ func WriteTinyFlintGGUF(t *testing.T, seed int64) (string, *Model) {
 	}
 	raw := createTestGGUF(t, meta, tensors)
 	path := filepath.Join(t.TempDir(), "tiny-flint.gguf")
-	require.NoError(t, os.WriteFile(path, raw, 0644))
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
 	model.path = path
 	return path, model
 }
@@ -361,7 +362,7 @@ func createTestGGUF(t *testing.T, meta map[string]any, tensors []struct {
 	var tensorDataBuf bytes.Buffer
 	for _, tInfo := range tensors {
 		writeGGUFStr(headerBuf, tInfo.Name)
-		_ = binary.Write(headerBuf, binary.LittleEndian, uint32(len(tInfo.Dims)))
+		_ = binary.Write(headerBuf, binary.LittleEndian, intconv.To[uint32](len(tInfo.Dims)))
 		for _, d := range tInfo.Dims {
 			_ = binary.Write(headerBuf, binary.LittleEndian, d)
 		}
@@ -399,14 +400,14 @@ func Parse(s string) []int {
 func IDs(p []int) []int32 {
 	ids := make([]int32, len(p))
 	for i, v := range p {
-		ids[i] = int32(v)
+		ids[i] = intconv.To[int32](v)
 	}
 	return ids
 }
 
 // Stream is a seeded random token stream (ids 3..31).
 func Stream(n int, seed int64) []int {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	p := make([]int, n)
 	for i := range p {
 		p[i] = 3 + rng.Intn(tfVocab-3)
@@ -593,9 +594,9 @@ func Decode(ids []int) string {
 	var sb strings.Builder
 	for _, i := range ids {
 		if i >= 26 {
-			sb.WriteString("Q" + string(rune('1'+i-26)))
+			sb.WriteString("Q" + string(intconv.To[rune]('1'+i-26)))
 		} else {
-			sb.WriteString(string(rune('a' + i)))
+			sb.WriteString(string(intconv.To[rune]('a' + i)))
 		}
 	}
 	return sb.String()

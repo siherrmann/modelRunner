@@ -1,6 +1,10 @@
 package store
 
-import "unsafe"
+import (
+	"unsafe"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+)
 
 // vocab.go (W3.5): the vocabulary of a structure in a compact form. The Go map[string]uint32 + []string it replaces cost ~100 bytes per word (two string
 // headers, map buckets, one allocation per word); here a word is 16 bytes of index + its bytes in one arena + 8 bytes of hash slots. The vocabulary is
@@ -41,7 +45,7 @@ func (v *vocabulary) word(id uint32) string {
 	if n == 0 {
 		return ""
 	}
-	return unsafe.String(&v.arena[v.start[id]], int(n))
+	return unsafe.String(&v.arena[v.start[id]], int(n)) // #nosec G103 -- the arena is append only, a word is never overwritten
 }
 
 func (v *vocabulary) eq(id uint32, s string) bool {
@@ -57,7 +61,7 @@ func (v *vocabulary) lookup(s string) (uint32, bool) {
 	if s == "" {
 		return 0, false
 	}
-	mask := uint64(len(v.slots) - 1)
+	mask := intconv.To[uint64](len(v.slots) - 1)
 	for i := vocabHash(s) & mask; ; i = (i + 1) & mask {
 		switch e := v.slots[i]; e {
 		case 0:
@@ -81,9 +85,9 @@ func (v *vocabulary) intern(s string) (id uint32, added bool) {
 
 // append adds s under the next id without looking it up (the caller knows it is absent, or that the empty string stands for a blanked word).
 func (v *vocabulary) append(s string) uint32 {
-	id := uint32(len(v.start))
-	v.start = append(v.start, uint32(len(v.arena)))
-	v.size = append(v.size, uint32(len(s)))
+	id := intconv.To[uint32](len(v.start))
+	v.start = append(v.start, intconv.To[uint32](len(v.arena)))
+	v.size = append(v.size, intconv.To[uint32](len(s)))
 	v.arena = append(v.arena, s...)
 	if s != "" {
 		v.live++
@@ -96,7 +100,7 @@ func (v *vocabulary) insert(id uint32, s string) {
 	if (v.used+1)*2 > len(v.slots) {
 		v.rehash()
 	}
-	mask := uint64(len(v.slots) - 1)
+	mask := intconv.To[uint64](len(v.slots) - 1)
 	for i := vocabHash(s) & mask; ; i = (i + 1) & mask {
 		if e := v.slots[i]; e == 0 || e == tomb {
 			if e == 0 {
@@ -115,7 +119,7 @@ func (v *vocabulary) rehash() {
 	}
 	v.slots = make([]uint32, size)
 	v.used = 0
-	mask := uint64(size - 1)
+	mask := intconv.To[uint64](size - 1)
 	for id := range v.start {
 		if v.size[id] == 0 {
 			continue
@@ -136,8 +140,8 @@ func (v *vocabulary) set(id uint32, s string) {
 	if old := v.word(id); old != "" {
 		v.remove(id, old)
 	}
-	v.start[id] = uint32(len(v.arena))
-	v.size[id] = uint32(len(s))
+	v.start[id] = intconv.To[uint32](len(v.arena))
+	v.size[id] = intconv.To[uint32](len(s))
 	v.arena = append(v.arena, s...)
 	if s != "" {
 		v.live++
@@ -154,7 +158,7 @@ func (v *vocabulary) blank(id uint32) {
 }
 
 func (v *vocabulary) remove(id uint32, s string) {
-	mask := uint64(len(v.slots) - 1)
+	mask := intconv.To[uint64](len(v.slots) - 1)
 	for i := vocabHash(s) & mask; ; i = (i + 1) & mask {
 		switch e := v.slots[i]; e {
 		case 0:

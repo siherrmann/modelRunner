@@ -3,6 +3,7 @@ package worker
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -68,7 +69,7 @@ func (p *TracePool) state() poolState {
 // Refresh reads the records after the training watermark into the pool and advances the watermark. It returns how many tool traces were added and whether
 // the pool had to be rebuilt (the log was rewritten by a rollback).
 func (p *TracePool) Refresh() (added int, rebuilt bool, err error) {
-	if err = os.MkdirAll(p.Dir, 0o755); err != nil {
+	if err = os.MkdirAll(p.Dir, 0o750); err != nil {
 		return
 	}
 	mark := p.Log.Watermark(store.WatermarkTraining)
@@ -98,27 +99,21 @@ func (p *TracePool) Refresh() (added int, rebuilt bool, err error) {
 		return
 	}
 	if len(lines) > 0 {
-		f, ferr := os.OpenFile(p.path(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		f, ferr := os.OpenFile(p.path(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if ferr != nil {
 			return added, rebuilt, ferr
 		}
 		w := bufio.NewWriter(f)
 		for _, l := range lines {
 			b, _ := json.Marshal(l)
-			w.Write(b)
-			w.WriteByte('\n')
+			_, _ = w.Write(append(b, '\n')) // Flush returns the first error
 		}
-		if err = w.Flush(); err == nil {
-			err = f.Close()
-		} else {
-			f.Close()
-		}
-		if err != nil {
+		if err = errors.Join(w.Flush(), f.Close()); err != nil {
 			return
 		}
 	}
 	b, _ := json.Marshal(st)
-	if err = os.WriteFile(p.spath(), b, 0o644); err != nil {
+	if err = os.WriteFile(p.spath(), b, 0o600); err != nil {
 		return
 	}
 	err = p.Log.SetWatermark(store.WatermarkTraining, next)

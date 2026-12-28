@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -26,30 +27,35 @@ func main() {
 	seed := fs.Int64("seed", 1, "seed")
 	years := fs.Int("years", 3, "years")
 	ans := fs.String("answers", "", "answers jsonl")
-	fs.Parse(os.Args[2:])
+	_ = fs.Parse(os.Args[2:]) // ExitOnError
 	c := eval.GenerateDiary(*seed, *years)
 	switch os.Args[1] {
 	case "gen":
-		os.MkdirAll(*out, 0o755)
-		f, _ := os.Create(filepath.Join(*out, "entries.jsonl"))
+		if err := os.MkdirAll(*out, 0o750); err != nil { // #nosec G703 -- the user names the output directory
+			panic(err)
+		}
+		f, err := os.Create(filepath.Join(*out, "entries.jsonl")) // #nosec G703 -- the user names the output directory
+		if err != nil {
+			panic(err)
+		}
 		w := bufio.NewWriter(f)
 		for _, e := range c.Entries {
 			b, _ := json.Marshal(map[string]any{"date": e.Date.Format("2006-01-02"), "text": e.Text})
-			w.Write(b)
-			w.WriteByte('\n')
+			_, _ = w.Write(append(b, '\n')) // Flush returns the first error
 		}
-		w.Flush()
-		f.Close()
+		if err := errors.Join(w.Flush(), f.Close()); err != nil {
+			panic(err)
+		}
 		qb, err := json.MarshalIndent(c.Questions, "", " ")
 		if err != nil {
 			panic(err)
 		}
-		if err := os.WriteFile(filepath.Join(*out, "questions.json"), qb, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(*out, "questions.json"), qb, 0o600); err != nil { // #nosec G703 -- the user names the output directory
 			panic(err)
 		}
 		fmt.Printf("%d entries, %d questions -> %s\n", len(c.Entries), len(c.Questions), *out)
 	case "score":
-		f, err := os.Open(*ans)
+		f, err := os.Open(*ans) // #nosec G703 -- the user names the answer file
 		if err != nil {
 			panic(err)
 		}

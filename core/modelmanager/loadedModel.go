@@ -100,7 +100,7 @@ func (m *LoadedModel) Close() {
 		cleanups[i]()
 	}
 	if m.Pipe != nil {
-		m.Pipe.Close()
+		_ = m.Pipe.Close()
 	}
 }
 

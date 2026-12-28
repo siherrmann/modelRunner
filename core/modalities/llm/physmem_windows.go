@@ -24,7 +24,7 @@ var procGlobalMemoryStatusEx = syscall.NewLazyDLL("kernel32.dll").NewProc("Globa
 func totalPhysicalBytes() uint64 {
 	var m memoryStatusEx
 	m.length = uint32(unsafe.Sizeof(m))
-	if r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m))); r == 0 {
+	if r, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&m))); r == 0 { // #nosec G103 -- the system call takes the address of the value
 		return 0
 	}
 	return m.totalPhys

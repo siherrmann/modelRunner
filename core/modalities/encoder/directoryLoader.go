@@ -73,7 +73,7 @@ func loadTokenizerForDirectory(dir string, doLowerCaseOverride *bool) (modelToke
 	}
 
 	spmPath := filepath.Join(dir, "spm.model")
-	data, err := os.ReadFile(spmPath)
+	data, err := os.ReadFile(spmPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("encoder: no vocab.txt or spm.model found in %s", dir)
 	}
@@ -86,7 +86,7 @@ func loadTokenizerForDirectory(dir string, doLowerCaseOverride *bool) (modelToke
 
 // TODO: add comment
 func loadVocabTxt(path string) ([]string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +109,7 @@ func loadVocabTxt(path string) ([]string, error) {
 
 // TODO: add comment
 func readDoLowerCase(path string) (bool, bool) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return false, false
 	}

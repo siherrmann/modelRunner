@@ -27,7 +27,7 @@ func num(v float64) *float64 { return &v }
 
 // buildQuestions asks only about days the diary covers.
 func buildQuestions(c *Diary) []DiaryQuestion {
-	r := rand.New(rand.NewSource(99))
+	r := rand.New(rand.NewSource(99)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var qs []DiaryQuestion
 	add := func(q DiaryQuestion) { q.ID = fmt.Sprintf("q%03d", len(qs)+1); qs = append(qs, q) }
 	// point lookups (explicit ratings)
@@ -207,7 +207,7 @@ func ScoreDiary(c *Diary, answers map[string]string) DiaryReport {
 // HistoryQuestions is the question set of the overview suite's history part: point questions (the rating on a random date), counts, monthly averages (two
 // months, or all twelve), the lowest month and the pattern question. Truth is computed from the generated diary; the seed of the selection is fixed (77).
 func HistoryQuestions(c *Diary, points int, allMonths bool) []DiaryQuestion {
-	r := rand.New(rand.NewSource(77))
+	r := rand.New(rand.NewSource(77)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var qs []DiaryQuestion
 	add := func(q DiaryQuestion) { q.ID = fmt.Sprintf("d%02d", len(qs)+1); qs = append(qs, q) }
 	n := 0

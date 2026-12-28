@@ -11,6 +11,7 @@ import (
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // expertSource is a checkpoint seen as routed experts. Whatever tensors it keeps them in, every expert consists of the same parts, and the store
@@ -128,8 +129,10 @@ func expertStacks(ex formats.LayerWeightExtractor, l, experts int, gateless bool
 	add := func(role string, first, count int) bool {
 		name := fmt.Sprintf("blk.%d.%s.weight", l, role)
 		info, found := ex.GetTensorInfo(name)
-		if found = found && len(info.Dims) == 3; found {
-			stacks = append(stacks, expertStack{name, info, expertPart{first, count, info.Type, int64(info.SizeInBytes) / int64(max(1, experts))}})
+		_, err := formats.CheckShape(info.Dims)
+		size, fits := intconv.Try[int64](info.SizeInBytes)
+		if found = found && len(info.Dims) == 3 && err == nil && fits; found {
+			stacks = append(stacks, expertStack{name, info, expertPart{first, count, info.Type, size / int64(max(1, experts))}})
 		}
 		return found
 	}
@@ -154,7 +157,7 @@ func (c *stackSource) layout(l int) (expertLayout, error) {
 		return expertLayout{}, errors.New("routed expert tensors (ffn_{gate,up,down}_exps.weight or ffn_{gate_up,down}_exps.weight) are missing")
 	}
 	first, down := stacks[0], stacks[len(stacks)-1]
-	y := expertLayout{hidden: int(first.info.Dims[0]), ff: int(down.info.Dims[0]), gateless: c.gateless}
+	y := expertLayout{hidden: intconv.To[int](first.info.Dims[0]), ff: intconv.To[int](down.info.Dims[0]), gateless: c.gateless}
 	rows := y.ff * first.count // of the first stack
 	if c.gateless {
 		rows = y.ff
@@ -165,10 +168,10 @@ func (c *stackSource) layout(l int) (expertLayout, error) {
 		if s.first == 2 {
 			want = [3]int{y.ff, y.hidden, c.experts}
 		}
-		if got := [3]int{int(s.info.Dims[0]), int(s.info.Dims[1]), int(s.info.Dims[2])}; got != want || (s.first < 2 && s.typ != first.typ) {
+		if got := [3]int{intconv.To[int](s.info.Dims[0]), intconv.To[int](s.info.Dims[1]), intconv.To[int](s.info.Dims[2])}; got != want || (s.first < 2 && s.typ != first.typ) {
 			return expertLayout{}, fmt.Errorf("expert tensors do not fit together: %s is %v of type %d, want %v", s.name, got, s.typ, want)
 		}
-		if n := int64(s.info.SizeInBytes); n != s.size*int64(c.experts) || (c.reader == nil && int64(len(s.info.Data)) != n) {
+		if n := intconv.To[int64](s.info.SizeInBytes); n != s.size*int64(c.experts) || (c.reader == nil && int64(len(s.info.Data)) != n) {
 			return expertLayout{}, fmt.Errorf("%s has %d bytes (%d in memory), which are not %d experts", s.name, n, len(s.info.Data), c.experts)
 		}
 	}

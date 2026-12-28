@@ -60,7 +60,7 @@ func (noEvidenceSuite) Setup(ctx context.Context, env *Env) (Fixture, error) {
 		all.WriteByte('\n')
 	}
 	corpus := all.String()
-	rng := rand.New(rand.NewSource(env.Opts.Seed + 9100))
+	rng := rand.New(rand.NewSource(env.Opts.Seed + 9100)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	used := map[string]bool{}
 	fake := func(parts int) string {
 		for {
@@ -128,7 +128,7 @@ func (noEvidenceSuite) Run(ctx context.Context, env *Env, fx Fixture) (*Result, 
 		}
 		if a.ing {
 			if _, err := e.IngestGlobal(ctx, d.docs); err != nil {
-				e.Close()
+				_ = e.Close()
 				return res, err
 			}
 		}
@@ -136,7 +136,7 @@ func (noEvidenceSuite) Run(ctx context.Context, env *Env, fx Fixture) (*Result, 
 		for _, q := range d.qs {
 			ans, r, err := askAnswer(ctx, e, "q", q.Text, env.Opts.AnsNew, nil)
 			if err != nil {
-				e.Close()
+				_ = e.Close()
 				return res, err
 			}
 			ab := abstains(ans)
@@ -145,7 +145,7 @@ func (noEvidenceSuite) Run(ctx context.Context, env *Env, fx Fixture) (*Result, 
 			row := map[string]any{"arm": a.name, "id": q.ID, "kind": q.Kind, "idk": ab, "invented": !ab && ans != "", "answer": trunc(ans, 200), "ttft_ms": ms(r.TTFT)}
 			res.Row(row)
 		}
-		e.Close()
+		_ = e.Close()
 		res.AddRate("noevidence.invented."+a.name, countTrue(inv[a.name]), len(inv[a.name]))
 		res.AddRate("noevidence.idk."+a.name, countTrue(idk[a.name]), len(idk[a.name]))
 		res.Print("== %s: invented %d/%d, \"don't know\" %d/%d\n", a.name, countTrue(inv[a.name]), len(inv[a.name]), countTrue(idk[a.name]), len(idk[a.name]))

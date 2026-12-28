@@ -7,6 +7,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // PixtralVisionConfig is the shape of a Pixtral tower with the patch merger of Mistral 3 and later.
@@ -87,7 +88,7 @@ func LoadPixtralVisionWeights(g *gpuer.Gpuer, cfg PixtralVisionConfig, provider 
 			return nil
 		}
 		_, _, shape, _, ok := core.RawTensor(provider, name)
-		if !ok || len(shape) != 2 || shape[0] != uint64(in) || shape[1] != uint64(out) {
+		if !ok || len(shape) != 2 || shape[0] != intconv.To[uint64](in) || shape[1] != intconv.To[uint64](out) {
 			return keep(nil, fmt.Errorf("shape %v, want [%d %d]", shape, in, out), name)
 		}
 		p, e := core.UploadMatMulWeight(g, provider, name)

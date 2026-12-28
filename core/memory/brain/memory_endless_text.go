@@ -60,12 +60,12 @@ func OpenEndlessText(mr *llm.ModelRunner, cfg EndlessConfig) (*Endless, error) {
 	e.RecallText, e.RecallSummaries, e.Orientation = cfg.RecallText, cfg.RecallSummaries, cfg.Orientation
 	e.NoThink = cfg.NoThink
 	if err := e.initRollback(); err != nil { // finishes a rollback that a crash interrupted
-		mgr.Close()
+		_ = mgr.Close()
 		return nil, err
 	}
 	if cfg.Struct {
 		if err := e.ensureStruct(); err != nil {
-			mgr.Close()
+			_ = mgr.Close()
 			return nil, err
 		}
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/gpuer/core/graph"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // PageBytes is the page size of the layout experiments (64 KiB, design 3.5).
@@ -47,7 +48,7 @@ func NewScenario(c *Corpus, hand *graph.Graph, interleave, queries int, seed int
 	for v := 0; v < n; v++ {
 		old := sc.old(int32(v))
 		sc.Text[v] = c.Text[old]
-		sc.Size[v] = 16 + uint32(sc.WG.Deg(int32(v)))*8 + c.Text[old]
+		sc.Size[v] = 16 + intconv.To[uint32](sc.WG.Deg(int32(v)))*8 + c.Text[old]
 	}
 	wo := page.DefaultWorkload(queries)
 	if interleave > 0 {
@@ -95,7 +96,7 @@ func (sc *Scenario) Relabel(g *graph.Graph) *graph.Graph {
 // interleavePerm is pagebench_emergent.interleaveReal's arrival: k sources active at once, bursts of ~6 units.
 func interleavePerm(c *Corpus, k int, seed int64) []int32 {
 	n := c.N()
-	rng := rand.New(rand.NewSource(seed + 99))
+	rng := rand.New(rand.NewSource(seed + 99)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	byFile := map[int32][]int32{}
 	var files []int32
 	for v := 0; v < n; v++ {

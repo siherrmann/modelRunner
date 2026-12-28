@@ -141,7 +141,7 @@ func (ms *Memories) Person(user string) *Memory {
 	pm, ok := ms.persons[user]
 	if !ok {
 		pm = &Memory{PID: PersonID(user), Kind: models.User, Dir: UserStateDir(ms.root, user), Stream: &Stream{}, ms: ms}
-		_ = os.MkdirAll(pm.Dir, 0o755) // the side files (summaries, titles) and the outcome log live here
+		_ = os.MkdirAll(pm.Dir, 0o750) // the side files (summaries, titles) and the outcome log live here
 		ms.persons[user] = pm
 	}
 	return pm

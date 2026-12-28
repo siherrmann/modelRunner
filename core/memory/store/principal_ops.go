@@ -202,7 +202,7 @@ func (m *Manager) PrincipalDir(pid string) (string, error) {
 		return "", err
 	}
 	d := PrincipalDirOf(m.root, pid)
-	return d, os.MkdirAll(d, 0o755)
+	return d, os.MkdirAll(d, 0o750)
 }
 
 // Scope returns a principal's scope for administrative use inside the process (rollback, stats, offline tools); request paths go

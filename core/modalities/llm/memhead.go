@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // memhead.go (W13): the model side of the memory head (backend.MemoryHead). The head itself (gpuer/core/memhead) lives below llm; llm only
@@ -53,7 +54,7 @@ func (mr *ModelRunner) prefillSinkTile(driverCtx backend.DriverContext, eng back
 	if mr.finalNormPtr == nil && mr.hadamard == nil { // the stack ends in the head input
 		return deliverSink(driverCtx, hidden, rows, T, lo, embDim, pos, tok, sink)
 	}
-	prog, err := progs.GetOr(headProgKey{hidden: hidden.Uintptr() + uintptr(backend.PtrOffsetBytes(hidden)), rows: rows, part: headSink}, func() (*backend.Program, error) {
+	prog, err := progs.GetOr(headProgKey{hidden: hidden.Uintptr() + intconv.Wrap[uintptr](backend.PtrOffsetBytes(hidden)), rows: rows, part: headSink}, func() (*backend.Program, error) {
 		r := backend.NewRec(eng, driverCtx)
 		norm := r.Buf(int64(rows) * int64(embDim) * 4) // the first slot: sinkNormSlot
 		if mr.finalNormPtr != nil {

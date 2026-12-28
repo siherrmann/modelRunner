@@ -11,6 +11,7 @@ import (
 
 	"github.com/siherrmann/gpuer/core/vec"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -61,7 +62,7 @@ func encUnitRec(u *models.Unit, birth models.Epoch) []byte {
 	e.uv(uint64(len(u.Blocks)))
 	for i, b := range u.Blocks {
 		e.uv(b)
-		e.uv(uint64(u.BlockOff[i]))
+		e.uv(intconv.Wrap[uint64](u.BlockOff[i]))
 	}
 	e.str(u.Text)
 	return e.b
@@ -78,23 +79,23 @@ func decUnitRec(id int32, b []byte, dim int) (*models.Unit, models.Epoch, error)
 	d := newDec(b[1+4*dim:])
 	birth := models.Epoch(d.uv())
 	u.Start, u.End = int(d.sv()), int(d.sv())
-	if k := int(d.uv()); k > 0 && k <= len(b) {
+	if k := d.int(); k > 0 && k <= len(b) {
 		u.Rare = make([]uint32, k)
 		for i := range u.Rare {
-			u.Rare[i] = uint32(d.uv())
+			u.Rare[i] = d.u32()
 		}
 	}
-	if k := int(d.uv()); k > 0 && k <= len(b) {
+	if k := d.int(); k > 0 && k <= len(b) {
 		u.Words = make([]uint32, k)
 		for i := range u.Words {
-			u.Words[i] = uint32(d.uv())
+			u.Words[i] = d.u32()
 		}
 	}
-	if k := int(d.uv()); k > 0 && k <= len(b) {
+	if k := d.int(); k > 0 && k <= len(b) {
 		u.Blocks, u.BlockOff = make([]uint64, k), make([]int32, k)
 		for i := range u.Blocks {
 			u.Blocks[i] = d.uv()
-			u.BlockOff[i] = int32(d.uv())
+			u.BlockOff[i] = d.i32()
 		}
 	}
 	u.Text = d.str()
@@ -109,7 +110,7 @@ func encRow(to []int32, x []float32, c int) []byte {
 	var e enc
 	e.uv(uint64(len(to)))
 	for i, t := range to {
-		e.uv(uint64(uint32(t)))
+		e.uv(uint64(intconv.Wrap[uint32](t)))
 		var mask byte
 		for k := 0; k < c; k++ {
 			if x[i*c+k] != 0 {
@@ -128,14 +129,14 @@ func encRow(to []int32, x []float32, c int) []byte {
 
 func decRow(b []byte, c int) ([]int32, []float32, error) {
 	d := newDec(b)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(b) {
 		return nil, nil, errShort
 	}
 	to := make([]int32, n)
 	x := make([]float32, n*c)
 	for i := range to {
-		to[i] = int32(uint32(d.uv()))
+		to[i] = d.tok()
 		mask := d.u8()
 		for k := 0; k < c; k++ {
 			if mask>>k&1 == 1 {
@@ -151,7 +152,7 @@ func encIDs(ids []int32) []byte {
 	var e enc
 	prev := int32(0)
 	for _, id := range ids {
-		e.uv(uint64(id - prev))
+		e.uv(intconv.Wrap[uint64](id - prev))
 		prev = id
 	}
 	return e.b
@@ -161,7 +162,7 @@ func decIDs(b []byte, out []int32) []int32 {
 	d := newDec(b)
 	prev := int32(0)
 	for !d.done() {
-		prev += int32(d.uv())
+		prev += d.i32()
 		if d.err != nil {
 			break
 		}
@@ -250,7 +251,7 @@ func (d *unitDisk) unit(id int32) (*models.Unit, error) {
 	buf := pageBufs.Get().(*[]byte)
 	defer pageBufs.Put(buf)
 	UnitPageReads.Add(1)
-	rec, err := r.pr.Get(int32(int64(id)-r.lo), *buf)
+	rec, err := r.pr.Get(intconv.To[int32](int64(id)-r.lo), *buf)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %d (%v)", errNoUnit, id, err)
 	}
@@ -285,7 +286,7 @@ func (d *unitDisk) eachUnit(f func(u *models.Unit) bool) error {
 			var ferr error
 			cont := true
 			eachRecord(*buf, func(node int32, rec []byte) bool {
-				u, _, err := decUnitRec(int32(r.lo+int64(node)), rec, d.dim)
+				u, _, err := decUnitRec(intconv.To[int32](r.lo+int64(node)), rec, d.dim)
 				if err != nil {
 					ferr = err
 					return false
@@ -387,7 +388,7 @@ func (d *unitDisk) eachCent(sel map[pageRef]struct{}, f func(id int32, kind byte
 				for k := range cent {
 					cent[k] = math.Float32frombits(binary.LittleEndian.Uint32(rec[1+4*k:]))
 				}
-				f(int32(r.lo+int64(node)), rec[0], cent)
+				f(intconv.To[int32](r.lo+int64(node)), rec[0], cent)
 				return true
 			})
 		}
@@ -398,7 +399,7 @@ func (d *unitDisk) eachCent(sel map[pageRef]struct{}, f func(id int32, kind byte
 
 // LoadRow implements affinity.Backing: the newest run that has a row of u.
 func (d *unitDisk) LoadRow(u int32) ([]int32, []float32, bool) {
-	key := key32(uint32(u))
+	key := key32(intconv.Wrap[uint32](u))
 	for i := len(d.str) - 1; i >= 0; i-- {
 		rr, err := d.str[i].sorted(fEdges)
 		if err != nil || rr == nil {
@@ -481,7 +482,7 @@ func (d *unitDisk) eachRow(f func(u int32, to []int32, x []float32) bool) error 
 			if !ok {
 				break
 			}
-			u := int32(unkey32(k))
+			u := intconv.Wrap[int32](unkey32(k))
 			if _, dup := seen[u]; dup {
 				continue
 			}

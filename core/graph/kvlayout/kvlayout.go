@@ -17,6 +17,8 @@
 // sides or writes land in the wrong layer's region.
 package kvlayout
 
+import "github.com/siherrmann/modelrunner/core/intconv"
+
 // Spec describes how one model's KV cache should be laid out.
 //
 // The zero value is not useful: Slots, NumLayers and (unless the *For
@@ -233,10 +235,10 @@ func (l Layout) VOffset(layer int) uint64 {
 
 // TODO: add comment
 func (l Layout) BytesFP32() int64 {
-	return int64(l.TotalFloats) * 4
+	return intconv.To[int64](l.TotalFloats) * 4
 }
 
 // TODO: add comment
 func (l Layout) PerSeqBytesFP32() int64 {
-	return int64(l.PerSeqFloats) * 4
+	return intconv.To[int64](l.PerSeqFloats) * 4
 }

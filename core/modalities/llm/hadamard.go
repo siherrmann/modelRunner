@@ -8,6 +8,7 @@ import (
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Hadamard-folded checkpoints (Prism ternary Bonsai). The GGUF metadata "prism.hadamard.*" says every
@@ -40,7 +41,7 @@ func loadHadamardRuntime(reader *gguf.Reader, drv backend.GPUDriver, embDim int)
 	offs := make(map[int]uint32, len(h.Widths))
 	for off, i := uint32(0), 0; i < len(h.Widths); i++ {
 		offs[h.Widths[i]] = off
-		off += uint32(h.Widths[i])
+		off += intconv.To[uint32](h.Widths[i])
 	}
 	if _, ok := offs[embDim]; !ok {
 		return nil, fmt.Errorf("hadamard: no sign vector for the embedding width %d", embDim)
@@ -78,7 +79,7 @@ func newHadamardRuntime(h *formats.Hadamard, drv backend.GPUDriver) (*hadamardRu
 	var signs []float32
 	offs := make(map[int]uint32, len(h.Widths))
 	for _, w := range h.Widths {
-		offs[w] = uint32(len(signs))
+		offs[w] = intconv.To[uint32](len(signs))
 		signs = append(signs, h.Signs[w]...)
 	}
 	if len(signs) == 0 {
@@ -107,7 +108,7 @@ func (h *hadamardRuntime) rotation(headDim, numKHeads, numVHeads int) *blocks.Ac
 			rep = numVHeads / numKHeads
 		}
 		if rep > 1 {
-			r.GroupedV = uint32(headDim) | uint32(numKHeads)<<12 | uint32(rep)<<22
+			r.GroupedV = intconv.To[uint32](headDim) | intconv.To[uint32](numKHeads)<<12 | uint32(rep)<<22
 		} else {
 			r.GroupedV = 0
 		}
@@ -136,9 +137,9 @@ func (h *hadamardRuntime) record(r *backend.Rec, in, out backend.Slot, rows, wid
 	signs := h.signs.Offset(signsOff, int64(width)*4)
 	block := h.rot.Block
 	r.Call("DispatchKernel", "hadamard_transform_kernel",
-		[3]uint32{uint32(width / block), uint32(rows), 1}, [3]uint32{256, 1, 1},
+		[3]uint32{intconv.To[uint32](width / block), intconv.To[uint32](rows), 1}, [3]uint32{256, 1, 1},
 		[]backend.Slot{in, out, r.Ext(signs)},
-		[]any{uint32(rows), uint32(width), uint32(block), mode, uint32(0)})
+		[]any{intconv.To[uint32](rows), intconv.To[uint32](width), intconv.To[uint32](block), mode, uint32(0)})
 }
 
 // recordEmbedRows appends the token-embedding lookup of seqLen rows (plus, for a checkpoint whose embedding is stored

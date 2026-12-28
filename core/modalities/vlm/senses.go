@@ -155,7 +155,7 @@ func openProjector(path string, mr *llm.ModelRunner) (out senses, err error) {
 
 // openCheckpoint is openSenses for a Hugging Face checkpoint directory.
 func openCheckpoint(dir string, mr *llm.ModelRunner) (out senses, err error) {
-	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
+	data, err := os.ReadFile(filepath.Join(dir, "config.json")) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return out, err
 	}

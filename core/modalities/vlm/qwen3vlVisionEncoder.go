@@ -9,6 +9,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
 )
 
@@ -74,7 +75,7 @@ func (v *Qwen3VLVisionEncoder) build(img *mediaimage.PatchedImage) (*prog.Compil
 	}
 	order := make([]int32, n) // where each patch lies in the resized position table, which is stored column by column
 	for i := range order {
-		order[i] = place.WPos[i]*int32(h) + place.HPos[i]
+		order[i] = place.WPos[i]*intconv.To[int32](h) + place.HPos[i]
 	}
 
 	p := prog.NewPlan(v.g.Engine, core.GPUContext{Driver: v.g.Driver}.DriverContext())
@@ -128,7 +129,7 @@ func (v *Qwen3VLVisionEncoder) build(img *mediaimage.PatchedImage) (*prog.Compil
 	}
 	for dst, data := range map[backend.DevicePtr][]byte{
 		rowMix: core.Float32ToBytes(resizeWeights(h, g)), colMix: core.Float32ToBytes(resizeWeights(gw, g)),
-		dOrder: i32Bytes(order), hPos: i32Bytes(place.HPos), wPos: i32Bytes(place.WPos), segment: i32Bytes([]int32{0, int32(n)}),
+		dOrder: i32Bytes(order), hPos: i32Bytes(place.HPos), wPos: i32Bytes(place.WPos), segment: i32Bytes([]int32{0, intconv.To[int32](n)}),
 	} {
 		if err := v.g.Driver.MemcpyH2D(c.Ptr(dst), data); err != nil {
 			c.Release()

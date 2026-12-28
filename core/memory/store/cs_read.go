@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -139,7 +140,7 @@ func (v *csView) runTokens(id models.BlockID, pc *pageCache) ([]int32, error) {
 		if pr == nil {
 			continue
 		}
-		node := int32(uint64(id) - rs.meta.MinBlock)
+		node := intconv.To[int32](uint64(id) - rs.meta.MinBlock)
 		if int64(node) >= pr.Nodes {
 			continue
 		}
@@ -185,14 +186,14 @@ func decTokens(rec []byte) ([]int32, error) {
 	d := newDec(rec)
 	out := make([]int32, 0, 128)
 	for !d.done() {
-		out = append(out, int32(uint32(d.uv())))
+		out = append(out, d.tok())
 	}
 	return out, d.err
 }
 
 // postings returns the postings of term that are live at the view's epoch, in block id order.
 func (v *csView) postings(term int32) (ids []models.BlockID, tfs []uint16, err error) {
-	key := key32(uint32(term))
+	key := key32(intconv.Wrap[uint32](term))
 	for _, rs := range v.g.runs {
 		rr, e := rs.sorted(fPost)
 		if e != nil {

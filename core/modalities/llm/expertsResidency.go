@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"unsafe"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 // expertResidency keeps the most used experts of every layer in VRAM, and the next ones in host memory. The router counts on the device how often it
@@ -53,7 +55,7 @@ func (r *expertResidency) refresh() error {
 	if err := s.driver.SynchronizeDevice(); err != nil {
 		return fmt.Errorf("expert residency: %w", err)
 	}
-	if err := s.driver.MemcpyD2H(unsafe.Slice((*byte)(unsafe.Pointer(&r.cur[0])), len(r.cur)*4), s.usage); err != nil {
+	if err := s.driver.MemcpyD2H(membytes.Of(r.cur), s.usage); err != nil {
 		return fmt.Errorf("expert residency: reading the counters: %w", err)
 	}
 	rows := r.count()
@@ -102,7 +104,7 @@ func (r *expertResidency) count() int {
 			}
 		}
 	}
-	rows := int(uses / uint64(s.visits*s.topK))
+	rows := intconv.To[int](uses / intconv.To[uint64](s.visits*s.topK))
 	weight := min(1, expertPromptRows/float32(max(1, rows)))
 	for i, n := range r.cur {
 		r.score[i] = r.score[i]*expertScoreDecay + weight*float32(n-r.prev[i])
@@ -208,8 +210,8 @@ func (mr *ModelRunner) ExpertStats() (ExpertStats, bool) {
 	if s.stage != nil {
 		st.HostBytes += int64(len(s.stage.host.bytes))
 	}
-	st.DecodeFileBytes = int64(r.fetched-r.decodeFetched) * s.meanUnitBytes()
-	st.DecodeHostBytes = int64(r.decodeMisses) * s.meanUnitBytes()
+	st.DecodeFileBytes = intconv.To[int64](r.fetched-r.decodeFetched) * s.meanUnitBytes()
+	st.DecodeHostBytes = intconv.To[int64](r.decodeMisses) * s.meanUnitBytes()
 	return st, true
 }
 

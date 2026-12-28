@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 
 	"github.com/siherrmann/modelrunner/core/media/image"
 	"github.com/siherrmann/modelrunner/core/modalities/vlm"
@@ -44,7 +45,7 @@ func newGemma2Vision(ck *gemma2Checkpoint, drv backend.GPUDriver, eng backend.Ma
 	if !ok || len(proj.Dims) != 2 {
 		return nil, fmt.Errorf("embed: embed_vision.embedding_projection.weight missing")
 	}
-	outDim := int(proj.Dims[0]) // [out, in]
+	outDim := intconv.To[int](proj.Dims[0]) // [out, in]
 	spec := &vlm.VisionEncoderSpec{
 		HiddenDim: vc.HiddenSize, NumLayers: vc.NumLayers, NumHeads: vc.NumHeads, HeadDim: vc.HeadDim,
 		IntermediateSize: vc.IntermediateSize, PatchSize: vc.PatchSize, PoolingKernelSize: vc.PoolingKernelSize,

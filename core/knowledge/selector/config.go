@@ -15,7 +15,7 @@ func ConfigPathFor(model string) string { return model + ".attn.json" }
 
 // LoadConfig reads and checks a head configuration file.
 func LoadConfig(path string) (*Config, error) {
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) // #nosec G304 -- the profile next to the model file the caller names
 	if err != nil {
 		return nil, err
 	}
@@ -35,7 +35,7 @@ func (c *Config) Save(path string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, b, 0o644)
+	return os.WriteFile(path, b, 0o600)
 }
 
 // Validate checks what can be checked without the model: one prefill in the given order, at least one weighted head, Group 0 or 1.

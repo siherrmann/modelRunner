@@ -3,6 +3,7 @@ package device
 import (
 	"math"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
@@ -48,12 +49,12 @@ func (o *devAdamW) ScaleClip(params []*ops.Param, scale float32, max float64) fl
 		}
 		n := p.G.Size()
 		if scale != 1 {
-			must(s.Launch("scale_kernel", [3]int{grid1D(n), 1, 1}, [3]int{256, 1, 1}, p.G, p.G, int32(n), scale))
+			must(s.Launch("scale_kernel", [3]int{grid1D(n), 1, 1}, [3]int{256, 1, 1}, p.G, p.G, intconv.To[int32](n), scale))
 			s.MarkWritten(p.G)
 		}
 		nb := (n + 1023) / 1024
 		part := s.Alloc(nb)
-		must(s.Launch("sumsq_partial_kernel", [3]int{nb, 1, 1}, [3]int{256, 1, 1}, p.G, part, int32(n)))
+		must(s.Launch("sumsq_partial_kernel", [3]int{nb, 1, 1}, [3]int{256, 1, 1}, p.G, part, intconv.To[int32](n)))
 		partials = append(partials, part)
 	}
 	for _, part := range partials {
@@ -70,7 +71,7 @@ func (o *devAdamW) ScaleClip(params []*ops.Param, scale float32, max float64) fl
 				continue
 			}
 			n := p.G.Size()
-			must(s.Launch("scale_kernel", [3]int{grid1D(n), 1, 1}, [3]int{256, 1, 1}, p.G, p.G, int32(n), f))
+			must(s.Launch("scale_kernel", [3]int{grid1D(n), 1, 1}, [3]int{256, 1, 1}, p.G, p.G, intconv.To[int32](n), f))
 			s.MarkWritten(p.G)
 		}
 	}
@@ -87,7 +88,7 @@ func (o *devAdamW) Step(params []*ops.Param, lr float64) {
 		}
 		m, v := o.moments(p)
 		n := p.W.Size()
-		must(o.s.Launch("adamw_step_kernel", [3]int{grid1D(n), 1, 1}, [3]int{256, 1, 1}, p.W, p.G, m, v, int32(n),
+		must(o.s.Launch("adamw_step_kernel", [3]int{grid1D(n), 1, 1}, [3]int{256, 1, 1}, p.W, p.G, m, v, intconv.To[int32](n),
 			float32(lr), float32(o.beta1), float32(o.beta2), float32(o.eps), float32(o.wd), bc1, bc2))
 		o.s.MarkWritten(p.W)
 	}

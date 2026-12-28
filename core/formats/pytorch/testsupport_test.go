@@ -20,7 +20,7 @@ func writeTestZip(t *testing.T, members []zipMember) string {
 	require.NoError(t, err)
 	zw := zip.NewWriter(zf)
 	for _, m := range members {
-		w, err := zw.Create(m.name)
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: m.name})
 		require.NoError(t, err)
 		_, err = w.Write(m.data)
 		require.NoError(t, err)

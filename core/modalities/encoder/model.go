@@ -10,6 +10,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // modelTokenizer is what LoadedModel needs from a tokenizer -- satisfied by
@@ -144,7 +145,7 @@ func Load(ctx backend.DriverContext, eng backend.MathEngine, extractor formats.L
 			np := prog.NewPlan(eng, ctx)
 			np.Call("LayerNorm", dRel, dNormW, dNormB, dNormed, relRows, hiddenDim, embLayout.LayerNormEPS)
 			if err := np.RunOnce(); err != nil {
-				ctx.Driver.Free(dNormed)
+				_ = ctx.Driver.Free(dNormed)
 				return nil, fmt.Errorf("encoder: Load: rel_embeddings LayerNorm: %w", err)
 			}
 			m.dRelEmbeddingsNormed = dNormed
@@ -165,10 +166,10 @@ func Load(ctx backend.DriverContext, eng backend.MathEngine, extractor formats.L
 func i32ToBytes(s []int32) []byte {
 	out := make([]byte, len(s)*4)
 	for i, v := range s {
-		u := uint32(v)
-		out[i*4+0] = byte(u)
-		out[i*4+1] = byte(u >> 8)
-		out[i*4+2] = byte(u >> 16)
+		u := intconv.Wrap[uint32](v)
+		out[i*4+0] = intconv.Wrap[byte](u)
+		out[i*4+1] = intconv.Wrap[byte](u >> 8)
+		out[i*4+2] = intconv.Wrap[byte](u >> 16)
 		out[i*4+3] = byte(u >> 24)
 	}
 	return out
@@ -178,9 +179,9 @@ func f32SliceToBytes(s []float32) []byte {
 	out := make([]byte, len(s)*4)
 	for i, v := range s {
 		u := math.Float32bits(v)
-		out[i*4+0] = byte(u)
-		out[i*4+1] = byte(u >> 8)
-		out[i*4+2] = byte(u >> 16)
+		out[i*4+0] = intconv.Wrap[byte](u)
+		out[i*4+1] = intconv.Wrap[byte](u >> 8)
+		out[i*4+2] = intconv.Wrap[byte](u >> 16)
 		out[i*4+3] = byte(u >> 24)
 	}
 	return out
@@ -326,7 +327,7 @@ func (m *LoadedModel) CLSHiddenDevice(tokenIDs, tokenTypeIDs []int32) (backend.D
 		return nil, err
 	}
 	if err := SelectCLS(m.ctx, dHidden, dCLS, hiddenDim); err != nil {
-		m.driver.Free(dCLS)
+		_ = m.driver.Free(dCLS)
 		return nil, fmt.Errorf("encoder: CLSHiddenDevice: %w", err)
 	}
 	return dCLS, nil
@@ -356,7 +357,7 @@ func (m *LoadedModel) PoolerDevice(dCLSHidden backend.DevicePtr) (backend.Device
 		p.Call("SoftCap", out, out, float32(1.0), hiddenDim) // tanh
 		c, err := p.Build()
 		if err != nil {
-			m.driver.Free(dCLSHidden)
+			_ = m.driver.Free(dCLSHidden)
 			return nil, fmt.Errorf("encoder: PoolerDevice: %w", err)
 		}
 		c.Aux = [2]backend.DevicePtr{in, out}
@@ -364,7 +365,7 @@ func (m *LoadedModel) PoolerDevice(dCLSHidden backend.DevicePtr) (backend.Device
 	}
 	io := m.pooler.Aux.([2]backend.DevicePtr)
 	err := m.driver.MemcpyD2D(m.pooler.Ptr(io[0]), 0, dCLSHidden, 0, bytes)
-	m.driver.Free(dCLSHidden)
+	_ = m.driver.Free(dCLSHidden)
 	if err != nil {
 		return nil, fmt.Errorf("encoder: PoolerDevice: %w", err)
 	}
@@ -376,7 +377,7 @@ func (m *LoadedModel) PoolerDevice(dCLSHidden backend.DevicePtr) (backend.Device
 		return nil, err
 	}
 	if err := m.driver.MemcpyD2D(dOut, 0, m.pooler.Ptr(io[1]), 0, bytes); err != nil {
-		m.driver.Free(dOut)
+		_ = m.driver.Free(dOut)
 		return nil, fmt.Errorf("encoder: PoolerDevice: %w", err)
 	}
 	return dOut, nil
@@ -404,7 +405,7 @@ func (m *LoadedModel) runForward(tokenIDs32, typeIDs32 []int32) (backend.DeviceP
 		return nil, 0, err
 	}
 	if err := m.driver.MemcpyD2D(dOut, 0, c.Ptr(aux.out), 0, bytes); err != nil {
-		m.driver.Free(dOut)
+		_ = m.driver.Free(dOut)
 		return nil, 0, err
 	}
 	return dOut, seqLen, nil
@@ -468,14 +469,14 @@ func (m *LoadedModel) Close() {
 	m.pooler = nil
 	m.mu.Unlock()
 	if m.dEmb != nil {
-		m.driver.Free(m.dEmb)
+		_ = m.driver.Free(m.dEmb)
 	}
 	for _, d := range m.dLayers {
 		if d != nil {
-			m.driver.Free(d)
+			_ = m.driver.Free(d)
 		}
 	}
 	if m.dRelEmbeddingsOwned && m.dRelEmbeddingsNormed != nil {
-		m.driver.Free(m.dRelEmbeddingsNormed)
+		_ = m.driver.Free(m.dRelEmbeddingsNormed)
 	}
 }

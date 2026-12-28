@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 	"github.com/siherrmann/modelrunner/core/memory/store"
 )
@@ -67,7 +68,7 @@ func saveAtomState(dir string, st *AtomState) error {
 		return err
 	}
 	tmp := atomStatePath(dir) + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, atomStatePath(dir))
@@ -185,7 +186,7 @@ func (f *Filler) SyncAtoms(ctx context.Context, tg AtomTarget, want []models.Sou
 				next[origin] = old
 				continue
 			}
-			ver := uint32(time.Now().Unix())
+			ver := intconv.Wrap[uint32](time.Now().Unix())
 			if old != nil {
 				rep.Replaced++
 				ver = max(ver, old.Version+1)

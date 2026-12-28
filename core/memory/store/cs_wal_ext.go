@@ -3,6 +3,7 @@ package store
 import (
 	"fmt"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -57,14 +58,14 @@ func encRefs(refs []blockRef) models.WALRawSub {
 
 func decRefs(body []byte) ([]blockRef, error) {
 	d := newDec(body)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(body) {
 		return nil, errShort
 	}
 	out := make([]blockRef, 0, n)
 	for i := 0; i < n; i++ {
-		id, ver := d.uv(), d.uv()
-		out = append(out, blockRef{models.BlockID(id), uint32(ver)})
+		id, ver := d.uv(), d.u32()
+		out = append(out, blockRef{models.BlockID(id), ver})
 	}
 	return out, d.err
 }
@@ -86,7 +87,7 @@ func encProvRaw(recs []models.ProvRec) models.WALRawSub {
 
 func decProvRaw(body []byte) ([]models.ProvRec, error) {
 	d := newDec(body)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(body) {
 		return nil, errShort
 	}
@@ -94,7 +95,7 @@ func decProvRaw(body []byte) ([]models.ProvRec, error) {
 	for i := 0; i < n; i++ {
 		var r models.ProvRec
 		r.Kind = models.ProvKind(d.u8())
-		r.Member = uint32(d.uv())
+		r.Member = d.u32()
 		r.Seq = d.uv()
 		r.Ref = models.Ref(d.uv())
 		r.TimeMs = d.sv()
@@ -119,7 +120,7 @@ func decProvVal(b []byte) (models.ProvRec, error) {
 	d := newDec(b)
 	var r models.ProvRec
 	r.Kind = models.ProvKind(d.u8())
-	r.Member = uint32(d.uv())
+	r.Member = d.u32()
 	r.Seq = d.uv()
 	r.Ref = models.Ref(d.uv())
 	r.TimeMs = d.sv()
@@ -148,20 +149,20 @@ type streamEv struct {
 
 func (v *streamEv) put(e *enc) {
 	e.u8(v.kind)
-	e.uv(uint64(v.a))
-	e.uv(uint64(v.b))
-	e.uv(uint64(v.c))
+	e.uv(intconv.Wrap[uint64](v.a))
+	e.uv(intconv.Wrap[uint64](v.b))
+	e.uv(intconv.Wrap[uint64](v.c))
 	e.uv(uint64(len(v.toks)))
 	for _, t := range v.toks {
-		e.uv(uint64(uint32(t)))
+		e.uv(uint64(intconv.Wrap[uint32](t)))
 	}
 	e.str(v.s)
 }
 
 func (v *streamEv) get(d *dec) {
 	v.kind = d.u8()
-	v.a, v.b, v.c = int64(d.uv()), int64(d.uv()), int64(d.uv())
-	n := int(d.uv())
+	v.a, v.b, v.c = intconv.Wrap[int64](d.uv()), intconv.Wrap[int64](d.uv()), intconv.Wrap[int64](d.uv())
+	n := d.int()
 	if n < 0 || n > len(d.b) {
 		d.fail()
 		return
@@ -169,7 +170,7 @@ func (v *streamEv) get(d *dec) {
 	if n > 0 {
 		v.toks = make([]int32, n)
 		for i := range v.toks {
-			v.toks[i] = int32(uint32(d.uv()))
+			v.toks[i] = d.tok()
 		}
 	}
 	v.s = d.str()
@@ -186,7 +187,7 @@ func encStream(evs []streamEv) models.WALRawSub {
 
 func decStream(body []byte) ([]streamEv, error) {
 	d := newDec(body)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(body) {
 		return nil, errShort
 	}

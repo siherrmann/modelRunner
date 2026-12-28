@@ -11,6 +11,7 @@ import (
 
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/seglog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -112,7 +113,7 @@ func (w *WAL) Append(b *models.WALBatch) (models.Epoch, models.WALPos, error) {
 	if loc.Off == 0 { // a new segment file: make its directory entry durable (the manifest may name a position inside it)
 		_ = lsm.OSFS{}.SyncDir(w.dir)
 	}
-	return w.last, models.WALPos{Seg: loc.Seg, Off: loc.Off + uint64(loc.Span(1))}, nil
+	return w.last, models.WALPos{Seg: loc.Seg, Off: loc.Off + intconv.To[uint64](loc.Span(1))}, nil
 }
 
 // Truncate deletes the sealed segments that lie completely before pos (a segment that pos reaches the end of counts as before it; call it only after the manifest that names pos is installed). It returns the
@@ -122,7 +123,7 @@ func (w *WAL) Truncate(pos models.WALPos) (int, error) {
 	defer w.mu.Unlock()
 	n := 0
 	for _, si := range w.log.Segments() {
-		if !si.Sealed || !(si.Seg < pos.Seg || (si.Seg == pos.Seg && int64(pos.Off) >= si.Size)) {
+		if !si.Sealed || !(si.Seg < pos.Seg || (si.Seg == pos.Seg && intconv.To[int64](pos.Off) >= si.Size)) {
 			continue
 		}
 		if err := w.log.CompactSegment(si.Seg, func(seglog.Record) bool { return false }, func(old, nw seglog.Loc) error { return nil }); err != nil {
@@ -160,7 +161,7 @@ func (w *WAL) Close() error {
 
 // ensureSegmentAtLeast makes sure dir holds a segment file numbered >= floor (an empty one if none does), so the log numbers its next segment above it.
 func ensureSegmentAtLeast(dir string, floor uint32) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
 	ents, err := os.ReadDir(dir)
@@ -175,12 +176,12 @@ func ensureSegmentAtLeast(dir string, floor uint32) error {
 			}
 		}
 	}
-	f, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%08d.seg", floor)), os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(dir, fmt.Sprintf("%08d.seg", floor)), os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {

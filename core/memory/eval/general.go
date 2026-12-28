@@ -3,7 +3,9 @@ package eval
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand"
 	"os"
 	"path"
@@ -52,7 +54,15 @@ type treeFile struct{ rel, text string }
 // loadTree reads the text files of the projects below root (not the directories in skipTop, which are the repository itself), as repo-relative slash paths.
 func loadTree(root string, skipTop map[string]bool) ([]treeFile, error) {
 	var out []treeFile
-	err := filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
+	dir, err := os.OpenRoot(root)
+	if errors.Is(err, fs.ErrNotExist) { // no tree, no files
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	err = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -67,7 +77,7 @@ func loadTree(root string, skipTop map[string]bool) ([]treeFile, error) {
 		if strings.HasPrefix(fi.Name(), "._") || !treeExts[strings.ToLower(filepath.Ext(fi.Name()))] || fi.Size() < 200 || fi.Size() > 200<<10 {
 			return nil
 		}
-		b, err := os.ReadFile(p)
+		b, err := dir.ReadFile(rel)
 		if err != nil || strings.ContainsRune(string(b[:min(len(b), 512)]), 0) {
 			return nil
 		}
@@ -98,7 +108,7 @@ var (
 // TreeQuestions builds the overview questions about a tree of text files. Fabricated: the wording (the same as the main set). Truth: the tree, the declarations
 // and the relative imports of Python / JavaScript.
 func TreeQuestions(files []treeFile, perKind int, seed int64) []Q {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var qs []Q
 	add := func(q Q) {
 		q.ID = fmt.Sprintf("%s-%d", q.Kind, len(qs))

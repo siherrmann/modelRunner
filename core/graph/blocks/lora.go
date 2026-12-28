@@ -4,6 +4,7 @@ import (
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // AddLoRA appends the low-rank adapter branch of one projection,
@@ -37,6 +38,6 @@ func AddLoRARows(b *gprogram.ProgramBuilder, mem gengine.ActivationMemoryPlan, l
 		rows = 1
 	}
 	b = b.LoRAGEMM(in, s.AOff, mem.LoRATmp, rows, s.In, layout.LoRARank)
-	b = b.LoRAGEMM(mem.LoRATmp, s.BOff+uint64(first*layout.LoRARank), mem.LoRADelta, rows, layout.LoRARank, count)
+	b = b.LoRAGEMM(mem.LoRATmp, s.BOff+intconv.To[uint64](first*layout.LoRARank), mem.LoRADelta, rows, layout.LoRARank, count)
 	return b.ResidualAdd(out, mem.LoRADelta, out, rows*count, 1.0)
 }

@@ -40,7 +40,7 @@ func NewFile(data []byte) (*File, error) {
 
 // OpenFile reads an image file, see NewFile.
 func OpenFile(path string) (*File, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("image: %w", err)
 	}

@@ -25,7 +25,7 @@ type Replay struct {
 
 // NewReplay returns a reservoir holding up to capacity examples.
 func NewReplay(capacity int, seed int64) *Replay {
-	return &Replay{cap: capacity, rng: rand.New(rand.NewSource(seed))}
+	return &Replay{cap: capacity, rng: rand.New(rand.NewSource(seed))} // #nosec G404 -- seeded so that a run can be repeated, not security
 }
 
 // Len is the number of stored examples.

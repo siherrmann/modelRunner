@@ -7,6 +7,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	ggraph "github.com/siherrmann/gpuer/core/engine/graph"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/model"
 )
 
@@ -77,7 +78,7 @@ func (g *Builder) wOff(name string, ptr backend.DevicePtr) uint64 {
 		g.fail("%s: %w", name, err)
 		return 0
 	}
-	return uint64(off)
+	return intconv.To[uint64](off)
 }
 
 // TODO: add comment
@@ -88,7 +89,7 @@ func (g *Builder) wOrZeros(name string, ptr backend.DevicePtr, floats int) uint6
 			g.fail("%s: %w", name, err)
 			return 0
 		}
-		return uint64(off)
+		return intconv.To[uint64](off)
 	}
 	return g.wOff(name, ptr)
 }
@@ -109,7 +110,7 @@ func (g *Builder) wBiasOff(name string, ptr backend.DevicePtr, floats int) uint6
 			g.fail("%s: %w", name, err)
 			return 0
 		}
-		return uint64(off)
+		return intconv.To[uint64](off)
 	}
 	return g.wOff(name, ptr)
 }

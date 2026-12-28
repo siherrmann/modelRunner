@@ -154,7 +154,7 @@ func (rt *batchRT) close() {
 	rt.flush()
 	rt.arena.Free()
 	for _, h := range rt.half {
-		rt.drv.Free(h)
+		_ = rt.drv.Free(h)
 	}
 	rt.half = map[backend.PtrKey]backend.DevicePtr{}
 	if rt.tok != nil {
@@ -184,7 +184,7 @@ func (rt *batchRT) weight(w backend.DevicePtr, elems int) (backend.DevicePtr, er
 		b.Call("ConvertF32ToF16", w, h, elems)
 		return nil
 	}); err != nil {
-		rt.drv.Free(h)
+		_ = rt.drv.Free(h)
 		return nil, err
 	}
 	rt.half[backend.KeyOf(w)] = h

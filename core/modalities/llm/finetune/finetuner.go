@@ -57,7 +57,7 @@ func New(path string, opts Options) (*FineTuner, error) {
 	}
 	f := &FineTuner{opts: opts, gguf: g}
 	if f.spec, err = g.Spec(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	var w arch.Weights = g
@@ -74,7 +74,7 @@ func New(path string, opts Options) (*FineTuner, error) {
 		}
 	}
 	if f.model, err = arch.Build(f.spec, w); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	if f.dev != nil {
@@ -82,7 +82,7 @@ func New(path string, opts Options) (*FineTuner, error) {
 		res, str, n := f.dev.Stats()
 		f.logf("finetune: %d MB of weights resident on the device, %d MB (%d matrices) streamed per pass\n", res, str, n)
 		if err := f.dev.CanExecute(); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, fmt.Errorf("finetune: the %s device cannot run the training kernels (%w); use the cpu platform", f.dev.Name(), err)
 		}
 		f.model.Device = f.dev

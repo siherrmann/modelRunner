@@ -12,6 +12,7 @@ import (
 	"github.com/siherrmann/gpuer/core/agg"
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -174,9 +175,9 @@ func (cs *contentStore) writeRunFiles(g *gen, b *lsm.Builder) (runMeta, int64, e
 		for _, id := range ids {
 			rec.b = rec.b[:0]
 			for _, tok := range x.toks[id] {
-				rec.uv(uint64(uint32(tok)))
+				rec.uv(uint64(intconv.Wrap[uint32](tok)))
 			}
-			if _, err := pw.Add(int32(uint64(id)-meta.MinBlock), rec.b, nil); err != nil {
+			if _, err := pw.Add(intconv.To[int32](uint64(id)-meta.MinBlock), rec.b, nil); err != nil {
 				pw.Abort()
 				return meta, 0, err
 			}
@@ -287,7 +288,7 @@ func (cs *contentStore) writeRunFiles(g *gen, b *lsm.Builder) (runMeta, int64, e
 		for term := range t.lex {
 			terms = append(terms, term)
 		}
-		sort.Slice(terms, func(i, j int) bool { return uint32(terms[i]) < uint32(terms[j]) })
+		sort.Slice(terms, func(i, j int) bool { return intconv.Wrap[uint32](terms[i]) < intconv.Wrap[uint32](terms[j]) })
 		po, err := cs.newSorted(b, fPost, 64<<10)
 		if err != nil {
 			return meta, 0, err
@@ -309,7 +310,7 @@ func (cs *contentStore) writeRunFiles(g *gen, b *lsm.Builder) (runMeta, int64, e
 			if len(pids) == 0 {
 				continue
 			}
-			if err := po.add(key32(uint32(term)), encPostings(pids, ptf)); err != nil {
+			if err := po.add(key32(intconv.Wrap[uint32](term)), encPostings(pids, ptf)); err != nil {
 				return meta, 0, err
 			}
 		}

@@ -7,6 +7,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 
 	"github.com/siherrmann/modelrunner/core"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Plan is a Builder that also owns the device memory its program needs: a lifetime-packed scratch arena for the
@@ -306,8 +307,8 @@ func (p *Plan) RunOnce() error {
 func Int32Bytes(s []int32) []byte {
 	b := make([]byte, len(s)*4)
 	for i, x := range s {
-		u := uint32(x)
-		b[i*4], b[i*4+1], b[i*4+2], b[i*4+3] = byte(u), byte(u>>8), byte(u>>16), byte(u>>24)
+		u := intconv.Wrap[uint32](x)
+		b[i*4], b[i*4+1], b[i*4+2], b[i*4+3] = intconv.Wrap[byte](u), intconv.Wrap[byte](u>>8), intconv.Wrap[byte](u>>16), byte(u>>24)
 	}
 	return b
 }

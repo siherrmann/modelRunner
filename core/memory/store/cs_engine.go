@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/siherrmann/gpuer/storage/lsm"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -372,7 +373,7 @@ func (cs *contentStore) commitLocked(b *models.WALBatch, next models.BlockID) (m
 	if err := cs.err(); err != nil {
 		return 0, err
 	}
-	if cs.cur.tail.agg.Units >= uint64(cs.o.HardUnits) {
+	if cs.cur.tail.agg.Units >= intconv.To[uint64](cs.o.HardUnits) {
 		if err := cs.sealLocked("hard limit"); err != nil {
 			return 0, fmt.Errorf("%w: %v", ErrTailFull, err)
 		}
@@ -407,7 +408,7 @@ func (cs *contentStore) shouldSeal() bool {
 	if g.tail.agg.Batches == 0 {
 		return false
 	}
-	return int64(g.tail.agg.Units) >= cs.o.SoftUnits || cs.wal.Bytes() >= cs.o.SoftBytes
+	return intconv.To[int64](g.tail.agg.Units) >= cs.o.SoftUnits || cs.wal.Bytes() >= cs.o.SoftBytes
 }
 
 // applyLocked applies one decoded batch to the generation. It is used by the live commit AND by the replay at open: the two cannot drift apart.
@@ -443,7 +444,7 @@ func (cs *contentStore) applyLocked(g *gen, b *models.WALBatch) error {
 	}
 	for _, blk := range b.Blocks {
 		h1, h2 := blockHash(cs.o.Kind, blk.Level, blk.Pos0, blk.Tokens)
-		info := blockInfo{n: uint16(len(blk.Tokens)), level: blk.Level, ver: uint32(blk.SrcVersion), src: src.ID, pos0: blk.Pos0, h1: h1, h2: h2}
+		info := blockInfo{n: intconv.To[uint16](len(blk.Tokens)), level: blk.Level, ver: intconv.Wrap[uint32](blk.SrcVersion), src: src.ID, pos0: blk.Pos0, h1: h1, h2: h2}
 		x.info[blk.ID] = tailBlk{info, ep}
 		x.byHash[h1] = blk.ID
 		x.bySrc[src.ID] = append(x.bySrc[src.ID], mkSrc(blk.ID, info.ver))
@@ -490,7 +491,7 @@ func (cs *contentStore) applyLocked(g *gen, b *models.WALBatch) error {
 			return err
 		}
 		for i := range evs {
-			evs[i].epoch, evs[i].i = ep, uint32(len(x.stream))
+			evs[i].epoch, evs[i].i = ep, intconv.To[uint32](len(x.stream))
 			x.stream = append(x.stream, evs[i])
 		}
 	}

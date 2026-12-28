@@ -47,7 +47,7 @@ func OpenManager(root string, cfg Config) (*Manager, error) {
 		return nil, err
 	}
 	m.reg = registry{NextNum: 1, Users: map[string]uint64{}}
-	if b, err := os.ReadFile(filepath.Join(root, "registry.json")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(root, "registry.json")); err == nil { // #nosec G304 -- a file of the memory directory the caller opened
 		if err := json.Unmarshal(b, &m.reg); err != nil {
 			return nil, fmt.Errorf("scope: registry: %w", err)
 		}

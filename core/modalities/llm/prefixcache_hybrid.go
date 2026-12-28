@@ -5,6 +5,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // recurrentRegionIO moves one sequence region of a recurrent model's state between the device pools and host
@@ -31,13 +32,13 @@ func (io *recurrentRegionIO) at(s stateSite, region int) backend.DevicePtr {
 	if s.hist {
 		pool = io.hist
 	}
-	return pool.Offset(int64(s.off+uint64(region)*s.per)*4, int64(s.per)*4)
+	return pool.Offset(intconv.To[int64](s.off+intconv.To[uint64](region)*s.per)*4, intconv.To[int64](s.per)*4)
 }
 
 // zero resets region to the all-zero state a new sequence starts from.
 func (io *recurrentRegionIO) zero(region int) error {
 	for _, s := range io.sites {
-		if err := gengine.ZeroDeviceRange(io.ctx, io.at(s, region), int64(s.per)*4); err != nil {
+		if err := gengine.ZeroDeviceRange(io.ctx, io.at(s, region), intconv.To[int64](s.per)*4); err != nil {
 			return fmt.Errorf("zero %s, region %d: %w", s.what, region, err)
 		}
 	}
@@ -52,7 +53,7 @@ func (io *recurrentRegionIO) save(region int) ([]byte, error) {
 	blob := make([]byte, io.blobBytes())
 	off := 0
 	for _, s := range io.sites {
-		n := int(s.per) * 4
+		n := intconv.To[int](s.per) * 4
 		if err := io.ctx.Driver.MemcpyD2H(blob[off:off+n], io.at(s, region)); err != nil {
 			return nil, fmt.Errorf("save %s, region %d: %w", s.what, region, err)
 		}
@@ -68,7 +69,7 @@ func (io *recurrentRegionIO) load(region int, blob []byte) error {
 	}
 	off := 0
 	for _, s := range io.sites {
-		n := int(s.per) * 4
+		n := intconv.To[int](s.per) * 4
 		if err := io.ctx.Driver.MemcpyH2D(io.at(s, region), blob[off:off+n]); err != nil {
 			return fmt.Errorf("restore %s, region %d: %w", s.what, region, err)
 		}

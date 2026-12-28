@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // expertLayer holds the experts of one routed layer: the first hot places are in VRAM, the next warm ones in host memory that the GPU reads in place;
@@ -20,7 +21,7 @@ type expertLayer struct {
 
 // newExpertLayer allocates the places of a layer. Expert e starts at place e as far as there are places, and the last place is the free one.
 func newExpertLayer(driver backend.GPUDriver, unit int64, experts, hot, warm int) (*expertLayer, error) {
-	y := &expertLayer{unit: unit, hot: hot, warm: warm, place: make([]int32, experts), spare: int32(hot + warm)}
+	y := &expertLayer{unit: unit, hot: hot, warm: warm, place: make([]int32, experts), spare: intconv.To[int32](hot + warm)}
 	for e := range y.place {
 		if y.place[e] = int32(e); e >= hot+warm {
 			y.place[e] = coldExpert
@@ -100,9 +101,9 @@ func expertAddress(p backend.DevicePtr) uint64 {
 // address is where the GPU finds the expert at a place.
 func (y *expertLayer) address(place int32) uint64 {
 	if int(place) < y.hot {
-		return expertAddress(y.vram) + uint64(place)*uint64(y.unit)
+		return expertAddress(y.vram) + intconv.Wrap[uint64](place)*intconv.To[uint64](y.unit)
 	}
-	return expertAddress(y.host.device) + uint64(int(place)-y.hot)*uint64(y.unit)
+	return expertAddress(y.host.device) + intconv.To[uint64](int(place)-y.hot)*intconv.To[uint64](y.unit)
 }
 
 // buffers are the allocations that the addresses point into.

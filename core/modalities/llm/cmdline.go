@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text/tokenmask"
 )
 
@@ -794,7 +795,7 @@ func (a *LineAutomaton) Step(state tokenmask.State, token int32) (tokenmask.Stat
 	if id, seen := a.index[key]; seen {
 		return id, true
 	}
-	id := tokenmask.State(len(a.states))
+	id := intconv.To[tokenmask.State](len(a.states))
 	a.states = append(a.states, next)
 	a.index[key] = id
 	return id, true

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 )
 
@@ -109,15 +110,15 @@ func (s *Session) flashPrep(src backend.DevicePtr, name string, mulp backend.Dev
 		}
 		g := min((n+1023)/1024, 65535)
 		return dst, s.G.Engine.DispatchKernel(s.ctx, "cast_f32_f16_device_scale_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-			[]backend.DevicePtr{src, dst, mulp}, []any{uint64(n)})
+			[]backend.DevicePtr{src, dst, mulp}, []any{intconv.To[uint64](n)})
 	}
 	total := int64(heads) * int64(hd) * int64(TP)
 	dst, err := s.fscratch(name, total*2)
 	if err != nil {
 		return nil, err
 	}
-	return dst, s.G.Engine.DispatchKernel(s.ctx, "flash_prep_t_kernel", [3]uint32{uint32(TP / 64), uint32((heads*hd + 63) / 64), 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{src, dst, mulp}, []any{int32(T), int32(TP), int32(heads), int32(hd)})
+	return dst, s.G.Engine.DispatchKernel(s.ctx, "flash_prep_t_kernel", [3]uint32{intconv.To[uint32](TP / 64), intconv.To[uint32]((heads*hd + 63) / 64), 1}, [3]uint32{256, 1, 1},
+		[]backend.DevicePtr{src, dst, mulp}, []any{intconv.To[int32](T), intconv.To[int32](TP), intconv.To[int32](heads), intconv.To[int32](hd)})
 }
 
 // flashAux returns the device pointers of the optional segment and sink inputs (nil when absent) and their flags.
@@ -191,9 +192,9 @@ func (s *Session) FlashFwd(a ops.FlashArgs) error {
 		rb = 32
 	}
 	s.prof.Launches++
-	err = s.G.Engine.DispatchKernel(s.ctx, fmt.Sprintf("flash_attention_fwd_h%d_kernel", bucket), [3]uint32{uint32((a.T + rb - 1) / rb), uint32(a.NH), 1}, [3]uint32{128, 1, 1},
+	err = s.G.Engine.DispatchKernel(s.ctx, fmt.Sprintf("flash_attention_fwd_h%d_kernel", bucket), [3]uint32{intconv.To[uint32]((a.T + rb - 1) / rb), intconv.To[uint32](a.NH), 1}, [3]uint32{128, 1, 1},
 		[]backend.DevicePtr{qh, kh, vt, op, lp, seg, sinks},
-		[]any{int32(a.T), int32(tp), int32(a.NH), int32(a.NKV), int32(a.Window), b32(a.Bidirectional), a.Scale, a.Softcap, useSeg, hasSink, int32(a.HD)})
+		[]any{intconv.To[int32](a.T), intconv.To[int32](tp), intconv.To[int32](a.NH), intconv.To[int32](a.NKV), intconv.To[int32](a.Window), b32(a.Bidirectional), a.Scale, a.Softcap, useSeg, hasSink, intconv.To[int32](a.HD)})
 	s.MarkWritten(a.O)
 	s.MarkWritten(a.LSE)
 	return err
@@ -257,7 +258,7 @@ func (s *Session) FlashBwd(a ops.FlashBwdArgs) error {
 	}
 	nDO := int64(T) * int64(nH) * int64(hd)
 	g := min((nDO+1023)/1024, 4096)
-	if err = eng.DispatchKernel(s.ctx, "flash_absmax_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1}, []backend.DevicePtr{dop, sp}, []any{uint64(nDO)}); err != nil {
+	if err = eng.DispatchKernel(s.ctx, "flash_absmax_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1}, []backend.DevicePtr{dop, sp}, []any{intconv.To[uint64](nDO)}); err != nil {
 		return err
 	}
 	if err = eng.DispatchKernel(s.ctx, "flash_dsc_kernel", [3]uint32{1, 1, 1}, [3]uint32{32, 1, 1}, []backend.DevicePtr{sp}, nil); err != nil {
@@ -271,7 +272,7 @@ func (s *Session) FlashBwd(a ops.FlashBwdArgs) error {
 	if err != nil {
 		return err
 	}
-	if err = eng.DispatchKernel(s.ctx, "attn_bwd_delta_kernel", [3]uint32{uint32(T * nH), 1, 1}, [3]uint32{128, 1, 1}, []backend.DevicePtr{dop, op, dp}, []any{int32(hd)}); err != nil {
+	if err = eng.DispatchKernel(s.ctx, "attn_bwd_delta_kernel", [3]uint32{intconv.To[uint32](T * nH), 1, 1}, [3]uint32{128, 1, 1}, []backend.DevicePtr{dop, op, dp}, []any{intconv.To[int32](hd)}); err != nil {
 		return err
 	}
 	lseT, err := s.fscratch("lseT", int64(nH)*int64(tp)*4)
@@ -283,8 +284,8 @@ func (s *Session) FlashBwd(a ops.FlashBwdArgs) error {
 		return err
 	}
 	rs := int64(nH) * int64(tp)
-	if err = eng.DispatchKernel(s.ctx, "flash_rowstats_kernel", [3]uint32{uint32(min((rs+255)/256, 65535)), 1, 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{lp, dp, sp, lseT, dT}, []any{int32(T), int32(tp), int32(nH)}); err != nil {
+	if err = eng.DispatchKernel(s.ctx, "flash_rowstats_kernel", [3]uint32{intconv.To[uint32](min((rs+255)/256, 65535)), 1, 1}, [3]uint32{256, 1, 1},
+		[]backend.DevicePtr{lp, dp, sp, lseT, dT}, []any{intconv.To[int32](T), intconv.To[int32](tp), intconv.To[int32](nH)}); err != nil {
 		return err
 	}
 	// operand copies
@@ -333,16 +334,16 @@ func (s *Session) FlashBwd(a ops.FlashBwdArgs) error {
 	if bucket == 512 {
 		rb = 32
 	}
-	common := []any{int32(T), int32(tp), int32(nH), int32(nKV), int32(a.Window), b32(a.Bidirectional), a.Scale, a.Softcap, useSeg, int32(hd)}
+	common := []any{intconv.To[int32](T), intconv.To[int32](tp), intconv.To[int32](nH), intconv.To[int32](nKV), intconv.To[int32](a.Window), b32(a.Bidirectional), a.Scale, a.Softcap, useSeg, intconv.To[int32](hd)}
 	s.prof.Launches++
-	if err = eng.DispatchKernel(s.ctx, fmt.Sprintf("flash_attention_bwd_dq_h%d_kernel", bucket), [3]uint32{uint32((T + rb - 1) / rb), uint32(nH), 1}, [3]uint32{128, 1, 1},
+	if err = eng.DispatchKernel(s.ctx, fmt.Sprintf("flash_attention_bwd_dq_h%d_kernel", bucket), [3]uint32{intconv.To[uint32]((T + rb - 1) / rb), intconv.To[uint32](nH), 1}, [3]uint32{128, 1, 1},
 		[]backend.DevicePtr{qh, kh, vh, doh, kt, lseT, dT, sp, dqp, seg}, common); err != nil {
 		return err
 	}
 	dkvArgs := []backend.DevicePtr{qh, kh, vh, doh, qt, dot, lseT, dT, sp, dkp, dvp, seg, segEnd}
 	launch := func(name string) error {
 		s.prof.Launches++
-		return eng.DispatchKernel(s.ctx, name, [3]uint32{uint32((T + rb - 1) / rb), uint32(nKV), 1}, [3]uint32{128, 1, 1}, dkvArgs, common)
+		return eng.DispatchKernel(s.ctx, name, [3]uint32{intconv.To[uint32]((T + rb - 1) / rb), intconv.To[uint32](nKV), 1}, [3]uint32{128, 1, 1}, dkvArgs, common)
 	}
 	if bucket <= 128 {
 		err = launch(fmt.Sprintf("flash_attention_bwd_dkv_h%d_kernel", bucket))

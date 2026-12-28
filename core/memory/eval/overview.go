@@ -111,7 +111,7 @@ func (overviewSuite) Setup(ctx context.Context, env *Env) (Fixture, error) {
 		return Fixture{}, skip("no repository material under --root %s", o.Root)
 	}
 	d.qs = OverviewQuestions(r, o.PerKind, o.Seed)
-	d.perm = rand.New(rand.NewSource(o.Seed)).Perm(len(d.files))
+	d.perm = rand.New(rand.NewSource(o.Seed)).Perm(len(d.files)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	kinds := map[string]int{}
 	for _, q := range d.qs {
 		kinds[q.Kind]++
@@ -222,7 +222,7 @@ func overviewCurve(ctx context.Context, env *Env, pipe *llm.ModelRunner, res *Re
 	if err != nil {
 		return err
 	}
-	defer func() { e.Close() }()
+	defer func() { _ = e.Close() }()
 	have := map[string]bool{}
 	var core []int // question indexes answerable at the first stage
 	var coreFirst, coreLast float64

@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
@@ -49,7 +50,7 @@ func (w *Weight) loraOK(r int) bool {
 func (s *Session) loraCvt2D(src backend.DevicePtr, dst backend.DevicePtr, rows, cols, ld, ldd int) error {
 	g := min((int64(rows)*int64((cols+3)/4)+255)/256, 1<<20)
 	return s.G.Engine.DispatchKernel(s.ctx, "cast_f32_bf16_2d_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{src, dst}, []any{int32(1), int32(rows), int32(cols), int32(ld), int32(ldd), uint64(0), uint64(0)})
+		[]backend.DevicePtr{src, dst}, []any{int32(1), intconv.To[int32](rows), intconv.To[int32](cols), intconv.To[int32](ld), intconv.To[int32](ldd), uint64(0), uint64(0)})
 }
 
 // LoRAForwardDev computes y = x W^T + s (x A^T) B^T and returns t = x A^T [m, r]; ok=false when the shapes do not qualify (the caller then runs the unfused ops).
@@ -78,14 +79,14 @@ func (w *Weight) LoRAForwardDev(_ ops.Dev, x *tensor.T, m int, a, b *tensor.T, s
 	must(err)
 	must(s.cvtBF16(ap, abf, int64(r)*int64(in)))
 	eng := s.G.Engine
-	must(eng.DispatchKernel(s.ctx, fmt.Sprintf("lora_t_n%d_kernel", loraNJ(r)), [3]uint32{uint32((m + 63) / 64), 1, 1}, [3]uint32{128, 1, 1},
-		[]backend.DevicePtr{s.abuf.ptr, abf, tp}, []any{int32(m), int32(in), int32(r), int32(ldx)}))
+	must(eng.DispatchKernel(s.ctx, fmt.Sprintf("lora_t_n%d_kernel", loraNJ(r)), [3]uint32{intconv.To[uint32]((m + 63) / 64), 1, 1}, [3]uint32{128, 1, 1},
+		[]backend.DevicePtr{s.abuf.ptr, abf, tp}, []any{intconv.To[int32](m), intconv.To[int32](in), intconv.To[int32](r), intconv.To[int32](ldx)}))
 	w.syncIfStreamed()
 	wb, err := w.bf16RowsLd(0, out, ldx, 0)
 	must(err)
 	g := min((int64(out)*int64(r)+255)/256, 1<<20)
 	must(eng.DispatchKernel(s.ctx, "lora_tail_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{bp, wb}, []any{int32(out), int32(in), int32(r), int32(ldx), scale}))
+		[]backend.DevicePtr{bp, wb}, []any{intconv.To[int32](out), intconv.To[int32](in), intconv.To[int32](r), intconv.To[int32](ldx), scale}))
 	must(s.gemm2BF16(s.abuf.ptr, wb, yp, m, out, ldx, ldx, ldx, out, false, true, false, 1, 0, 0, 0, 1))
 	s.MarkWritten(y)
 	s.MarkWritten(t)
@@ -120,9 +121,9 @@ func (w *Weight) LoRABackwardDev(_ ops.Dev, dy, x, t *tensor.T, m int, a, b, gA,
 	bt, err := s.fscratch("loraBt", int64(r)*int64(out)*2)
 	must(err)
 	g := min((int64(out)*int64(r)+255)/256, 1<<20)
-	must(eng.DispatchKernel(s.ctx, "lora_bt_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1}, []backend.DevicePtr{bp, bt}, []any{int32(out), int32(r)}))
-	must(eng.DispatchKernel(s.ctx, fmt.Sprintf("lora_dt_n%d_kernel", loraNJ(r)), [3]uint32{uint32((m + 63) / 64), 1, 1}, [3]uint32{128, 1, 1},
-		[]backend.DevicePtr{s.abuf.ptr, bt}, []any{int32(m), int32(out), int32(r), int32(ldy), scale}))
+	must(eng.DispatchKernel(s.ctx, "lora_bt_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1}, []backend.DevicePtr{bp, bt}, []any{intconv.To[int32](out), intconv.To[int32](r)}))
+	must(eng.DispatchKernel(s.ctx, fmt.Sprintf("lora_dt_n%d_kernel", loraNJ(r)), [3]uint32{intconv.To[uint32]((m + 63) / 64), 1, 1}, [3]uint32{128, 1, 1},
+		[]backend.DevicePtr{s.abuf.ptr, bt}, []any{intconv.To[int32](m), intconv.To[int32](out), intconv.To[int32](r), intconv.To[int32](ldy), scale}))
 	if needDX {
 		dx = s.Alloc(m, in)
 		dxp, err := s.ptr(dx)
@@ -141,7 +142,7 @@ func (w *Weight) LoRABackwardDev(_ ops.Dev, dy, x, t *tensor.T, m int, a, b, gA,
 		ts, err := s.fscratch("loraT", int64(m)*int64(r)*2)
 		must(err)
 		must(eng.DispatchKernel(s.ctx, "cast_f32_bf16_mul_kernel", [3]uint32{uint32(max(min((int64(m)*int64(r)+255)/256, 1<<20), 1)), 1, 1}, [3]uint32{256, 1, 1},
-			[]backend.DevicePtr{tp, ts}, []any{uint64(int64(m) * int64(r)), scale}))
+			[]backend.DevicePtr{tp, ts}, []any{intconv.To[uint64](int64(m) * int64(r)), scale}))
 		must(s.gemm2BF16(s.abuf.ptr, ts, gp, out, r, m, ldy, r, r, true, false, true, 1, 0, 0, 0, 1))
 		s.MarkWritten(gB)
 	}

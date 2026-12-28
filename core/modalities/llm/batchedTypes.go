@@ -8,6 +8,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 )
 
@@ -446,7 +447,7 @@ func (v *RowVisual) ropePosition(i int) [3]int32 {
 	if i < len(v.MRoPETPos) {
 		return [3]int32{v.MRoPETPos[i], v.MRoPEHPos[i], v.MRoPEWPos[i]}
 	}
-	p := int32(i) + v.MRoPEPositionDelta
+	p := intconv.To[int32](i) + v.MRoPEPositionDelta
 	return [3]int32{p, p, p}
 }
 
@@ -530,12 +531,12 @@ func mediaCacheKey(prompt []int32, patchAt []int, embeds []byte, embDim int, rv 
 		}
 		h := fnv.New64a()
 		r := k % n
-		h.Write(embeds[r*rowBytes : (r+1)*rowBytes])
+		_, _ = h.Write(embeds[r*rowBytes : (r+1)*rowBytes])
 		if i < len(rv.MRoPETPos) {
 			binary.LittleEndian.PutUint32(pos[0:], uint32(rv.MRoPETPos[i]))
 			binary.LittleEndian.PutUint32(pos[4:], uint32(rv.MRoPEHPos[i]))
 			binary.LittleEndian.PutUint32(pos[8:], uint32(rv.MRoPEWPos[i]))
-			h.Write(pos[:])
+			_, _ = h.Write(pos[:])
 		}
 		key[i] = -1 - int32(h.Sum64()&0x7ffffffe)
 	}

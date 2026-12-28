@@ -59,7 +59,7 @@ func LoadQwen3VLCheckpoint(dir string) (*Qwen3VLCheckpoint, error) {
 		Std      []float32 `json:"image_std"`
 	}
 	for name, dst := range map[string]any{"config.json": &c, "preprocessor_config.json": &p} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- a file of the checkpoint the caller names
 		if err != nil {
 			return nil, fmt.Errorf("qwen3vl: %w", err)
 		}

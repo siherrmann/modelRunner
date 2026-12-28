@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/siherrmann/gpuer"
+	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/training/arch"
 	"github.com/siherrmann/modelrunner/core/training/data"
@@ -24,6 +25,9 @@ func session(t testing.TB) *device.Session {
 		t.Skipf("no gpuer device: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	if ks, ok := s.G.Engine.(backend.KernelSupport); ok && !ks.HasKernel("rmsnorm_fwd_kernel") {
+		t.Skipf("the %s platform has no training kernels", s.Name())
+	}
 	t.Logf("device: %s", s.Name())
 	return s
 }

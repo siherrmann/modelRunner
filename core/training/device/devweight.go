@@ -2,6 +2,7 @@ package device
 
 import (
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
@@ -151,11 +152,11 @@ func (w *Weight) bf16RowsInto(dst backend.DevicePtr, lo, hi, ldd int) error {
 		}
 		g := min((int64(hi-lo)*int64((w.in+3)/4)+255)/256, 1<<20)
 		return s.G.Engine.DispatchKernel(s.ctx, "cast_f32_bf16_2d_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-			[]backend.DevicePtr{src, dst}, []any{int32(1), int32(hi - lo), int32(w.in), int32(w.in), int32(ldd), uint64(0), uint64(0)})
+			[]backend.DevicePtr{src, dst}, []any{int32(1), intconv.To[int32](hi - lo), intconv.To[int32](w.in), intconv.To[int32](w.in), intconv.To[int32](ldd), uint64(0), uint64(0)})
 	}
 	g := min(((n+7)/8+255)/256, 1<<20)
 	return s.G.Engine.DispatchKernel(s.ctx, "dequantize_to_bf16_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{src, dst}, []any{uint64(n), int32(w.qt), int32(w.in), int32(ldd)})
+		[]backend.DevicePtr{src, dst}, []any{intconv.To[uint64](n), intconv.To[int32](w.qt), intconv.To[int32](w.in), intconv.To[int32](ldd)})
 }
 
 // mulTChunked is y[m,out] = x[m,in] . W^T on the bf16 path: x is converted once, every row chunk of W is decoded to bf16 and multiplied,

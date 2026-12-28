@@ -275,7 +275,7 @@ func RunAnswer(w io.Writer, root, fixture string, seed int64) {
 		text[f.rel] = f.text
 		bytes += int64(len(f.text))
 	}
-	perm := rand.New(rand.NewSource(seed)).Perm(len(files))
+	perm := rand.New(rand.NewSource(seed)).Perm(len(files)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	ngo := 0
 	for _, f := range files {
 		if strings.HasSuffix(f.rel, ".go") {

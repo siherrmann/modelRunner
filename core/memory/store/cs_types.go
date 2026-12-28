@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -60,7 +61,7 @@ type srcEntry struct {
 	ver uint32
 }
 
-func mkSrc(id models.BlockID, ver uint32) srcEntry { return srcEntry{uint32(id), ver} }
+func mkSrc(id models.BlockID, ver uint32) srcEntry { return srcEntry{intconv.To[uint32](id), ver} }
 
 // tailBlk is the info of a block created after the last Seal, with its creation epoch.
 type tailBlk struct {
@@ -193,7 +194,7 @@ type gen struct {
 // sourceID is the numeric id of a source string (document id, "stream", ...). Deterministic, so a restart finds the same id.
 func sourceID(name string) uint64 {
 	h := fnv.New64a()
-	h.Write([]byte(name))
+	_, _ = h.Write([]byte(name))
 	return h.Sum64()
 }
 

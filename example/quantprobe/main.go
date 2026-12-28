@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 func main() {
@@ -34,7 +35,7 @@ func main() {
 		}
 		n := int64(1)
 		for _, d := range ti.Dims {
-			n *= int64(d)
+			n *= intconv.To[int64](d)
 		}
 		b := tensorBytes(ti.Type, n)
 		a.n++
@@ -53,7 +54,7 @@ func main() {
 	for nm, ti := range r.Tensors() {
 		n := int64(1)
 		for _, d := range ti.Dims {
-			n *= int64(d)
+			n *= intconv.To[int64](d)
 		}
 		b := tensorBytes(ti.Type, n)
 		rows = append(rows, row{nm, ti.Type, b, ti.Dims})

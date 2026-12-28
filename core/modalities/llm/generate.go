@@ -19,6 +19,9 @@ type Row struct {
 	// model turns); with them the chat template formats the whole conversation
 	// with Prompt as its last user turn. Empty formats Prompt alone.
 	Messages []templates.ChatMessage
+	// Raw says that Prompt is formatted already, with a templates.IMAGE_MARK or AUDIO_MARK for each of Images and Audio:
+	// for an application that writes the start of the answer itself. Messages must be empty.
+	Raw bool
 	// Images and Audio are what Prompt is about, for a model that sees or hears (ModelRunner.Sight, Hearing); they come
 	// in front of its text. A turn of Messages can have its own.
 	Images []*mediaimage.File
@@ -108,10 +111,15 @@ func (mr *ModelRunner) UseSpeculative(list []string, draftTokens, jacobiWindow i
 // CountToken counts the tokens of text as the chat template of the model
 // formats it as a prompt.
 func (mr *ModelRunner) CountToken(text string) (int, error) {
+	return mr.CountRow(Row{Prompt: text})
+}
+
+// CountRow counts the tokens CreateCompletion reads for r, its media included.
+func (mr *ModelRunner) CountRow(r Row) (int, error) {
 	if mr == nil || mr.Tokenizer == nil || mr.Extractor == nil {
 		return 0, fmt.Errorf("count tokens: no model loaded")
 	}
-	row, err := mr.encodeRow(Row{Prompt: text})
+	row, err := mr.encodeRow(r)
 	if err != nil {
 		return 0, fmt.Errorf("count tokens: %w", err)
 	}
@@ -121,6 +129,12 @@ func (mr *ModelRunner) CountToken(text string) (int, error) {
 // encodeRow formats the prompt of r with the chat template of the model and
 // tokenises it, with room for its media.
 func (mr *ModelRunner) encodeRow(r Row) (placedRow, error) {
+	if r.Raw {
+		if len(r.Messages) > 0 {
+			return placedRow{}, fmt.Errorf("a raw prompt has no messages before it")
+		}
+		return mr.placeMedia(r.Prompt, templates.Media{Images: r.Images, Audio: r.Audio})
+	}
 	tmpl := templates.DetectTemplate(mr.Extractor.GetModelConfig().Architecture, mr.Tokenizer)
 	if len(r.Messages)+len(r.Images)+len(r.Audio) == 0 {
 		return mr.placeMedia(tmpl.Format(r.Prompt), templates.Media{})

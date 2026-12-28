@@ -217,6 +217,8 @@ type ModelRunner struct {
 	kvChunkPool chunkedPool
 
 	RequestedContextLength int
+	// ImageLongSide is RunnerOptions.ImageLongSide, for the towers.
+	ImageLongSide int
 	// KVBudgetBytes caps the KV pool. 0 falls back to a fraction of the
 	// configured GPU limit, or DefaultKVBudgetBytes when no limit is set.
 	KVBudgetBytes int64

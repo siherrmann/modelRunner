@@ -115,7 +115,7 @@ type HeadValidation struct {
 
 // ModelFileSignature identifies a model file by size and the FNV-1a hash of its first and last MiB (cheap, stable across copies, changes with quantisation).
 func ModelFileSignature(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the profile next to the model file the caller names
 	if err != nil {
 		return "", err
 	}
@@ -131,7 +131,7 @@ func ModelFileSignature(path string) (string, error) {
 	if err != nil && err != io.ErrUnexpectedEOF {
 		return "", err
 	}
-	h.Write(buf[:n])
+	_, _ = h.Write(buf[:n])
 	if st.Size() > 2*span {
 		if _, err := f.Seek(-span, io.SeekEnd); err != nil {
 			return "", err
@@ -140,7 +140,7 @@ func ModelFileSignature(path string) (string, error) {
 		if err != nil && err != io.ErrUnexpectedEOF {
 			return "", err
 		}
-		h.Write(buf[:n])
+		_, _ = h.Write(buf[:n])
 	}
 	return fmt.Sprintf("%d-%016x", st.Size(), h.Sum64()), nil
 }
@@ -168,7 +168,7 @@ func (p *HeadProfile) Save(path string) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

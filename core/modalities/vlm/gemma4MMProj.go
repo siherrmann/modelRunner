@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/model"
 )
 
@@ -155,7 +156,7 @@ func Gemma4VisionSpecFromMMProj(f *mmproj.File) (*VisionEncoderSpec, error) {
 	}
 
 	if dims, ok := f.TensorDims("v.position_embd.weight"); ok && len(dims) == 3 {
-		spec.PositionEmbeddingSize = int(dims[1])
+		spec.PositionEmbeddingSize = intconv.To[int](dims[1])
 	} else {
 		spec.PositionEmbeddingSize = preset.PositionEmbeddingSize
 	}

@@ -56,7 +56,7 @@ func (t ToolTask) Score(call ToolCall, valid bool) (v, tool, args bool) {
 // ToolTasks builds the tasks. Fabricated: the task wording (the `ask` templates of miner.tool where they exist). Truth: go/ast + file tree.
 func ToolTasks(r *Repo, perKind int, seed int64) []ToolTask {
 	const miner = "go tool miner"
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var out []ToolTask
 	add := func(t ToolTask) { t.ID = fmt.Sprintf("%s-%d", t.Kind, len(out)); out = append(out, t) }
 	files := append([]*GoFile(nil), r.Go...)

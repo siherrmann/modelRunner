@@ -26,6 +26,7 @@ import (
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // InklingConfig carries the Inkling 2 architecture facts the per-layer layouts do not.
@@ -143,7 +144,7 @@ func InklingConvLayout(c InklingConfig, batch int) (offs [][4]uint64, stateTotal
 // (hidden-width sites) of InklingConvLayout.
 func InklingConvRowFloats(c InklingConfig) (stateRow, histRow uint64) {
 	hs := uint64(max(c.ConvKernel-1, 0))
-	return uint64(c.NKVHeads*c.HeadDim) * hs, uint64(c.HiddenDim) * hs
+	return intconv.To[uint64](c.NKVHeads*c.HeadDim) * hs, intconv.To[uint64](c.HiddenDim) * hs
 }
 
 // InklingScratch is the activation layout of one Inkling dispatch of Rows rows (float offsets).
@@ -166,7 +167,7 @@ func CreateInklingScratch(c InklingConfig, mem gengine.ActivationMemoryPlan, row
 	if rows < 1 {
 		rows = 1
 	}
-	rh := uint64(rows * c.HiddenDim)
+	rh := intconv.To[uint64](rows * c.HiddenDim)
 	s := InklingScratch{Rows: rows, Hidden: mem.HiddenIn}
 	s.MaxBank = (c.NumLayers + c.BlockSize - 1) / max(c.BlockSize, 1)
 	cur := uint64(mem.TotalAllocFloats)
@@ -175,16 +176,16 @@ func CreateInklingScratch(c InklingConfig, mem gengine.ActivationMemoryPlan, row
 		cur = off + n
 		return off
 	}
-	qd := uint64(rows * c.NHeads * c.HeadDim)
-	kd := uint64(rows * c.NKVHeads * c.HeadDim)
-	s.Bank = take(uint64(s.MaxBank) * rh)
-	s.MsgBank = take(uint64(s.MaxBank+1) * rh)
+	qd := intconv.To[uint64](rows * c.NHeads * c.HeadDim)
+	kd := intconv.To[uint64](rows * c.NKVHeads * c.HeadDim)
+	s.Bank = take(intconv.To[uint64](s.MaxBank) * rh)
+	s.MsgBank = take(intconv.To[uint64](s.MaxBank+1) * rh)
 	s.Prelude = take(rh)
 	s.Msg = take(4 * rh)
 	s.In = take(3 * rh)
 	s.Norm = take(3 * rh)
 	s.Prep = take(2 * rh)
-	s.Down = take(uint64(rows * max(c.GateRank, 1)))
+	s.Down = take(intconv.To[uint64](rows * max(c.GateRank, 1)))
 	s.Gain = take(rh)
 	s.Forget = take(rh)
 	s.Q = take(qd)
@@ -192,13 +193,13 @@ func CreateInklingScratch(c InklingConfig, mem gengine.ActivationMemoryPlan, row
 	s.VRaw = take(kd)
 	s.K = take(kd)
 	s.V = take(kd)
-	s.R = take(uint64(rows * c.NHeads * c.RelLength))
-	s.Sinks = take(uint64(rows * c.NHeads))
+	s.R = take(intconv.To[uint64](rows * c.NHeads * c.RelLength))
+	s.Sinks = take(intconv.To[uint64](rows * c.NHeads))
 	s.Gate = take(qd)
-	s.DynK = take(uint64(rows * c.NKVHeads * c.ConvKernel))
-	s.DynV = take(uint64(rows * c.NKVHeads * c.ConvKernel))
+	s.DynK = take(intconv.To[uint64](rows * c.NKVHeads * c.ConvKernel))
+	s.DynV = take(intconv.To[uint64](rows * c.NKVHeads * c.ConvKernel))
 	s.AttnOut = take(qd)
-	s.Partials = take(uint64(rows * c.NHeads * 16 * (c.HeadDim + 2)))
+	s.Partials = take(intconv.To[uint64](rows * c.NHeads * 16 * (c.HeadDim + 2)))
 	s.WoOut = take(rh)
 	s.Ao = take(rh)
 	s.FfnIn = take(rh)
@@ -265,7 +266,7 @@ func (ib *inklingBuilder) copyRows(b *gprogram.ProgramBuilder, src, dst uint64) 
 	if src == dst {
 		return b
 	}
-	return b.Scale(src, dst, int(ib.rh), 1)
+	return b.Scale(src, dst, intconv.To[int](ib.rh), 1)
 }
 
 // control applies the cross-pass controller c (0..3 = q, k, v, ffn) to x with message m: out = x - tanh(f)*x + tanh(g)*m,
@@ -276,7 +277,7 @@ func (ib *inklingBuilder) control(b *gprogram.ProgramBuilder, w inklingLayerWeig
 	b = ib.project(b, w, "loop_"+ctrl+"_ctrl_down", s.Prep, s.Down, 2*H, c.GateRank)
 	b = ib.project(b, w, "loop_"+ctrl+"_ctrl_gain", s.Down, s.Gain, c.GateRank, H)
 	b = ib.project(b, w, "loop_"+ctrl+"_ctrl_forget", s.Down, s.Forget, c.GateRank, H)
-	return b.InklingLoopMix(x, m, s.Gain, s.Forget, out, int(ib.rh))
+	return b.InklingLoopMix(x, m, s.Gain, s.Forget, out, intconv.To[int](ib.rh))
 }
 
 // layer emits one layer visit. msgs != 0 is the 4-message region of a looped pass after the first.
@@ -292,7 +293,7 @@ func (ib *inklingBuilder) layer(b *gprogram.ProgramBuilder, v InklingVisit, ip i
 	rps := max(c.RowsPerSeq, 1)
 	hist := ib.conv[v.Slot]
 	kvDim := nKV * hd
-	msg := func(j int) uint64 { return msgs + uint64(j)*rh }
+	msg := func(j int) uint64 { return msgs + intconv.To[uint64](j)*rh }
 
 	// Attention inputs: the depth mix (one query on SWA layers, Q/K/V queries on full layers) or the stream itself.
 	var inputs [3]uint64
@@ -402,11 +403,11 @@ func (ib *inklingBuilder) layer(b *gprogram.ProgramBuilder, v InklingVisit, ip i
 			ib.err = fmt.Errorf("inkling2: block bank overflow at layer %d (%d states)", ip, ib.nBank)
 			return b
 		}
-		b = ib.copyRows(b, s.Hidden, s.Bank+uint64(ib.nBank)*rh)
+		b = ib.copyRows(b, s.Hidden, s.Bank+intconv.To[uint64](ib.nBank)*rh)
 		ib.nBank++
 		b = ib.copyRows(b, s.Ao, s.Hidden)
 	} else {
-		b = b.ResidualAdd(s.Hidden, s.Ao, s.Hidden, int(rh), 1)
+		b = b.ResidualAdd(s.Hidden, s.Ao, s.Hidden, intconv.To[int](rh), 1)
 	}
 
 	// FFN: depth mix, controller, norm, routed experts, short convolution, residual.
@@ -428,7 +429,7 @@ func (ib *inklingBuilder) layer(b *gprogram.ProgramBuilder, v InklingVisit, ip i
 	b = b.MoEDown(ib.mem.MoEAct, ib.mem.MoEY, ib.mem.MoEScratch, rows, c.ExpertInter, H, c.TopK, experts.MatBytes, v.Phys, c.NumExperts, experts.Down)
 	b = b.MoECombine(ib.mem.MoEY, 0, s.Zero, s.MoEOut, ib.mem.MoEScratch, rows, H, c.TopK, false)
 	b = b.InklingShortConv(s.MoEOut, w.off("ffn_post_conv"), hist[3], s.FfnOut, 0, rows, H, k, rps, 0, float32(1/math.Sqrt(float64(k+1))))
-	return b.ResidualAdd(s.Hidden, s.FfnOut, s.Hidden, int(rh), 1)
+	return b.ResidualAdd(s.Hidden, s.FfnOut, s.Hidden, intconv.To[int](rh), 1)
 }
 
 // InklingStack is the forward pass: the token-embedding norm, one application per layer VISIT in execution order, and the output depth mix, which
@@ -456,7 +457,7 @@ func InklingStack(
 	conv, _, _ := InklingConvLayout(c, max(c.PoolBatch, c.BatchB))
 	ib := &inklingBuilder{
 		c: c, s: CreateInklingScratch(c, mem, rows), mem: mem, kvl: InklingKVLayout(c, c.BatchB, isSWA), conv: conv, isSWA: isSWA,
-		rows: rows, rh: uint64(rows * c.HiddenDim),
+		rows: rows, rh: intconv.To[uint64](rows * c.HiddenDim),
 		weights: func(l int) inklingLayerWeights {
 			return inklingLayerWeights{base: LayerBase(residentLayers, layerLogicalOffsets, l), layout: layouts[l], fb: c.FallbackQuant}
 		},
@@ -467,7 +468,7 @@ func InklingStack(
 	pre := func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
 		// the MoE combine adds onto a zero row block: derive it from the (finite) embedded input every dispatch, so no host
 		// zeroing has to track which shape last used the pool
-		b = b.Scale(s.Hidden, s.Zero, int(ib.rh), 0)
+		b = b.Scale(s.Hidden, s.Zero, intconv.To[int](ib.rh), 0)
 		if w0.has("token_embd_norm") {
 			b = b.RMSNormBatched(s.Hidden, w0.off("token_embd_norm"), s.FfnIn, c.HiddenDim, 1e-6, 1, rows)
 			b = ib.copyRows(b, s.FfnIn, s.Hidden)
@@ -501,9 +502,9 @@ func InklingStack(
 				// the previous pass's bank after its first core block, then its output, are the message states
 				nMsg := ib.nBank - (preludeBank + 1)
 				for j := 0; j < nMsg; j++ {
-					b = ib.copyRows(b, s.Bank+uint64(preludeBank+1+j)*ib.rh, s.MsgBank+uint64(j)*ib.rh)
+					b = ib.copyRows(b, s.Bank+intconv.To[uint64](preludeBank+1+j)*ib.rh, s.MsgBank+uint64(j)*ib.rh)
 				}
-				b = ib.copyRows(b, s.Hidden, s.MsgBank+uint64(nMsg)*ib.rh)
+				b = ib.copyRows(b, s.Hidden, s.MsgBank+intconv.To[uint64](nMsg)*ib.rh)
 				passBank = nMsg
 				b = ib.copyRows(b, s.Prelude, s.Hidden)
 				ib.nBank = preludeBank
@@ -515,7 +516,7 @@ func InklingStack(
 				ib.err = fmt.Errorf("inkling2: looped layer %d has no loop_msg_query", v.Phys)
 				return b
 			}
-			b = b.InklingDepthMix(s.MsgBank, s.MsgBank+uint64(passBank)*ib.rh, lw.off("loop_msg_query"), s.Msg, rows, c.HiddenDim, passBank, 4, ib.rh, ib.rh, 1e-6)
+			b = b.InklingDepthMix(s.MsgBank, s.MsgBank+intconv.To[uint64](passBank)*ib.rh, lw.off("loop_msg_query"), s.Msg, rows, c.HiddenDim, passBank, 4, ib.rh, ib.rh, 1e-6)
 			msgs = s.Msg
 		}
 		return ib.layer(b, v, v.Phys, msgs)

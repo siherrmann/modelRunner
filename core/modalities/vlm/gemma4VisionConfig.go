@@ -65,7 +65,7 @@ type gemma4HFConfig struct {
 // from vision_config. A missing or non-positive required field is an error
 // naming the JSON path of the field; there is no silent fallback to E4B values.
 func Gemma4VisionSpecFromConfigJSON(configPath string) (*VisionEncoderSpec, error) {
-	raw, err := os.ReadFile(configPath)
+	raw, err := os.ReadFile(configPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("gemma4 config %q: %w", configPath, err)
 	}

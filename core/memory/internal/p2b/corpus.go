@@ -14,6 +14,7 @@ import (
 
 	"github.com/siherrmann/gpuer/core/graph"
 	"github.com/siherrmann/gpuer/core/vec"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 	"github.com/siherrmann/modelrunner/core/memory/store"
 )
@@ -84,7 +85,7 @@ func LoadCorpus(root string, maxMB int) *Corpus {
 	var fileStarts []int
 	c := &Corpus{Root: root, MaxMB: maxMB}
 	for _, f := range files {
-		b, err := os.ReadFile(f)
+		b, err := os.ReadFile(f) // #nosec G304 -- the evaluation reads the repository and files the user names
 		if err != nil || total > int64(maxMB)<<20 {
 			continue
 		}
@@ -124,12 +125,12 @@ func LoadCorpus(root string, maxMB int) *Corpus {
 	c.Text = make([]uint32, n)
 	c.Terms = make([][]uint32, n)
 	for i, u := range units {
-		c.Start[i], c.End[i] = int32(u.Start), int32(u.End)
+		c.Start[i], c.End[i] = intconv.To[int32](u.Start), intconv.To[int32](u.End)
 		copy(c.Cent[i*Dim:], u.Cent)
 		c.Rare[i] = append([]uint32(nil), u.Rare...)
-		c.Src[i] = int32(sort.Search(len(fileStarts), func(k int) bool { return fileStarts[k] > u.Start }) - 1)
+		c.Src[i] = intconv.To[int32](sort.Search(len(fileStarts), func(k int) bool { return fileStarts[k] > u.Start }) - 1)
 		if u.End > u.Start && u.End < len(pref) {
-			c.Text[i] = uint32(pref[u.End] - pref[u.Start])
+			c.Text[i] = intconv.To[uint32](pref[u.End] - pref[u.Start])
 		} else {
 			c.Text[i] = 200
 		}
@@ -143,7 +144,7 @@ func LoadCorpus(root string, maxMB int) *Corpus {
 	}
 	// topic labels: the communities of the unit graph (one level; they replace the hierarchy levels of V1/V2.W3)
 	lab := make([]int32, n)
-	base := int32(len(units))
+	base := intconv.To[int32](len(units))
 	for i := range lab {
 		lab[i] = base + int32(i)
 	}
@@ -166,7 +167,7 @@ func LoadCorpus(root string, maxMB int) *Corpus {
 
 // Save caches the corpus (gob).
 func (c *Corpus) Save(path string) error {
-	f, err := os.Create(path)
+	f, err := os.Create(path) // #nosec G304 -- the evaluation reads the repository and files the user names
 	if err != nil {
 		return err
 	}
@@ -176,7 +177,7 @@ func (c *Corpus) Save(path string) error {
 
 // LoadCached reads a cached corpus.
 func LoadCached(path string) (*Corpus, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the evaluation reads the repository and files the user names
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +211,7 @@ func densify(l []int32) []int32 {
 	out := make([]int32, len(l))
 	for i, x := range l {
 		if _, ok := m[x]; !ok {
-			m[x] = int32(len(m))
+			m[x] = intconv.To[int32](len(m))
 		}
 		out[i] = m[x]
 	}
@@ -333,7 +334,7 @@ func (c *Corpus) Seeds(perm, invp []int32) func(t int32, rng *rand.Rand) []int32
 				lo, hi := n*ch/chunks, n*(ch+1)/chunks
 				var best []Nbr
 				for i := lo; i < hi; i++ {
-					if int32(i) == old {
+					if intconv.To[int32](i) == old {
 						continue
 					}
 					var s float32
@@ -343,7 +344,7 @@ func (c *Corpus) Seeds(perm, invp []int32) func(t int32, rng *rand.Rand) []int32
 					if len(best) == 4 && s <= best[3].S {
 						continue
 					}
-					best = append(best, Nbr{int32(i), s})
+					best = append(best, Nbr{intconv.To[int32](i), s})
 					for p := len(best) - 1; p > 0 && best[p].S > best[p-1].S; p-- {
 						best[p], best[p-1] = best[p-1], best[p]
 					}

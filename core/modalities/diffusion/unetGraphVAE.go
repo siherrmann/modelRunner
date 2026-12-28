@@ -161,7 +161,7 @@ func (v *VAEDecoder2D) ensureShift(r *vaePreResolvedWeights, channels int) error
 	}
 	if v.dShift == nil || v.dShift.Size() != int64(channels)*4 {
 		if v.dShift != nil {
-			v.Driver.Free(v.dShift)
+			_ = v.Driver.Free(v.dShift)
 			v.dShift = nil
 		}
 		p, err := v.Driver.Alloc(int64(channels) * 4)
@@ -173,7 +173,7 @@ func (v *VAEDecoder2D) ensureShift(r *vaePreResolvedWeights, channels int) error
 			shift[i] = v.ShiftFactor
 		}
 		if err := v.Driver.MemcpyH2D(p, core.Float32ToBytes(shift)); err != nil {
-			v.Driver.Free(p)
+			_ = v.Driver.Free(p)
 			return fmt.Errorf("vae graph: upload shift vector: %w", err)
 		}
 		v.dShift = p

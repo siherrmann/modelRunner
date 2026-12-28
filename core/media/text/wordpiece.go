@@ -5,6 +5,8 @@ import (
 	"unicode"
 
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // defaultMaxInputCharsPerWord caps how long a single whitespace-delimited
@@ -88,7 +90,7 @@ func (t *WordPieceTokenizer) LookupToken(token string) int32 {
 
 // TODO: add comment
 func (t *WordPieceTokenizer) LookupID(id int32) string {
-	if id >= 0 && id < int32(len(t.vocab)) {
+	if id >= 0 && id < intconv.To[int32](len(t.vocab)) {
 		return t.vocab[id]
 	}
 	return ""
@@ -156,7 +158,7 @@ func (t *WordPieceTokenizer) Decode(tokens []int32) (string, error) {
 	var sb strings.Builder
 	first := true
 	for _, id := range tokens {
-		if id < 0 || id >= int32(len(t.vocab)) {
+		if id < 0 || id >= intconv.To[int32](len(t.vocab)) {
 			continue
 		}
 		if id == t.clsID || id == t.sepID || id == t.padID {

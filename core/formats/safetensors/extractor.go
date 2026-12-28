@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TensorProvider defines the interface for querying tensor data across single and sharded readers.
@@ -291,6 +292,23 @@ type hfConfigJSON struct {
 	LookaheadSplitLayers  *int          `json:"lookahead_split_layers"`
 }
 
+// check rejects sizes the 32 bit fields of a ModelConfig cannot hold.
+func (c *hfConfigJSON) check() error {
+	sizes := []int{c.HiddenSize, c.NumHiddenLayers, c.NumAttentionHeads, c.NumKeyValueHeads, c.HeadDim, c.GlobalHeadDim, c.IntermediateSize, c.VocabSize,
+		c.MaxPositionEmbeddings, c.SlidingWindow, c.NumKVSharedLayers, c.TypeVocabSize, c.PositionBuckets}
+	for _, p := range []*int{c.PadTokenID, c.Lookahead, c.LookaheadSplitLayers} {
+		if p != nil {
+			sizes = append(sizes, *p)
+		}
+	}
+	for _, v := range sizes {
+		if v > math.MaxInt32 {
+			return fmt.Errorf("config.json: the value %d is too large", v)
+		}
+	}
+	return nil
+}
+
 // bertFamilyModelTypes/bertFamilyArchitectures name the bidirectional-encoder
 // checkpoints (embedders, cross-encoder rerankers, GLiNER-style extractors)
 // this extractor recognizes as the "bert" normalized architecture -- plain
@@ -383,7 +401,7 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 
 	if configDir != "" {
 		cfgPath := filepath.Join(configDir, "config.json")
-		if data, err := os.ReadFile(cfgPath); err == nil {
+		if data, err := os.ReadFile(cfgPath); err == nil { // #nosec G304 -- a file of the checkpoint the caller names
 			var hf hfConfigJSON
 			if errU := json.Unmarshal(data, &hf); errU == nil && isQwen4ModelType(hf.ModelType) {
 				q, errQ := qwen4Config(data)
@@ -396,6 +414,10 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 				target := &hf
 				if hf.TextConfig != nil {
 					target = hf.TextConfig
+				}
+				if err := target.check(); err != nil {
+					e.configErr = err
+					return cfg
 				}
 				if strings.Contains(strings.ToLower(hf.ModelType), "gemma4") || strings.Contains(strings.ToLower(hf.ModelType), "gemma3n") ||
 					(len(hf.Architectures) > 0 && (strings.Contains(strings.ToLower(hf.Architectures[0]), "gemma4") || strings.Contains(strings.ToLower(hf.Architectures[0]), "gemma3n"))) {
@@ -413,33 +435,33 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 				cfg.BlockDiffusion = strings.HasPrefix(strings.ToLower(hf.ModelType), "a2d-")
 
 				if target.HiddenSize > 0 {
-					cfg.EmbeddingDim = uint32(target.HiddenSize)
+					cfg.EmbeddingDim = intconv.To[uint32](target.HiddenSize)
 				}
 				if target.NumHiddenLayers > 0 {
-					cfg.BlockCount = uint32(target.NumHiddenLayers)
+					cfg.BlockCount = intconv.To[uint32](target.NumHiddenLayers)
 				}
 				if target.NumAttentionHeads > 0 {
-					cfg.HeadCount = uint32(target.NumAttentionHeads)
+					cfg.HeadCount = intconv.To[uint32](target.NumAttentionHeads)
 				}
 				if target.NumKeyValueHeads > 0 {
-					cfg.KVHeadCount = uint32(target.NumKeyValueHeads)
+					cfg.KVHeadCount = intconv.To[uint32](target.NumKeyValueHeads)
 				}
 				if target.HeadDim > 0 {
-					cfg.HeadDim = uint32(target.HeadDim)
+					cfg.HeadDim = intconv.To[uint32](target.HeadDim)
 				} else if cfg.HeadCount > 0 && cfg.EmbeddingDim%cfg.HeadCount == 0 {
 					cfg.HeadDim = cfg.EmbeddingDim / cfg.HeadCount
 				}
 				if target.GlobalHeadDim > 0 {
-					cfg.GlobalHeadDim = uint32(target.GlobalHeadDim)
+					cfg.GlobalHeadDim = intconv.To[uint32](target.GlobalHeadDim)
 				}
 				if target.IntermediateSize > 0 {
-					cfg.IntermediateDim = uint32(target.IntermediateSize)
+					cfg.IntermediateDim = intconv.To[uint32](target.IntermediateSize)
 				}
 				if target.VocabSize > 0 {
-					cfg.VocabularySize = uint32(target.VocabSize)
+					cfg.VocabularySize = intconv.To[uint32](target.VocabSize)
 				}
 				if target.MaxPositionEmbeddings > 0 {
-					cfg.ContextLength = uint32(target.MaxPositionEmbeddings)
+					cfg.ContextLength = intconv.To[uint32](target.MaxPositionEmbeddings)
 				}
 				if target.RMSNormEPS > 0 {
 					cfg.RMSNormEPS = target.RMSNormEPS
@@ -451,16 +473,16 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 					cfg.FinalLogitSoftcapping = target.FinalLogitSoftcapping
 				}
 				if target.SlidingWindow > 0 {
-					cfg.SlidingWindow = uint32(target.SlidingWindow)
+					cfg.SlidingWindow = intconv.To[uint32](target.SlidingWindow)
 				}
 				if target.NumKVSharedLayers > 0 {
-					cfg.SharedKVLayers = uint32(target.NumKVSharedLayers)
+					cfg.SharedKVLayers = intconv.To[uint32](target.NumKVSharedLayers)
 					if cfg.BlockCount > cfg.SharedKVLayers {
 						cfg.SharedKVLayerIndex = cfg.BlockCount - cfg.SharedKVLayers
 					}
 				}
 				if target.TypeVocabSize > 0 {
-					cfg.TypeVocabSize = uint32(target.TypeVocabSize)
+					cfg.TypeVocabSize = intconv.To[uint32](target.TypeVocabSize)
 				}
 				if target.LayerNormEPS > 0 {
 					cfg.LayerNormEPS = target.LayerNormEPS
@@ -469,7 +491,7 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 				}
 				if cfg.Architecture == "deberta" {
 					cfg.RelativeAttention = target.RelativeAttention != nil && *target.RelativeAttention
-					cfg.PositionBuckets = uint32(target.PositionBuckets)
+					cfg.PositionBuckets = intconv.Wrap[uint32](target.PositionBuckets) // -1 stands for "not set"
 					for _, t := range strings.Split(target.PosAttType, "|") {
 						switch strings.TrimSpace(strings.ToLower(t)) {
 						case "c2p":
@@ -497,10 +519,10 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 						cfg.HasLookaheadMask = true
 						divideValue := cfg.BlockCount
 						if target.LookaheadSplitLayers != nil && *target.LookaheadSplitLayers > 0 {
-							divideValue = uint32(*target.LookaheadSplitLayers)
+							divideValue = intconv.To[uint32](*target.LookaheadSplitLayers)
 						}
 						if divideValue > 0 {
-							cfg.EffectiveLookahead = uint32(*target.Lookahead) / divideValue
+							cfg.EffectiveLookahead = intconv.Wrap[uint32](*target.Lookahead) / divideValue
 						}
 					}
 				}
@@ -514,13 +536,13 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 	}
 
 	if emb, ok := e.mappedTensors["token_embd.weight"]; ok && len(emb.Dims) == 2 {
-		cfg.VocabularySize = uint32(emb.Dims[0])
-		cfg.EmbeddingDim = uint32(emb.Dims[1])
+		cfg.VocabularySize = intconv.To[uint32](emb.Dims[0])
+		cfg.EmbeddingDim = intconv.To[uint32](emb.Dims[1])
 	} else if e.provider != nil {
 		for _, name := range []string{"model.embed_tokens.weight", "embed_tokens.weight", "model.language_model.embed_tokens.weight"} {
 			if info, ok := e.provider.GetTensorInfo(name); ok && len(info.Dims) == 2 {
-				cfg.VocabularySize = uint32(info.Dims[0])
-				cfg.EmbeddingDim = uint32(info.Dims[1])
+				cfg.VocabularySize = intconv.To[uint32](info.Dims[0])
+				cfg.EmbeddingDim = intconv.To[uint32](info.Dims[1])
 				break
 			}
 		}
@@ -552,7 +574,7 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 
 	if q, ok := e.mappedTensors["blk.0.attn_q.weight"]; ok && len(q.Dims) == 2 && cfg.EmbeddingDim > 0 {
 		projDim := q.Dims[0]
-		if uint32(q.Dims[1]) != cfg.EmbeddingDim {
+		if intconv.To[uint32](q.Dims[1]) != cfg.EmbeddingDim {
 			projDim = q.Dims[1]
 		}
 		headDim := uint32(64)
@@ -560,15 +582,15 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 			headDim = 128
 		}
 		cfg.HeadDim = headDim
-		cfg.HeadCount = uint32(projDim) / headDim
+		cfg.HeadCount = intconv.To[uint32](projDim) / headDim
 		cfg.KVHeadCount = cfg.HeadCount
 
 		if k, ok := e.mappedTensors["blk.0.attn_k.weight"]; ok && len(k.Dims) == 2 {
 			kProjDim := k.Dims[0]
-			if uint32(k.Dims[1]) != cfg.EmbeddingDim {
+			if intconv.To[uint32](k.Dims[1]) != cfg.EmbeddingDim {
 				kProjDim = k.Dims[1]
 			}
-			cfg.KVHeadCount = uint32(kProjDim) / headDim
+			cfg.KVHeadCount = intconv.To[uint32](kProjDim) / headDim
 		}
 	} else {
 		cfg.HeadCount = 32
@@ -577,10 +599,10 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 	}
 
 	if gate, ok := e.mappedTensors["blk.0.ffn_gate.weight"]; ok && len(gate.Dims) == 2 {
-		if uint32(gate.Dims[0]) == cfg.EmbeddingDim {
-			cfg.IntermediateDim = uint32(gate.Dims[1])
+		if intconv.To[uint32](gate.Dims[0]) == cfg.EmbeddingDim {
+			cfg.IntermediateDim = intconv.To[uint32](gate.Dims[1])
 		} else {
-			cfg.IntermediateDim = uint32(gate.Dims[0])
+			cfg.IntermediateDim = intconv.To[uint32](gate.Dims[0])
 		}
 	} else if cfg.EmbeddingDim > 0 {
 		cfg.IntermediateDim = (cfg.EmbeddingDim * 8) / 3

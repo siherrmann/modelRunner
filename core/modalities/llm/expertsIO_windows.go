@@ -42,7 +42,7 @@ func diskFreeBytes(dir string) (int64, bool) {
 		return 0, false
 	}
 	var avail, total, free uint64
-	r, _, _ := procGetDiskFreeSpaceExW.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&avail)), uintptr(unsafe.Pointer(&total)), uintptr(unsafe.Pointer(&free)))
+	r, _, _ := procGetDiskFreeSpaceExW.Call(uintptr(unsafe.Pointer(p)), uintptr(unsafe.Pointer(&avail)), uintptr(unsafe.Pointer(&total)), uintptr(unsafe.Pointer(&free))) // #nosec G103 -- the system call takes the address of the value
 	if r == 0 {
 		return 0, false
 	}

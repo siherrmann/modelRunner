@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"unsafe"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TODO: add comment
@@ -128,7 +130,7 @@ func DequantizeQ8_0ToF32Bytes(src []byte, dst []byte) error {
 
 		blockOffset := i * 32 * 4
 		for j := 0; j < 32; j++ {
-			q := float32(int8(qs[j]))
+			q := float32(intconv.Wrap[int8](qs[j]))
 			f := q * scale
 			binary.LittleEndian.PutUint32(dst[blockOffset+j*4:], math.Float32bits(f))
 		}
@@ -170,11 +172,11 @@ func DequantizeBF16ToF32Bytes(src []byte, dst []byte) error {
 		return nil
 	}
 
-	srcPtr := (*uint16)(unsafe.Pointer(&src[0]))
-	dstPtr := (*uint32)(unsafe.Pointer(&dst[0]))
+	srcPtr := (*uint16)(unsafe.Pointer(&src[0])) // #nosec G103 -- the lengths of src and dst are checked above
+	dstPtr := (*uint32)(unsafe.Pointer(&dst[0])) // #nosec G103 -- the lengths of src and dst are checked above
 
-	srcSlice := unsafe.Slice(srcPtr, numElements)
-	dstSlice := unsafe.Slice(dstPtr, numElements)
+	srcSlice := unsafe.Slice(srcPtr, numElements) // #nosec G103 -- the lengths of src and dst are checked above
+	dstSlice := unsafe.Slice(dstPtr, numElements) // #nosec G103 -- the lengths of src and dst are checked above
 
 	ParallelRanges(numElements, func(lo, hi int) {
 		for i := lo; i < hi; i++ {
@@ -212,7 +214,7 @@ func DequantizeI8ToF32Bytes(src []byte, dst []byte) error {
 	}
 
 	for i := 0; i < numElements; i++ {
-		f := float32(int8(src[i]))
+		f := float32(intconv.Wrap[int8](src[i]))
 		binary.LittleEndian.PutUint32(dst[i*4:], math.Float32bits(f))
 	}
 	return nil
@@ -354,15 +356,15 @@ func DequantizeQ6_KToF32Bytes(src []byte, dst []byte) error {
 
 			for l := 0; l < 32; l++ {
 				is := sc_off + l/16
-				q1 := int8((ql[ql_off+l]&0x0F)|(((qh[qh_off+l]>>0)&3)<<4)) - 32
-				q2 := int8((ql[ql_off+l+32]&0x0F)|(((qh[qh_off+l]>>2)&3)<<4)) - 32
-				q3 := int8((ql[ql_off+l]>>4)|(((qh[qh_off+l]>>4)&3)<<4)) - 32
-				q4 := int8((ql[ql_off+l+32]>>4)|(((qh[qh_off+l]>>6)&3)<<4)) - 32
+				q1 := intconv.Wrap[int8]((ql[ql_off+l]&0x0F)|(((qh[qh_off+l]>>0)&3)<<4)) - 32
+				q2 := intconv.Wrap[int8]((ql[ql_off+l+32]&0x0F)|(((qh[qh_off+l]>>2)&3)<<4)) - 32
+				q3 := intconv.Wrap[int8]((ql[ql_off+l]>>4)|(((qh[qh_off+l]>>4)&3)<<4)) - 32
+				q4 := intconv.Wrap[int8]((ql[ql_off+l+32]>>4)|(((qh[qh_off+l]>>6)&3)<<4)) - 32
 
-				f1 := d * float32(int8(scales[is+0])) * float32(q1)
-				f2 := d * float32(int8(scales[is+2])) * float32(q2)
-				f3 := d * float32(int8(scales[is+4])) * float32(q3)
-				f4 := d * float32(int8(scales[is+6])) * float32(q4)
+				f1 := d * float32(intconv.Wrap[int8](scales[is+0])) * float32(q1)
+				f2 := d * float32(intconv.Wrap[int8](scales[is+2])) * float32(q2)
+				f3 := d * float32(intconv.Wrap[int8](scales[is+4])) * float32(q3)
+				f4 := d * float32(intconv.Wrap[int8](scales[is+6])) * float32(q4)
 
 				binary.LittleEndian.PutUint32(dst[blockOffset+(n+l)*4:], math.Float32bits(f1))
 				binary.LittleEndian.PutUint32(dst[blockOffset+(n+l+32)*4:], math.Float32bits(f2))
@@ -479,7 +481,7 @@ func QuantizeF32ToQ8_0Bytes(src []byte, dst []byte) error {
 			} else if q < -127 {
 				q = -127
 			}
-			dst[dstOff+2+(i-start)] = byte(int8(q))
+			dst[dstOff+2+(i-start)] = intconv.Wrap[byte](int8(q))
 		}
 	}
 	return nil

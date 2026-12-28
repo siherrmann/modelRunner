@@ -10,6 +10,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Gemma4VisionEncoder runs a real, GPU-dispatched forward pass of Google
@@ -71,7 +72,7 @@ func NewGemma4VisionEncoder(drv backend.GPUDriver, eng backend.MathEngine, strea
 	onesHead, err := backend.AllocSlice(drv, onesFloat32(spec.HeadDim))
 	if err != nil {
 		w.Close(drv)
-		drv.Free(onesHidden)
+		_ = drv.Free(onesHidden)
 		return nil, fmt.Errorf("gemma4 vision: alloc onesHead failed: %w", err)
 	}
 
@@ -179,7 +180,7 @@ func (v *Gemma4VisionEncoder) EncodeRaw(ctx core.GPUContext, patches []float32, 
 		return nil, 0, fmt.Errorf("gemma4 vision: alloc output failed: %w", err)
 	}
 	if err := v.Driver.MemcpyD2D(dPooled, 0, c.Ptr(aux.out), 0, outBytes); err != nil {
-		v.Driver.Free(dPooled)
+		_ = v.Driver.Free(dPooled)
 		return nil, 0, err
 	}
 	return dPooled, outputLen, nil
@@ -234,8 +235,8 @@ func (v *Gemma4VisionEncoder) buildEncode(ctx core.GPUContext, xPos, yPos []int3
 func i32Bytes(s []int32) []byte {
 	b := make([]byte, len(s)*4)
 	for i, x := range s {
-		u := uint32(x)
-		b[i*4], b[i*4+1], b[i*4+2], b[i*4+3] = byte(u), byte(u>>8), byte(u>>16), byte(u>>24)
+		u := intconv.Wrap[uint32](x)
+		b[i*4], b[i*4+1], b[i*4+2], b[i*4+3] = intconv.Wrap[byte](u), intconv.Wrap[byte](u>>8), intconv.Wrap[byte](u>>16), byte(u>>24)
 	}
 	return b
 }
@@ -265,12 +266,12 @@ func (v *Gemma4VisionEncoder) Project(ctx core.GPUContext, dRaw backend.DevicePt
 		return c, nil
 	})
 	if err != nil {
-		v.Driver.Free(dRaw)
+		_ = v.Driver.Free(dRaw)
 		return nil, fmt.Errorf("gemma4 vision: projection program: %w", err)
 	}
 	aux := c.Aux.(*g4pAux)
 	err = v.Driver.MemcpyD2D(c.Ptr(aux.in), 0, dRaw, 0, int64(numTokens*v.HiddenDim)*4)
-	v.Driver.Free(dRaw)
+	_ = v.Driver.Free(dRaw)
 	if err != nil {
 		return nil, fmt.Errorf("gemma4 vision: embedding projection failed: %w", err)
 	}
@@ -283,7 +284,7 @@ func (v *Gemma4VisionEncoder) Project(ctx core.GPUContext, dRaw backend.DevicePt
 		return nil, err
 	}
 	if err := v.Driver.MemcpyD2D(dProjected, 0, c.Ptr(aux.out), 0, outBytes); err != nil {
-		v.Driver.Free(dProjected)
+		_ = v.Driver.Free(dProjected)
 		return nil, err
 	}
 	return dProjected, nil

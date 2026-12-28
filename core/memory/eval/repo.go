@@ -61,6 +61,11 @@ var skipDir = map[string]bool{".git": true, ".cache": true, "node_modules": true
 func LoadRepo(root string, goDirs []string, docGlobs []string) (*Repo, error) {
 	r := &Repo{Root: root, TestFile: map[string]*GoFile{}, ByName: map[string][]*Decl{}, Modules: map[string]string{}}
 	// modules (go.mod "module" lines anywhere shallow)
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
 	_ = filepath.Walk(root, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			return nil
@@ -72,10 +77,10 @@ func LoadRepo(root string, goDirs []string, docGlobs []string) (*Repo, error) {
 			return nil
 		}
 		if fi.Name() == "go.mod" {
-			b, _ := os.ReadFile(p)
+			rel, _ := filepath.Rel(root, p)
+			b, _ := dir.ReadFile(rel)
 			if m := modulePath(b); m != "" {
-				rel, _ := filepath.Rel(root, filepath.Dir(p))
-				r.Modules[m] = filepath.ToSlash(rel)
+				r.Modules[m] = filepath.ToSlash(filepath.Dir(rel))
 			}
 		}
 		return nil
@@ -84,7 +89,7 @@ func LoadRepo(root string, goDirs []string, docGlobs []string) (*Repo, error) {
 		m, _ := filepath.Glob(filepath.Join(root, g))
 		sort.Strings(m)
 		for _, f := range m {
-			b, err := os.ReadFile(f)
+			b, err := os.ReadFile(f) // #nosec G304 -- the evaluation reads the repository and files the user names
 			if err != nil || len(b) < 400 {
 				continue
 			}

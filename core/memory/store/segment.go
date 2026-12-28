@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/core/vec"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -258,7 +259,7 @@ func (t *bigramTable) each(f func(key uint64, v uint32)) {
 func (t *bigramTable) grow() {
 	ok, ov := t.keys, t.vals
 	size := len(ok) * 2
-	t.keys, t.vals, t.mask, t.n = make([]uint64, size), make([]uint32, size), uint64(size-1), 0
+	t.keys, t.vals, t.mask, t.n = make([]uint64, size), make([]uint32, size), intconv.To[uint64](size-1), 0
 	for i, k := range ok {
 		if k != 0 {
 			t.put(k, ov[i])

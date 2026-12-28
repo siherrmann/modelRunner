@@ -70,7 +70,7 @@ func loadSpecMaterial(env *Env) (*specMaterial, string, error) {
 			m.filler = append(m.filler, p.Text)
 		}
 	}
-	rng := rand.New(rand.NewSource(o.Seed + 7))
+	rng := rand.New(rand.NewSource(o.Seed + 7)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	rng.Shuffle(len(m.filler), func(i, j int) { m.filler[i], m.filler[j] = m.filler[j], m.filler[i] })
 	for _, f := range r.Go { // real Go source chunks (60 lines) as additional distinct filler
 		b, err := os.ReadFile(filepath.Join(r.Root, f.Rel))
@@ -108,7 +108,7 @@ func (m *specMaterial) items(pipe *llm.ModelRunner, target int, seed int64) []st
 		items = append(items, s)
 		tok += tokCount(s) + 12
 	}
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	rng.Shuffle(len(items), func(i, j int) { items[i], items[j] = items[j], items[i] })
 	return items
 }

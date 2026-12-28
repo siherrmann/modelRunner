@@ -57,7 +57,7 @@ func docsCorpus(root string) *corpus {
 			words[i] = append(words[i], w)
 		}
 	}
-	rng := rand.New(rand.NewSource(3))
+	rng := rand.New(rand.NewSource(3)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	var qs []eval.CodeQuestion
 	for i, s := range secs {
 		if s.b-s.a < 120 {

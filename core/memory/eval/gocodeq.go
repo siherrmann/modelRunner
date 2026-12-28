@@ -18,7 +18,7 @@ type CodeQuestion struct {
 
 // CodeQuestions builds the question set from the repository.
 func CodeQuestions(c *GoCorpus, perKind int, seed int64) []CodeQuestion {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	callers := map[*GoDecl][]*GoDecl{}
 	callees := map[*GoDecl][]*GoDecl{}
 	for e := range c.CallEdges() {

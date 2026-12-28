@@ -2,6 +2,8 @@ package image
 
 import (
 	"errors"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // This file is a bit-exact port of the libjpeg / libjpeg-turbo decode path that
@@ -315,7 +317,7 @@ func (d *jpegDecoder) getBit() int { return d.getBits(1) }
 func (d *jpegDecoder) decodeHuff(h *jpegHuff) int {
 	code := int32(0)
 	for l := 1; l <= 16; l++ {
-		code = code<<1 | int32(d.getBit())
+		code = code<<1 | intconv.Wrap[int32](d.getBit())
 		if h.maxcode[l] >= 0 && code <= h.maxcode[l] && code >= h.mincode[l] {
 			return int(h.vals[h.valptr[l]+code-h.mincode[l]])
 		}
@@ -454,7 +456,7 @@ func (d *jpegDecoder) decodeBlock(c *jpegComp, blk []int16, ss, se, ah, al int) 
 		}
 		s := d.decodeHuff(dcT)
 		c.pred += extend(d.getBits(s), s)
-		blk[0] = int16(c.pred)
+		blk[0] = intconv.Wrap[int16](c.pred)
 		for k := 1; k < 64; k++ {
 			rs := d.decodeHuff(acT)
 			r, s := rs>>4, rs&15
@@ -469,7 +471,7 @@ func (d *jpegDecoder) decodeBlock(c *jpegComp, blk []int16, ss, se, ah, al int) 
 			if k > 63 {
 				break
 			}
-			blk[jpegZigzag[k]] = int16(extend(d.getBits(s), s))
+			blk[jpegZigzag[k]] = intconv.Wrap[int16](extend(d.getBits(s), s))
 		}
 		return nil
 	}
@@ -482,7 +484,7 @@ func (d *jpegDecoder) decodeBlock(c *jpegComp, blk []int16, ss, se, ah, al int) 
 			}
 			s := d.decodeHuff(dcT)
 			c.pred += extend(d.getBits(s), s)
-			blk[0] = int16(c.pred << uint(al))
+			blk[0] = intconv.Wrap[int16](c.pred << uint(al))
 		} else if d.getBit() != 0 {
 			blk[0] |= int16(1 << uint(al))
 		}
@@ -506,7 +508,7 @@ func (d *jpegDecoder) decodeBlock(c *jpegComp, blk []int16, ss, se, ah, al int) 
 				if k > 63 {
 					break
 				}
-				blk[jpegZigzag[k]] = int16(extend(d.getBits(s), s) * (1 << uint(al)))
+				blk[jpegZigzag[k]] = intconv.Wrap[int16](extend(d.getBits(s), s) * (1 << uint(al)))
 			} else if r == 15 {
 				k += 15
 			} else {
@@ -706,13 +708,13 @@ func upsampleComp(c *jpegComp, hs, vs int) (out []byte, stride int) {
 		for r := 0; r < c.downH; r++ {
 			src, dst := in(r), out[r*stride:(r+1)*stride]
 			dst[0] = src[0]
-			dst[1] = byte((int(src[0])*3 + int(src[1]) + 2) >> 2)
+			dst[1] = intconv.Wrap[byte]((int(src[0])*3 + int(src[1]) + 2) >> 2)
 			for x := 1; x < w-1; x++ {
 				v := int(src[x]) * 3
-				dst[2*x] = byte((v + int(src[x-1]) + 1) >> 2)
-				dst[2*x+1] = byte((v + int(src[x+1]) + 2) >> 2)
+				dst[2*x] = intconv.Wrap[byte]((v + int(src[x-1]) + 1) >> 2)
+				dst[2*x+1] = intconv.Wrap[byte]((v + int(src[x+1]) + 2) >> 2)
 			}
-			dst[2*w-2] = byte((int(src[w-1])*3 + int(src[w-2]) + 1) >> 2)
+			dst[2*w-2] = intconv.Wrap[byte]((int(src[w-1])*3 + int(src[w-2]) + 1) >> 2)
 			dst[2*w-1] = src[w-1]
 		}
 	case hs == 2 && vs == 2 && w > 2:
@@ -728,19 +730,19 @@ func upsampleComp(c *jpegComp, hs, vs int) (out []byte, stride int) {
 				dst := out[(2*r+v)*stride : (2*r+v+1)*stride]
 				cs := func(x int) int { return int(s0[x])*3 + int(s1[x]) }
 				this, next := cs(0), cs(1)
-				dst[0] = byte((this*4 + 8) >> 4)
-				dst[1] = byte((this*3 + next + 7) >> 4)
+				dst[0] = intconv.Wrap[byte]((this*4 + 8) >> 4)
+				dst[1] = intconv.Wrap[byte]((this*3 + next + 7) >> 4)
 				last := this
 				this = next
 				for x := 1; x < w-1; x++ {
 					next = cs(x + 1)
-					dst[2*x] = byte((this*3 + last + 8) >> 4)
-					dst[2*x+1] = byte((this*3 + next + 7) >> 4)
+					dst[2*x] = intconv.Wrap[byte]((this*3 + last + 8) >> 4)
+					dst[2*x+1] = intconv.Wrap[byte]((this*3 + next + 7) >> 4)
 					last = this
 					this = next
 				}
-				dst[2*w-2] = byte((this*3 + last + 8) >> 4)
-				dst[2*w-1] = byte((this*4 + 7) >> 4)
+				dst[2*w-2] = intconv.Wrap[byte]((this*3 + last + 8) >> 4)
+				dst[2*w-1] = intconv.Wrap[byte]((this*4 + 7) >> 4)
 			}
 		}
 	case hs == 1 && vs == 2:
@@ -756,7 +758,7 @@ func upsampleComp(c *jpegComp, hs, vs int) (out []byte, stride int) {
 				}
 				dst := out[(2*r+v)*stride : (2*r+v+1)*stride]
 				for x := 0; x < w; x++ {
-					dst[x] = byte((int(s0[x])*3 + int(s1[x]) + bias) >> 2)
+					dst[x] = intconv.Wrap[byte]((int(s0[x])*3 + int(s1[x]) + bias) >> 2)
 				}
 			}
 		}

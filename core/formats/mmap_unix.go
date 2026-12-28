@@ -23,7 +23,7 @@ func MmapFileWithDirectDisk(file *os.File, size int64, directDisk bool) ([]byte,
 		return nil, err
 	}
 	if directDisk && len(data) > 0 {
-		_, _, _ = syscall.Syscall(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), 3)
+		_, _, _ = syscall.Syscall(syscall.SYS_MADVISE, uintptr(unsafe.Pointer(&data[0])), uintptr(len(data)), 3) // #nosec G103 -- the system call takes the address of the mapping
 	}
 	return data, nil
 }

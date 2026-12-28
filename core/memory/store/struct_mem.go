@@ -7,6 +7,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/core/graph/affinity"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -78,7 +79,7 @@ func centBits(c []float32) []uint16 {
 	out := make([]uint16, 2*len(c))
 	for i, f := range c {
 		b := math.Float32bits(f)
-		out[2*i], out[2*i+1] = uint16(b), uint16(b>>16)
+		out[2*i], out[2*i+1] = intconv.Wrap[uint16](b), uint16(b>>16)
 	}
 	return out
 }
@@ -94,7 +95,7 @@ func centFromBits(w []uint16) []float32 {
 // An op travels as a standard WALEdge: Ch[0], Ch[1] = the float32 bits of the value, Ch[2] = the channel.
 func opToWAL(o affinity.Op) models.WALEdge {
 	b := math.Float32bits(o.X)
-	return models.WALEdge{U: models.UnitID(o.U), V: models.UnitID(uint32(o.V)), Ch: [4]uint16{uint16(b), uint16(b >> 16), uint16(o.Ch), 0}}
+	return models.WALEdge{U: intconv.Wrap[models.UnitID](o.U), V: models.UnitID(intconv.Wrap[uint32](o.V)), Ch: [4]uint16{intconv.Wrap[uint16](b), uint16(b >> 16), intconv.Wrap[uint16](o.Ch), 0}}
 }
 
 func opFromWAL(e models.WALEdge) affinity.Op {
@@ -102,7 +103,7 @@ func opFromWAL(e models.WALEdge) affinity.Op {
 	if e.Ch[2] == 0xFFFF { // a removal (affinity.Lazy.Remove)
 		ch = -1
 	}
-	return affinity.Op{U: int32(uint32(e.U)), V: int32(uint32(e.V)), Ch: ch, X: math.Float32frombits(uint32(e.Ch[0]) | uint32(e.Ch[1])<<16)}
+	return affinity.Op{U: intconv.Wrap[int32](intconv.Wrap[uint32](e.U)), V: intconv.Wrap[int32](intconv.Wrap[uint32](e.V)), Ch: ch, X: math.Float32frombits(uint32(e.Ch[0]) | uint32(e.Ch[1])<<16)}
 }
 
 // ---- recording ----
@@ -113,7 +114,7 @@ func (m *Structure) startRecording() { m.G.Track(true) }
 // takeDelta collects what changed since the previous call. The recorder state lives in the index.
 func (x *index) takeDelta() *structDelta {
 	m := x.bi.M
-	d := &structDelta{vocabFrom: uint32(x.rec.vocabFrom), feeds: x.rec.feeds}
+	d := &structDelta{vocabFrom: intconv.To[uint32](x.rec.vocabFrom), feeds: x.rec.feeds}
 	x.rec.feeds = nil
 	if m.voc.n() > x.rec.vocabFrom {
 		d.vocab = m.voc.from(x.rec.vocabFrom)
@@ -298,13 +299,13 @@ func (x *index) encodeCkpt() []byte {
 	s := m.seg
 	var e enc
 	e.raw([]byte(ckptMagic))
-	e.uv(uint64(m.voc.n()))
-	e.uv(uint64(m.nToks))
-	e.uv(uint64(m.nUnits))
-	e.uv(uint64(x.bi.nBlock))
+	e.uv(intconv.To[uint64](m.voc.n()))
+	e.uv(intconv.To[uint64](m.nToks))
+	e.uv(intconv.To[uint64](m.nUnits))
+	e.uv(intconv.To[uint64](x.bi.nBlock))
 	e.uv(x.bi.lastKey)
 	c := m.counters(x.bi)
-	e.uv(uint64(c.Open))
+	e.uv(intconv.To[uint64](c.Open))
 	if c.Dirty {
 		e.u8(1)
 	} else {
@@ -314,10 +315,10 @@ func (x *index) encodeCkpt() []byte {
 		e.uv(uint64(v))
 	}
 	for _, v := range m.df {
-		e.uv(uint64(uint32(v)))
+		e.uv(uint64(intconv.Wrap[uint32](v)))
 	}
 	// segmenter: the rings and the running statistics
-	e.uv(uint64(s.r.N))
+	e.uv(intconv.To[uint64](s.r.N))
 	e.uv(uint64(len(s.r.vecs)))
 	for _, f := range s.r.vecs {
 		e.f32(f)
@@ -343,7 +344,7 @@ func (x *index) encodeCkpt() []byte {
 	e.sv(int64(s.last))
 	e.uv(uint64(s.tot))
 	e.uv(uint64(s.prv))
-	e.uv(uint64(s.bi.n))
+	e.uv(intconv.To[uint64](s.bi.n))
 	s.bi.each(func(k uint64, v uint32) {
 		e.u64le(k)
 		e.uv(uint64(v))
@@ -356,12 +357,12 @@ func (x *index) encodeCkpt() []byte {
 	e.uv(uint64(len(m.blks)))
 	for _, b := range m.blks {
 		e.uv(b.key)
-		e.uv(uint64(b.start))
-		e.uv(uint64(b.end))
+		e.uv(intconv.Wrap[uint64](b.start))
+		e.uv(intconv.Wrap[uint64](b.end))
 	}
 	e.uv(uint64(len(m.sumUnits)))
 	for _, s := range m.sumUnits {
-		e.uv(uint64(s))
+		e.uv(intconv.Wrap[uint64](s))
 	}
 	return e.b
 }
@@ -374,34 +375,34 @@ func (x *index) decodeCkpt(b []byte) error {
 		return errCkpt
 	}
 	d := newDec(b[4:])
-	nWords, nToks, nUnits, nBlocks := int(d.uv()), int(d.uv()), int(d.uv()), int(d.uv())
+	nWords, nToks, nUnits, nBlocks := d.int(), d.int(), d.int(), d.int()
 	lastKey := d.uv()
 	if d.err != nil || nWords != m.voc.n() {
 		return fmt.Errorf("%w: %d words in the checkpoint, %d loaded", errCkpt, nWords, m.voc.n())
 	}
 	var c structCounters
-	c.Open = int(d.uv())
+	c.Open = d.int()
 	c.Dirty = d.u8() == 1
 	for i := range m.cnt {
-		m.cnt[i] = uint32(d.uv())
+		m.cnt[i] = d.u32()
 	}
 	for i := range m.df {
-		m.df[i] = int32(uint32(d.uv()))
+		m.df[i] = d.tok()
 	}
-	s.r.N = int(d.uv())
-	if n := int(d.uv()); n != len(s.r.vecs) {
+	s.r.N = d.int()
+	if n := d.int(); n != len(s.r.vecs) {
 		return fmt.Errorf("%w: segmenter ring has %d floats, want %d", errCkpt, n, len(s.r.vecs))
 	}
 	for i := range s.r.vecs {
 		s.r.vecs[i] = d.f32()
 	}
-	if n := int(d.uv()); n != len(s.r.sur) {
+	if n := d.int(); n != len(s.r.sur) {
 		return errCkpt
 	}
 	for i := range s.r.sur {
 		s.r.sur[i] = d.f32()
 	}
-	if n := int(d.uv()); n != len(s.sig) {
+	if n := d.int(); n != len(s.sig) {
 		return errCkpt
 	}
 	for i := range s.sig {
@@ -414,30 +415,30 @@ func (x *index) decodeCkpt(b []byte) error {
 	s.m2 = math.Float64frombits(d.u64le())
 	s.cnt = math.Float64frombits(d.u64le())
 	s.last = int(d.sv())
-	s.tot = uint32(d.uv())
-	s.prv = uint32(d.uv())
+	s.tot = d.u32()
+	s.prv = d.u32()
 	s.bi = newBigramTable(s.bi.cap)
-	for n := int(d.uv()); n > 0 && d.err == nil; n-- {
+	for n := d.int(); n > 0 && d.err == nil; n-- {
 		k := d.u64le()
-		v := uint32(d.uv())
+		v := d.u32()
 		s.bi.put(k+1, v)
 	}
-	if n := int(d.uv()); n >= 0 && n <= len(b) {
+	if n := d.int(); n >= 0 && n <= len(b) {
 		m.buf = make([]uint32, n)
 		for i := range m.buf {
-			m.buf[i] = uint32(d.uv())
+			m.buf[i] = d.u32()
 		}
 	}
-	if n := int(d.uv()); n >= 0 && n <= len(b) {
+	if n := d.int(); n >= 0 && n <= len(b) {
 		m.blks = make([]blkSpan, n)
 		for i := range m.blks {
-			m.blks[i] = blkSpan{d.uv(), int(d.uv()), int(d.uv())}
+			m.blks[i] = blkSpan{d.uv(), d.int(), d.int()}
 		}
 	}
-	if n := int(d.uv()); n >= 0 && n <= len(b) {
+	if n := d.int(); n >= 0 && n <= len(b) {
 		m.sumUnits = make([]int32, n)
 		for i := range m.sumUnits {
-			m.sumUnits[i] = int32(d.uv())
+			m.sumUnits[i] = d.i32()
 		}
 	}
 	if d.err != nil {

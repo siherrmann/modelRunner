@@ -6,12 +6,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/gpuer/core/learn/adapter"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 // Low-rank adapters (LoRA) in the compiled inference path.
@@ -50,7 +51,7 @@ func planLoRA(ext formats.LayerWeightExtractor, cfg formats.ModelConfig, layouts
 	}
 	alloc := func(n int) uint64 {
 		off := poolFloats
-		poolFloats += (uint64(n) + loraSlotAlign - 1) / loraSlotAlign * loraSlotAlign
+		poolFloats += (intconv.To[uint64](n) + loraSlotAlign - 1) / loraSlotAlign * loraSlotAlign
 		return off
 	}
 	for i := range layouts {
@@ -99,9 +100,9 @@ func adaptedShape(ext formats.LayerWeightExtractor, cfg formats.ModelConfig, l i
 		return 0, 0, false
 	}
 	if cfg.Qwen4 != nil { // [out, in], as Hugging Face counts
-		return int(t.Dims[1]), int(t.Dims[0]), true
+		return intconv.To[int](t.Dims[1]), intconv.To[int](t.Dims[0]), true
 	}
-	return int(t.Dims[0]), int(t.Dims[1]), true
+	return intconv.To[int](t.Dims[0]), intconv.To[int](t.Dims[1]), true
 }
 
 // inStoredOrder brings an adapter's A [rank, in] and B [out, rank] into the order the projection's weight is packed in: Qwen 4 stores its value
@@ -143,10 +144,7 @@ func (mr *ModelRunner) ActiveAdapter() string {
 }
 
 func loraFloatBytes(f []float32) []byte {
-	if len(f) == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&f[0])), len(f)*4)
+	return membytes.Of(f)
 }
 
 // zeroFloats writes n zero floats at float offset off of the pool, in bounded chunks.
@@ -155,7 +153,7 @@ func (mr *ModelRunner) loraZero(off uint64, n int) error {
 	zeros := make([]float32, min(n, chunk))
 	for done := 0; done < n; done += chunk {
 		c := min(chunk, n-done)
-		dst := mr.loraPool.Offset(int64(off+uint64(done))*4, int64(c)*4)
+		dst := mr.loraPool.Offset(intconv.To[int64](off+uint64(done))*4, int64(c)*4)
 		if err := mr.Gpuer.Driver.MemcpyH2D(dst, loraFloatBytes(zeros[:c])); err != nil {
 			return err
 		}
@@ -225,10 +223,10 @@ func (mr *ModelRunner) SetAdapter(f *adapter.File, id string) error {
 	scaleRec := backend.NewRec(mr.Gpuer.Engine, ctx) // B carries alpha/rank: all scalings are ONE compiled program
 	for _, in := range installs {
 		aN, bN := mr.loraRank*in.slot.In, in.slot.Out*mr.loraRank
-		if err := drv.MemcpyH2D(mr.loraPool.Offset(int64(in.slot.AOff)*4, int64(aN)*4), loraFloatBytes(in.a)); err != nil {
+		if err := drv.MemcpyH2D(mr.loraPool.Offset(intconv.To[int64](in.slot.AOff)*4, int64(aN)*4), loraFloatBytes(in.a)); err != nil {
 			return err
 		}
-		bPtr := mr.loraPool.Offset(int64(in.slot.BOff)*4, int64(bN)*4)
+		bPtr := mr.loraPool.Offset(intconv.To[int64](in.slot.BOff)*4, int64(bN)*4)
 		if err := drv.MemcpyH2D(bPtr, loraFloatBytes(in.b)); err != nil {
 			return err
 		}
@@ -306,12 +304,12 @@ func allocLoRAPool(drv backend.GPUDriver, floats uint64) (backend.DevicePtr, err
 	if floats == 0 {
 		return nil, nil
 	}
-	p, err := drv.Alloc(int64(floats) * 4)
+	p, err := drv.Alloc(intconv.To[int64](floats) * 4)
 	if err != nil {
 		return nil, fmt.Errorf("lora: allocating the %d MB adapter pool: %w", floats*4>>20, err)
 	}
 	const chunk = 1 << 20
-	zeros := make([]float32, min(int(floats), chunk))
+	zeros := make([]float32, min(intconv.To[int](floats), chunk))
 	for done := uint64(0); done < floats; done += chunk {
 		c := min(uint64(chunk), floats-done)
 		if err := drv.MemcpyH2D(p.Offset(int64(done)*4, int64(c)*4), loraFloatBytes(zeros[:c])); err != nil {

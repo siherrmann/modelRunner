@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TODO: add comment
@@ -20,9 +21,9 @@ func BuildLookaheadMaskBias(drv backend.GPUDriver, seqLen, lookahead int) (backe
 	buf := make([]byte, len(bias)*4)
 	for i, v := range bias {
 		bits := math.Float32bits(v)
-		buf[i*4] = byte(bits)
-		buf[i*4+1] = byte(bits >> 8)
-		buf[i*4+2] = byte(bits >> 16)
+		buf[i*4] = intconv.Wrap[byte](bits)
+		buf[i*4+1] = intconv.Wrap[byte](bits >> 8)
+		buf[i*4+2] = intconv.Wrap[byte](bits >> 16)
 		buf[i*4+3] = byte(bits >> 24)
 	}
 
@@ -31,7 +32,7 @@ func BuildLookaheadMaskBias(drv backend.GPUDriver, seqLen, lookahead int) (backe
 		return nil, fmt.Errorf("alloc lookahead mask: %w", err)
 	}
 	if err := drv.MemcpyH2D(d, buf); err != nil {
-		drv.Free(d)
+		_ = drv.Free(d)
 		return nil, fmt.Errorf("upload lookahead mask: %w", err)
 	}
 	return d, nil

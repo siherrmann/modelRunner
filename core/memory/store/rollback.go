@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -272,16 +274,17 @@ func (m *Manager) saveWAL(p *models.RollbackPlan) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	f, err := os.Create(tmp)
+	f, err := os.Create(tmp) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	_ = f.Sync()
-	f.Close()
 	return os.Rename(tmp, path)
 }
 
@@ -394,13 +397,12 @@ func (m *Manager) finishWAL(p *models.RollbackPlan) error {
 	cp := *p
 	cp.Refs = nil // the history keeps the counts, not the unit list
 	b, _ := json.Marshal(cp)
-	f, err := os.OpenFile(filepath.Join(d, "rollbacks.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(d, "rollbacks.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(append(b, '\n'))
-	f.Close()
-	if err != nil {
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	path, _ := m.walPath(p.PID)
@@ -413,7 +415,7 @@ func (m *Manager) ListRollback(pid string) ([]models.RollbackPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(filepath.Join(d, "rollbacks.jsonl"))
+	b, err := os.ReadFile(filepath.Join(d, "rollbacks.jsonl")) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -471,7 +473,7 @@ func (m *Manager) ResumeRollback() ([]string, error) {
 	var done []string
 	for _, pid := range m.PendingRollbacks() {
 		path, _ := m.walPath(pid)
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) // #nosec G304 -- a file of the memory directory the caller opened
 		if err != nil {
 			continue
 		}
@@ -551,7 +553,7 @@ func tokenHash(t []int32) string {
 	h := sha256.New()
 	var b [4]byte
 	for _, x := range t {
-		b[0], b[1], b[2], b[3] = byte(x), byte(x>>8), byte(x>>16), byte(x>>24)
+		b[0], b[1], b[2], b[3] = intconv.Wrap[byte](x), intconv.Wrap[byte](x>>8), intconv.Wrap[byte](x>>16), intconv.Wrap[byte](x>>24)
 		h.Write(b[:])
 	}
 	return hex.EncodeToString(h.Sum(nil)[:12])

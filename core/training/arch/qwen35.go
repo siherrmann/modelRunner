@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 )
 
@@ -70,7 +71,7 @@ func rotationOf(h *formats.Hadamard, nk, nv, d int) *Rotation {
 	r := &Rotation{Block: h.Block, Signs: h.Signs, Folded: h.Folded, InverseEmbed: h.InverseEmbed}
 	if h.GDNVGrouped {
 		if rep := nv / nk; rep > 1 {
-			r.GroupedPerm = uint32(d) | uint32(nk)<<12 | uint32(rep)<<22
+			r.GroupedPerm = intconv.To[uint32](d) | intconv.To[uint32](nk)<<12 | intconv.To[uint32](rep)<<22
 		}
 	}
 	return r

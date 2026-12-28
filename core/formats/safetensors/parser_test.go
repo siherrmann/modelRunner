@@ -1,6 +1,7 @@
 package safetensors
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"os"
@@ -113,6 +114,12 @@ func TestParseBytes(t *testing.T) {
 		_, err := ParseBytes(buf)
 		assert.ErrorContains(t, err, "exceeds")
 	})
+	t.Run("header size that wraps around", func(t *testing.T) {
+		buf := make([]byte, 16)
+		binary.LittleEndian.PutUint64(buf, math.MaxUint64-3)
+		_, err := ParseBytes(buf)
+		assert.ErrorContains(t, err, "exceeds")
+	})
 	t.Run("invalid json", func(t *testing.T) {
 		buf := make([]byte, 16)
 		binary.LittleEndian.PutUint64(buf[0:8], 8)
@@ -134,6 +141,11 @@ func TestReader_ReleasePageCache(t *testing.T) {
 	})
 	t.Run("empty data", func(t *testing.T) {
 		assert.NoError(t, (&Reader{}).ReleasePageCache())
+	})
+	t.Run("in-memory data stays untouched", func(t *testing.T) {
+		data := bytes.Repeat([]byte{7}, 1<<20) // large enough to be page aligned
+		assert.NoError(t, (&Reader{data: data}).ReleasePageCache())
+		assert.Equal(t, bytes.Repeat([]byte{7}, 1<<20), data)
 	})
 	t.Run("with data", func(t *testing.T) {
 		assert.NoError(t, newTestReader(t).ReleasePageCache())
@@ -166,6 +178,18 @@ func TestReader_parseHeaders(t *testing.T) {
 	t.Run("offsets out of bounds", func(t *testing.T) {
 		err := parse(`{"a":{"dtype":"F32","shape":[1],"data_offsets":[0,400]}}`, f32Bytes(1))
 		assert.ErrorContains(t, err, "out of bounds")
+	})
+	t.Run("offsets that wrap around", func(t *testing.T) {
+		err := parse(`{"a":{"dtype":"F32","shape":[1],"data_offsets":[18446744073709551612,18446744073709551615]}}`, f32Bytes(1))
+		assert.ErrorContains(t, err, "out of bounds")
+	})
+	t.Run("shape that does not fit the data", func(t *testing.T) {
+		err := parse(`{"a":{"dtype":"F32","shape":[1000000,1000000],"data_offsets":[0,4]}}`, f32Bytes(1))
+		assert.ErrorContains(t, err, "does not fit")
+	})
+	t.Run("shape that overflows", func(t *testing.T) {
+		err := parse(`{"a":{"dtype":"F32","shape":[2147483647,2147483647,2147483647],"data_offsets":[0,4]}}`, f32Bytes(1))
+		assert.ErrorContains(t, err, "too many elements")
 	})
 	t.Run("start greater than end", func(t *testing.T) {
 		err := parse(`{"a":{"dtype":"F32","shape":[1],"data_offsets":[4,0]}}`, f32Bytes(1, 2))

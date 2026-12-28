@@ -22,6 +22,7 @@ import (
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/onnx"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
@@ -251,13 +252,13 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		}
 		if o.DraftHeadPath != "" {
 			if err := r.JoinDraft(o.DraftHeadPath); err != nil {
-				r.Close()
+				_ = r.Close()
 				return nil, err
 			}
 		}
 		tok, err = LoadTokenizer(r)
 		if err != nil {
-			r.Close()
+			_ = r.Close()
 			return nil, fmt.Errorf("failed to initialize tokenizer: %w", err)
 		}
 		if gguf.IsQwen4Exp(r) {
@@ -265,7 +266,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			// ternary file's dense weights, the fold of its experts becomes the run-time rotation below.
 			q, qerr := gguf.OpenQwen4Exp(r)
 			if qerr != nil {
-				r.Close()
+				_ = r.Close()
 				return nil, qerr
 			}
 			extractor, mappedSource, sourceCloser = q, q, r
@@ -280,7 +281,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	cfg := extractor.GetModelConfig()
 	if o.DraftHeadPath != "" && cfg.DraftLayers == 0 {
 		if reader != nil {
-			reader.Close()
+			_ = reader.Close()
 		}
 		return nil, fmt.Errorf("draft head %s: there is no graph for the draft head of a %q model", o.DraftHeadPath, cfg.Architecture)
 	}
@@ -295,7 +296,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			_ = sourceCloser.Close()
 		}
 		if reader != nil {
-			reader.Close()
+			_ = reader.Close()
 		}
 		return nil, err
 	}
@@ -303,7 +304,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	if reader != nil {
 		if _, hasSSM := reader.GetMetadataUint32(cfg.Architecture + ".ssm.state_size"); hasSSM {
 			if !familyOf(cfg, false).recurrent {
-				reader.Close()
+				_ = reader.Close()
 				return nil, fmt.Errorf(
 					"architecture %q is a hybrid state-space/linear-attention model (found %s.ssm.state_size in the GGUF metadata) -- "+
 						"not supported yet: only \"qwen35\", \"qwen4exp\" and \"nemochonk\" have a graph builder + GPU kernels for its Gated-DeltaNet recurrence; "+
@@ -327,7 +328,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	tokenEmbdInfo, ok := extractor.GetTensorInfo("token_embd.weight")
 	if !ok {
 		if reader != nil {
-			reader.Close()
+			_ = reader.Close()
 		}
 		return nil, fmt.Errorf("token_embd.weight tensor is missing")
 	}
@@ -343,7 +344,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 
 	if tokenEmbdInfo, tokenEmbdQuantType, err = keepTensor(extractor, quant, tokenEmbdInfo); err != nil {
 		if reader != nil {
-			reader.Close()
+			_ = reader.Close()
 		}
 		return nil, err
 	}
@@ -355,7 +356,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			if errMem := g.Driver.MemcpyH2D(ptr, tokenEmbdInfo.Data); errMem == nil {
 				tokenEmbdPtr = ptr
 			} else {
-				g.Driver.Free(ptr)
+				_ = g.Driver.Free(ptr)
 			}
 		}
 	}
@@ -390,10 +391,10 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		}
 		if err != nil {
 			if lmHeadPtr != nil {
-				g.Driver.Free(lmHeadPtr)
+				_ = g.Driver.Free(lmHeadPtr)
 			}
 			if reader != nil {
-				reader.Close()
+				_ = reader.Close()
 			}
 			return nil, fmt.Errorf("output layer: %w", err)
 		}
@@ -404,7 +405,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	}
 	if lmHeadPtr == nil {
 		if reader != nil {
-			reader.Close()
+			_ = reader.Close()
 		}
 		return nil, fmt.Errorf("output.weight / lm_head is missing or failed to upload")
 	}
@@ -502,7 +503,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		layerKVHeads[i] = int(cfg.KVHeadCount)
 		for _, name := range []string{fmt.Sprintf("blk.%d.attn_k.weight", i), fmt.Sprintf("layers.%d.self_attn.k_proj.weight", i)} {
 			if tInfo, ok := extractor.GetTensorInfo(name); ok && len(tInfo.Dims) >= 2 {
-				kDim := int(tInfo.Dims[1])
+				kDim := intconv.To[int](tInfo.Dims[1])
 				hDim := int(cfg.HeadDim)
 				if hDim > 0 && kDim%hDim == 0 {
 					layerKVHeads[i] = kDim / hDim
@@ -525,8 +526,8 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		}
 		for _, c := range candidates {
 			if qnInfo, ok := extractor.GetTensorInfo(c); ok && len(qnInfo.Dims) > 0 {
-				if int(qnInfo.Dims[0]) > maxHeadDim {
-					maxHeadDim = int(qnInfo.Dims[0])
+				if intconv.To[int](qnInfo.Dims[0]) > maxHeadDim {
+					maxHeadDim = intconv.To[int](qnInfo.Dims[0])
 				}
 			}
 		}
@@ -627,7 +628,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			lay, errLay := computeLayerLayout(extractor, i, cfg, quant)
 			if errLay != nil && (cfg.Inkling != nil || cfg.Qwen4 != nil || cfg.NemoChonk != nil) {
 				if reader != nil {
-					reader.Close()
+					_ = reader.Close()
 				}
 				return nil, errLay
 			}
@@ -1021,7 +1022,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	}
 	if herr != nil {
 		if reader != nil {
-			reader.Close()
+			_ = reader.Close()
 		}
 		return nil, herr
 	}
@@ -1029,7 +1030,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	if cfg.RoutedExperts > 0 {
 		if ks, okKS := g.Engine.(backend.KernelSupport); okKS && !ks.HasKernel(backend.KERNEL_MOE_ROUTE) {
 			if reader != nil {
-				reader.Close()
+				_ = reader.Close()
 			}
 			return nil, fmt.Errorf("architecture %q routes tokens through mixture-of-experts layers, which this platform (%s) has no kernels for -- supported: rocm, cpu", cfg.Architecture, g.Driver.Name())
 		}
@@ -1037,7 +1038,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		for li, lay := range layouts {
 			if lay.IsMoE && lay.RouterQuant != backend.QUANT_FP_32 {
 				if reader != nil {
-					reader.Close()
+					_ = reader.Close()
 				}
 				return nil, fmt.Errorf("layer %d: the MoE router weight must be F32 (got quant %v); quantised routers are not supported", li, lay.RouterQuant)
 			}
@@ -1056,7 +1057,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		}})
 		if eerr != nil {
 			if reader != nil {
-				reader.Close()
+				_ = reader.Close()
 			}
 			return nil, eerr
 		}
@@ -1067,7 +1068,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			t, terr := newQwen4PLETable(extractor, cfg, l)
 			if terr != nil {
 				if reader != nil {
-					reader.Close()
+					_ = reader.Close()
 				}
 				return nil, terr
 			}
@@ -1127,6 +1128,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		Verbose:           verbose,
 
 		RequestedContextLength: o.ContextLength,
+		ImageLongSide:          o.ImageLongSide,
 		KVBudgetBytes:          kvBudget,
 		KVOffload:              o.KVOffload,
 		kvCacheSeqs:            o.KVCacheSeqs,

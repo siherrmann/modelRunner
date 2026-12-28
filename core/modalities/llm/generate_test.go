@@ -106,9 +106,48 @@ func TestModelRunner_CountToken(t *testing.T) {
 	})
 }
 
+func TestModelRunner_CountRow(t *testing.T) {
+	t.Run("no model is an error", func(t *testing.T) {
+		_, err := (&ModelRunner{}).CountRow(Row{Prompt: "hello"})
+		assert.ErrorContains(t, err, "no model loaded")
+	})
+	t.Run("counts what the row is read as", func(t *testing.T) {
+		mr := newSyntheticGemma4Runner(t)
+		formatted, err := mr.CountRow(Row{Prompt: "hello"})
+		require.NoError(t, err)
+		raw, err := mr.CountRow(Row{Prompt: "hello", Raw: true})
+		require.NoError(t, err)
+		assert.Greater(t, formatted, raw)
+	})
+	t.Run("a row that cannot be encoded is an error", func(t *testing.T) {
+		_, err := newSyntheticGemma4Runner(t).CountRow(Row{Raw: true, Images: []*mediaimage.File{testImage(1, 1)}})
+		assert.Error(t, err)
+	})
+}
+
 func TestModelRunner_encodeRow(t *testing.T) {
 	mr := newSyntheticGemma4Runner(t)
 	tmpl := templates.DetectTemplate(mr.Extractor.GetModelConfig().Architecture, mr.Tokenizer)
+	t.Run("a raw prompt is taken as it is", func(t *testing.T) {
+		got, err := mr.encodeRow(Row{Prompt: "hello world", Raw: true})
+		require.NoError(t, err)
+		want, err := mr.Tokenizer.Encode("hello world", true, true)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.tokens)
+	})
+	t.Run("the marks of a raw prompt stand for its media", func(t *testing.T) {
+		mr, _, _ := newSensingRunner(t, 1)
+		images := []*mediaimage.File{testImage(1, 1)}
+		got, err := mr.encodeRow(Row{Prompt: "hello" + templates.IMAGE_MARK + "world", Raw: true, Images: images})
+		require.NoError(t, err)
+		assert.Len(t, got.images, 1)
+		_, err = mr.encodeRow(Row{Prompt: "hello", Raw: true, Images: images})
+		assert.ErrorContains(t, err, "0 marks")
+	})
+	t.Run("a raw prompt has no messages before it", func(t *testing.T) {
+		_, err := mr.encodeRow(Row{Prompt: "hello", Raw: true, Messages: []templates.ChatMessage{{Role: "user", Content: "hi"}}})
+		assert.ErrorContains(t, err, "raw prompt")
+	})
 	t.Run("a prompt alone is formatted as one user turn", func(t *testing.T) {
 		got, err := mr.encodeRow(Row{Prompt: "hello"})
 		require.NoError(t, err)

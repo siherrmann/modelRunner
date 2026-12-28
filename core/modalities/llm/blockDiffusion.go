@@ -10,6 +10,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
 )
 
@@ -169,7 +170,7 @@ func resolveBlockDiffusion(cfg formats.ModelConfig, o BlockDiffusionOptions, tok
 // readMaskToken reads mask_token of a tokenizer_config.json, given either as the token string or as an added-token
 // object with its content.
 func readMaskToken(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return "", fmt.Errorf("block diffusion: mask token: %w", err)
 	}
@@ -243,16 +244,16 @@ func (mr *ModelRunner) decodeBlockDiffusion(ctx context.Context, prompt []int32,
 		// Every row sees every slot of the pass: the tile is one block, bidirectional inside.
 		all := ^uint64(0) >> (64 - rows)
 		for r := range rows {
-			pos[r] = int32(start + r)
+			pos[r] = intconv.To[int32](start + r)
 			layout[r], layout[rows+r] = pos[r], pos[r]
-			layout[2*rows+r], layout[3*rows+r], layout[4*rows+r] = int32(uint32(all)), int32(uint32(all>>32)), int32(start)
+			layout[2*rows+r], layout[3*rows+r], layout[4*rows+r] = intconv.Wrap[int32](intconv.Wrap[uint32](all)), intconv.Wrap[int32](uint32(all>>32)), intconv.To[int32](start)
 		}
 		hidden, err := e.tile(rows, pos[:rows], tokens, layout[:5*rows])
 		if err != nil {
 			return nil, nil, err
 		}
 		if head {
-			p, err := e.progs.GetOr(headProgKey{hidden: hidden.Uintptr() + uintptr(backend.PtrOffsetBytes(hidden)), rows: rows, part: headConfidence}, func() (*backend.Program, error) {
+			p, err := e.progs.GetOr(headProgKey{hidden: hidden.Uintptr() + intconv.Wrap[uintptr](backend.PtrOffsetBytes(hidden)), rows: rows, part: headConfidence}, func() (*backend.Program, error) {
 				r := backend.NewRec(mr.Gpuer.Engine, e.driverCtx)
 				if mr.finalNormPtr != nil {
 					r.Call("RMSNorm", r.Ext(hidden), r.Ext(mr.finalNormPtr), r.Ext(e.normBuf), rows, e.embDim, 1e-6, e.normType)

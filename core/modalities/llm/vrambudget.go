@@ -12,6 +12,7 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // vrambudget.go (baseline/StreamAttn-report.md, part 2): the ONE rule that decides how much of the largest model lives in VRAM.
@@ -172,7 +173,7 @@ func PlanVRAM(in VRAMInput) (VRAMPlan, error) {
 func SmallModelBytes(weightBytes int64) int64 { return weightBytes + weightBytes/8 + 320<<20 }
 
 // PhysicalMemoryBytes is the installed host RAM (0 when unknown), for VRAMInput.HostBytes.
-func PhysicalMemoryBytes() int64 { return int64(totalPhysicalBytes()) }
+func PhysicalMemoryBytes() int64 { return intconv.To[int64](totalPhysicalBytes()) }
 
 // SmallModelFromDir is the VRAMSmall of a model whose weights are the .safetensors / .gguf / .onnx files in dir (or the one file dir names): the device bytes of every tensor come from the weight-format rule (core.EstimateTensorBytes, read from the checkpoint headers), an .onnx file counts as its size; loaded says that its
 // footprint is in VRAM already. An unreadable or empty folder gives Bytes 0.
@@ -199,7 +200,7 @@ func SmallModelFromDir(name, dir string, loaded bool) VRAMSmall {
 					if lazyTower(n) {
 						continue
 					}
-					sum += core.EstimateTensorBytes(n, ti.Type, ti.Dims, true, int64(ti.SizeInBytes))
+					sum += core.EstimateTensorBytes(n, ti.Type, ti.Dims, true, intconv.To[int64](ti.SizeInBytes))
 				}
 				_ = r.Close()
 				return
@@ -208,7 +209,7 @@ func SmallModelFromDir(name, dir string, loaded bool) VRAMSmall {
 		case ".gguf":
 			if r, err := gguf.ParseFileWithDirectDisk(p, false); err == nil {
 				for n, ti := range r.Tensors() {
-					sum += core.EstimateTensorBytes(n, ti.Type, ti.Dims, false, int64(ti.SizeInBytes))
+					sum += core.EstimateTensorBytes(n, ti.Type, ti.Dims, false, intconv.To[int64](ti.SizeInBytes))
 				}
 				_ = r.Close()
 				return

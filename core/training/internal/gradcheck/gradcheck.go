@@ -79,7 +79,7 @@ func close(a, n float64, o Options) bool {
 func Op(tb TB, name string, op ops.Op, inputs []*tensor.T, opt Options) {
 	tb.Helper()
 	opt = opt.withDefaults()
-	rng := rand.New(rand.NewSource(opt.Seed + 1))
+	rng := rand.New(rand.NewSource(opt.Seed + 1)) // #nosec G404 -- seeded so that a run can be repeated, not security
 
 	out, saved := op.Forward(inputs)
 	r := Randn(rng, 1, out.Shape...) // loss = sum(out * r), so dOut = r
@@ -147,7 +147,7 @@ func checkTensor(tb TB, op, what string, idx int, x, g *tensor.T, loss func() fl
 func Func(tb TB, name string, xs []*tensor.T, f func() float64, analytic func() []*tensor.T, opt Options) {
 	tb.Helper()
 	opt = opt.withDefaults()
-	rng := rand.New(rand.NewSource(opt.Seed + 7))
+	rng := rand.New(rand.NewSource(opt.Seed + 7)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	f()
 	gs := analytic()
 	for i, x := range xs {

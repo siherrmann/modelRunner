@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
 
@@ -40,7 +41,7 @@ func vecTensor(v []float32) *tensor.T {
 
 func gatherDev(d Dev, src *tensor.T, idx *tensor.T, n, cols int) *tensor.T {
 	out := d.Alloc(n, cols)
-	launch1D(d, "gather_rows_kernel", n*cols, src, idx, out, int32(n), int32(cols))
+	launch1D(d, "gather_rows_kernel", n*cols, src, idx, out, intconv.To[int32](n), intconv.To[int32](cols))
 	return out
 }
 
@@ -113,7 +114,7 @@ func (m *MoE) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 		xe := gatherDev(d, x, idx, n, h)
 		y, hg, hu := expertFwdDev(d, m.Gate[e], m.Up[e], m.Down[e], xe, n)
 		wt := vecTensor(w)
-		launch1D(d, "scatter_add_rows_scaled_kernel", n*h, y, idx, wt, out, int32(n), int32(h))
+		launch1D(d, "scatter_add_rows_scaled_kernel", n*h, y, idx, wt, out, intconv.To[int32](n), intconv.To[int32](h))
 		wt.Free()
 		idx.Free()
 		xe.Free()
@@ -168,7 +169,7 @@ func (m *MoE) BackwardDev(d Dev, bc *BackCtx, dOut *tensor.T) []*tensor.T {
 		ye, hg, hu := expertFwdDev(d, m.Gate[e], m.Up[e], m.Down[e], xe, n)
 		if !m.RouterStopGrad {
 			dots := d.Alloc(n)
-			launch1D(d, "rowdot_kernel", n, doe, ye, dots, int32(n), int32(h))
+			launch1D(d, "rowdot_kernel", n, doe, ye, dots, intconv.To[int32](n), intconv.To[int32](h))
 			hd := dots.Host()
 			for i, p := range pairs {
 				dw[p] = hd[i]
@@ -177,7 +178,7 @@ func (m *MoE) BackwardDev(d Dev, bc *BackCtx, dOut *tensor.T) []*tensor.T {
 		}
 		dxe := expertBwdDev(d, m.Gate[e], m.Up[e], m.Down[e], doe, hg, hu, n)
 		wt := vecTensor(w)
-		launch1D(d, "scatter_add_rows_scaled_kernel", n*h, dxe, idx, wt, dx, int32(n), int32(h))
+		launch1D(d, "scatter_add_rows_scaled_kernel", n*h, dxe, idx, wt, dx, intconv.To[int32](n), intconv.To[int32](h))
 		wt.Free()
 		idx.Free()
 		for _, tt := range []*tensor.T{xe, doe, ye, hg, hu, dxe} {

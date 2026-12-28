@@ -8,6 +8,7 @@ import (
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // The encoder forward pass is a compiled program (gpuer/backend/program.go): for every sequence length the whole
@@ -135,7 +136,7 @@ func (m *LoadedModel) buildForward(seqLen int, mode fwdMode, rec HeadRecorder) (
 	}
 	posIDs32 := make([]int32, seqLen)
 	for i := range posIDs32 {
-		posIDs32[i] = int32(i) + int32(m.cfg.PositionIDOffset)
+		posIDs32[i] = int32(i) + intconv.Wrap[int32](m.cfg.PositionIDOffset)
 	}
 	if err := m.driver.MemcpyH2D(c.Ptr(dPosIDs), i32ToBytes(posIDs32)); err != nil {
 		c.Release()

@@ -8,10 +8,10 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/media/text"
+	"github.com/siherrmann/modelrunner/core/membytes"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
 )
 
@@ -126,5 +126,5 @@ func (s *Store) scoreRows(buf backend.DevicePtr, runs []atomRun, d, vocab int, h
 
 // f32bytes views x as its bytes, for the device copy.
 func f32bytes(x []float32) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(&x[0])), len(x)*4)
+	return membytes.Of(x)
 }

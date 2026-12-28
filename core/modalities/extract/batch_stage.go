@@ -13,6 +13,7 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/encoder"
 )
 
@@ -77,9 +78,9 @@ func (rt *batchRT) newBatchLSTM(fwd, bwd gpuLSTMWeights) (*batchLSTM, error) {
 }
 
 func (f *batchLSTM) close(drv backend.GPUDriver) {
-	drv.Free(f.hhT)
+	_ = drv.Free(f.hhT)
 	for d := 0; d < 2; d++ {
-		drv.Free(f.bias[d])
+		_ = drv.Free(f.bias[d])
 	}
 }
 
@@ -142,8 +143,8 @@ func (e *batchEnc) hidden() int { return e.v.Hidden }
 
 func (e *batchEnc) close() {
 	for i := range e.posK {
-		e.rt.drv.Free(e.posK[i])
-		e.rt.drv.Free(e.posQ[i])
+		_ = e.rt.drv.Free(e.posK[i])
+		_ = e.rt.drv.Free(e.posQ[i])
 	}
 	e.posK, e.posQ = nil, nil
 }
@@ -245,7 +246,7 @@ func (pp padPacked) layoutMeta(dst []int32) []int32 {
 	off := 0
 	for _, n := range pp.lens {
 		for q := 0; q < n; q++ {
-			start[off+q], length[off+q] = int32(off), int32(n)
+			start[off+q], length[off+q] = int32(off), intconv.To[int32](n)
 		}
 		for q := 0; q < n; q += packedTile {
 			tiles = append(tiles, int32(off+q))

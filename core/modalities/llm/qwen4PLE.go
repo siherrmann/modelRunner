@@ -6,6 +6,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Qwen4's per-layer embedding (PLE) looks up hashed n-grams of the token stream in a table of some 160 million rows
@@ -64,21 +65,21 @@ func newQwen4PLETable(ex formats.LayerWeightExtractor, cfg formats.ModelConfig, 
 		if !ok {
 			break
 		}
-		if len(s.Dims) != 2 || int(s.Dims[1]) != t.dim || s.Dims[0] == 0 || len(s.Data) == 0 || len(s.Data)%int(s.Dims[0]) != 0 {
+		if len(s.Dims) != 2 || intconv.To[int](s.Dims[1]) != t.dim || s.Dims[0] == 0 || len(s.Data) == 0 || len(s.Data)%intconv.To[int](s.Dims[0]) != 0 {
 			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d is %v with %d bytes, want whole rows of %d", l, i, s.Dims, len(s.Data), t.dim)
 		}
 		if i == 0 {
-			t.rowsPerShard, t.typ, t.rowBytes = int(s.Dims[0]), s.Type, len(s.Data)/int(s.Dims[0])
+			t.rowsPerShard, t.typ, t.rowBytes = intconv.To[int](s.Dims[0]), s.Type, len(s.Data)/intconv.To[int](s.Dims[0])
 			if err := t.decode(s.Data[:t.rowBytes], make([]float32, t.dim)); err != nil {
 				return nil, fmt.Errorf("qwen4: PLE layer %d: %w", l, err)
 			}
-		} else if s.Type != t.typ || len(s.Data)/int(s.Dims[0]) != t.rowBytes {
-			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d has rows of type %d and %d bytes, shard 0 of type %d and %d", l, i, s.Type, len(s.Data)/int(s.Dims[0]), t.typ, t.rowBytes)
-		} else if int(s.Dims[0]) != t.rowsPerShard {
+		} else if s.Type != t.typ || len(s.Data)/intconv.To[int](s.Dims[0]) != t.rowBytes {
+			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d has rows of type %d and %d bytes, shard 0 of type %d and %d", l, i, s.Type, len(s.Data)/intconv.To[int](s.Dims[0]), t.typ, t.rowBytes)
+		} else if intconv.To[int](s.Dims[0]) != t.rowsPerShard {
 			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d has %d rows, shard 0 has %d", l, i, s.Dims[0], t.rowsPerShard)
 		}
 		t.shards = append(t.shards, s.Data)
-		total += int(s.Dims[0])
+		total += intconv.To[int](s.Dims[0])
 	}
 	last := t.offs[heads-1] + t.vocab[heads-1]
 	if len(t.shards) == 0 || int64(total) < last {
@@ -231,7 +232,7 @@ func newQwen4PLE(tables []*qwen4PLETable, slots int, eos uint32) *qwen4PLE {
 // prefix cache restored), so the first processed position finds its context.
 func (p *qwen4PLE) seed(slot int, toks []int32, upto int) {
 	for q := max(0, upto-qwen4HistLen); q < upto && q < len(toks); q++ {
-		p.hist.record(slot, int32(q), int64(toks[q]))
+		p.hist.record(slot, intconv.To[int32](q), int64(toks[q]))
 	}
 }
 

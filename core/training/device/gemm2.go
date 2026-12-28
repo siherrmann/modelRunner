@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // The trainer's one dense GEMM (gpuer/platform/{rocm,cuda,metal}: training_gemm2.*): both operands are converted to bf16 once into
@@ -60,26 +61,26 @@ func (s *Session) prepBF16(src backend.DevicePtr, dst *scratch, o opnd) (ld2 int
 	if o.rowK {
 		align = 8
 	}
-	extent := int64(o.batches-1)*int64(o.stride) + int64(o.rows-1)*int64(o.ld) + int64(o.cols)
+	extent := int64(o.batches-1)*intconv.To[int64](o.stride) + int64(o.rows-1)*int64(o.ld) + int64(o.cols)
 	data := int64(o.batches) * int64(o.rows) * int64(o.cols)
-	if o.ld%align == 0 && (o.batches == 1 || int(o.stride)%align == 0) && extent <= data+data/2+4096 {
+	if o.ld%align == 0 && (o.batches == 1 || intconv.To[int](o.stride)%align == 0) && extent <= data+data/2+4096 {
 		if err = s.grow(dst, extent*2); err != nil {
 			return
 		}
 		g := min((extent+4095)/4096, 65535)
 		err = s.G.Engine.DispatchKernel(s.ctx, "cast_f32_bf16_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-			[]backend.DevicePtr{src, dst.ptr}, []any{uint64(extent)})
+			[]backend.DevicePtr{src, dst.ptr}, []any{intconv.To[uint64](extent)})
 		return o.ld, o.stride, err
 	}
 	ld2 = roundUp8(o.cols)
-	stride2 = uint64(o.rows) * uint64(ld2)
-	if err = s.grow(dst, 2*int64(o.batches)*int64(stride2)); err != nil {
+	stride2 = intconv.To[uint64](o.rows) * intconv.To[uint64](ld2)
+	if err = s.grow(dst, 2*int64(o.batches)*intconv.To[int64](stride2)); err != nil {
 		return
 	}
 	total := int64(o.batches) * int64(o.rows) * int64((o.cols+3)/4)
 	g := min((total+255)/256, 1<<20)
 	err = s.G.Engine.DispatchKernel(s.ctx, "cast_f32_bf16_2d_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{src, dst.ptr}, []any{int32(o.batches), int32(o.rows), int32(o.cols), int32(o.ld), int32(ld2), o.stride, stride2})
+		[]backend.DevicePtr{src, dst.ptr}, []any{intconv.To[int32](o.batches), intconv.To[int32](o.rows), intconv.To[int32](o.cols), intconv.To[int32](o.ld), intconv.To[int32](ld2), o.stride, stride2})
 	return
 }
 
@@ -124,12 +125,12 @@ func (s *Session) gemm2Precise(a, b, c backend.DevicePtr, m, n, k, lda, ldb, ldc
 	pack := func(src backend.DevicePtr, dst *scratch, o opnd, loMask int) (ldd int, sD uint64, err error) {
 		if !o.rowK { // K runs along the rows of the source: the three segments stack as row blocks
 			ldd = roundUp8(o.cols)
-			sD = uint64(3*o.rows) * uint64(ldd)
+			sD = intconv.To[uint64](3*o.rows) * intconv.To[uint64](ldd)
 		} else {
 			ldd = roundUp8(3 * o.cols)
-			sD = uint64(o.rows) * uint64(ldd)
+			sD = intconv.To[uint64](o.rows) * intconv.To[uint64](ldd)
 		}
-		if err = s.grow(dst, 2*int64(o.batches)*int64(sD)); err != nil {
+		if err = s.grow(dst, 2*int64(o.batches)*intconv.To[int64](sD)); err != nil {
 			return
 		}
 		total := int64(o.batches) * int64(o.rows) * int64(o.cols)
@@ -140,7 +141,7 @@ func (s *Session) gemm2Precise(a, b, c backend.DevicePtr, m, n, k, lda, ldb, ldc
 		}
 		err = s.G.Engine.DispatchKernel(s.ctx, "cast_f32_bf16_p3_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
 			[]backend.DevicePtr{src, dst.ptr},
-			[]any{int32(o.batches), int32(o.rows), int32(o.cols), int32(o.ld), int32(ldd), o.stride, sD, km, int32(loMask)})
+			[]any{intconv.To[int32](o.batches), intconv.To[int32](o.rows), intconv.To[int32](o.cols), intconv.To[int32](o.ld), intconv.To[int32](ldd), o.stride, sD, km, intconv.To[int32](loMask)})
 		return
 	}
 	oa, ob := gemmOperands(m, n, k, lda, ldb, transA, transB, batch, nb, sa, sb)
@@ -176,35 +177,35 @@ func (s *Session) gemm2BF16(a, b, c backend.DevicePtr, m, n, k, lda, ldb, ldc in
 			ksplit = (k + kslice - 1) / kslice
 		}
 	}
-	grid := [3]uint32{uint32(tiles), uint32(batch * ksplit), 1}
+	grid := [3]uint32{intconv.To[uint32](tiles), intconv.To[uint32](batch * ksplit), 1}
 	eng := s.G.Engine
 	acc := int32(0)
 	if accumulate {
 		acc = 1
 	}
 	if ksplit <= 1 {
-		return eng.DispatchKernel(s.ctx, name, grid, [3]uint32{uint32(threads), 1, 1}, []backend.DevicePtr{a, b, c},
-			[]any{int32(m), int32(n), int32(k), int32(lda), int32(ldb), int32(ldc), acc, sa, sb, sc, int32(bdiv), int32(1), int32(k), uint64(0)})
+		return eng.DispatchKernel(s.ctx, name, grid, [3]uint32{intconv.To[uint32](threads), 1, 1}, []backend.DevicePtr{a, b, c},
+			[]any{intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](k), intconv.To[int32](lda), intconv.To[int32](ldb), intconv.To[int32](ldc), acc, sa, sb, sc, intconv.To[int32](bdiv), int32(1), intconv.To[int32](k), uint64(0)})
 	}
 	ldw := (n + 3) &^ 3
-	sCw := uint64(m) * uint64(ldw)
-	sSplit := uint64(batch) * sCw
-	if err := s.grow(&s.kbuf, 4*int64(ksplit)*int64(sSplit)); err != nil {
+	sCw := intconv.To[uint64](m) * intconv.To[uint64](ldw)
+	sSplit := intconv.To[uint64](batch) * sCw
+	if err := s.grow(&s.kbuf, 4*int64(ksplit)*intconv.To[int64](sSplit)); err != nil {
 		return err
 	}
-	if err := eng.DispatchKernel(s.ctx, name, grid, [3]uint32{uint32(threads), 1, 1}, []backend.DevicePtr{a, b, s.kbuf.ptr},
-		[]any{int32(m), int32(n), int32(k), int32(lda), int32(ldb), int32(ldw), int32(0), sa, sb, sCw, int32(bdiv), int32(ksplit), int32(kslice), sSplit}); err != nil {
+	if err := eng.DispatchKernel(s.ctx, name, grid, [3]uint32{intconv.To[uint32](threads), 1, 1}, []backend.DevicePtr{a, b, s.kbuf.ptr},
+		[]any{intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](k), intconv.To[int32](lda), intconv.To[int32](ldb), intconv.To[int32](ldw), int32(0), sa, sb, sCw, intconv.To[int32](bdiv), int32(ksplit), intconv.To[int32](kslice), sSplit}); err != nil {
 		return err
 	}
 	total := int64(batch) * int64(m) * int64(n)
 	g := min((total+255)/256, 1<<20)
 	return eng.DispatchKernel(s.ctx, "gemm_splitk_reduce_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1}, []backend.DevicePtr{s.kbuf.ptr, c},
-		[]any{int32(m), int32(n), int32(ldw), sCw, sSplit, int32(ldc), sc, acc, int32(ksplit), int32(batch)})
+		[]any{intconv.To[int32](m), intconv.To[int32](n), intconv.To[int32](ldw), sCw, sSplit, intconv.To[int32](ldc), sc, acc, int32(ksplit), intconv.To[int32](batch)})
 }
 
 // cvtBF16 converts elems fp32 values at src into bf16 at dst (flat, same indexing).
 func (s *Session) cvtBF16(src, dst backend.DevicePtr, elems int64) error {
 	g := min((elems+4095)/4096, 65535)
 	return s.G.Engine.DispatchKernel(s.ctx, "cast_f32_bf16_kernel", [3]uint32{uint32(max(g, 1)), 1, 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{src, dst}, []any{uint64(elems)})
+		[]backend.DevicePtr{src, dst}, []any{intconv.To[uint64](elems)})
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 
 	"github.com/siherrmann/modelrunner/core"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TODO: add comment
@@ -138,7 +139,7 @@ func (s *NemotronStreamState) takeWholeChunks(ctx core.GPUContext, dNew backend.
 func NewNemotronStreamState(blankID int) *NemotronStreamState {
 	return &NemotronStreamState{
 		blankID:   blankID,
-		history:   []int32{int32(blankID)},
+		history:   []int32{intconv.To[int32](blankID)},
 		cachedLen: -1,
 	}
 }
@@ -210,7 +211,7 @@ func (s *NemotronStreamState) DecodeUpTo(ctx core.GPUContext, dEncoded backend.D
 			if best == s.blankID {
 				break
 			}
-			s.history = append(s.history, int32(best))
+			s.history = append(s.history, intconv.To[int32](best))
 			s.emitted = append(s.emitted, best)
 			symbols++
 		}

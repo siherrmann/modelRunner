@@ -19,7 +19,7 @@ import (
 // error saying so, which lets a caller treat "no audio tower" as a normal
 // outcome for text+vision-only checkpoints.
 func Gemma4AudioSpecFromConfigJSON(configPath string) (*Gemma4AudioSpec, error) {
-	raw, err := os.ReadFile(configPath)
+	raw, err := os.ReadFile(configPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("gemma4 config %q: %w", configPath, err)
 	}

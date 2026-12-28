@@ -56,7 +56,7 @@ func main() {
 	if err := json.Unmarshal(b, &qs); err != nil {
 		panic(err)
 	}
-	perm := rand.New(rand.NewSource(*seed)).Perm(len(files))
+	perm := rand.New(rand.NewSource(*seed)).Perm(len(files)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	text := map[string]string{}
 	for _, f := range files {
 		text[f.rel] = f.text

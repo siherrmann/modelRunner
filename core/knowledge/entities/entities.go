@@ -109,7 +109,7 @@ func (m *Model) extract(ctx context.Context, texts []string) ([][]Span, error) {
 		if len(r.Entities) == 0 {
 			continue
 		}
-		spans, err := spansOf(texts[i], r.Entities)
+		spans, err := spansOf(texts[i], r.Entities) // #nosec G602 -- res and texts have the same length, checked above
 		if err != nil {
 			return nil, fmt.Errorf("entities: text %d: %w", i, err)
 		}

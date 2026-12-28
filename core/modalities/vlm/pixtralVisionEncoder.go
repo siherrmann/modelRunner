@@ -9,6 +9,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
 )
 
@@ -79,8 +80,8 @@ func (v *PixtralVisionEncoder) build(img *mediaimage.PatchedImage) (*prog.Compil
 	rows, line := pixtralRows(img.GridH, img.GridW, cfg.Merge), img.GridW/cfg.Merge
 	order := make([]int32, rows) // the merged patch of every row, behind them all the break
 	for i := range order {
-		if order[i] = int32(i - i/(line+1)); i%(line+1) == line {
-			order[i] = int32(merged)
+		if order[i] = intconv.To[int32](i - i/(line+1)); i%(line+1) == line {
+			order[i] = intconv.To[int32](merged)
 		}
 	}
 
@@ -99,8 +100,8 @@ func (v *PixtralVisionEncoder) build(img *mediaimage.PatchedImage) (*prog.Compil
 	aux := &pixtralAux{patches: p.Input(int64(len(img.Patches)) * 4), out: p.Input(int64(rows*cfg.OutHiddenDim) * 4)}
 	dOrder, hPos, wPos, segment := p.Input(int64(rows)*4), p.Input(int64(n)*4), p.Input(int64(n)*4), p.Input(8)
 	rotate := func(x backend.DevicePtr) {
-		groups := uint32((n*d/2 + 255) / 256)
-		p.Dispatch(backend.KERNEL_ROPE_AXIAL, [3]uint32{groups, 1, 1}, [3]uint32{256, 1, 1}, []backend.DevicePtr{x, hPos, wPos}, []any{int32(n), int32(heads), int32(d / heads), cfg.Theta})
+		groups := intconv.To[uint32]((n*d/2 + 255) / 256)
+		p.Dispatch(backend.KERNEL_ROPE_AXIAL, [3]uint32{groups, 1, 1}, [3]uint32{256, 1, 1}, []backend.DevicePtr{x, hPos, wPos}, []any{intconv.To[int32](n), intconv.To[int32](heads), intconv.To[int32](d / heads), cfg.Theta})
 	}
 
 	x := norm(linear(aux.patches, w.Patch, n, img.PatchDim, d), w.PreNorm)
@@ -135,7 +136,7 @@ func (v *PixtralVisionEncoder) build(img *mediaimage.PatchedImage) (*prog.Compil
 		return nil, err
 	}
 	for dst, data := range map[backend.DevicePtr][]byte{
-		dOrder: i32Bytes(order), hPos: i32Bytes(place.HPos), wPos: i32Bytes(place.WPos), segment: i32Bytes([]int32{0, int32(n)}),
+		dOrder: i32Bytes(order), hPos: i32Bytes(place.HPos), wPos: i32Bytes(place.WPos), segment: i32Bytes([]int32{0, intconv.To[int32](n)}),
 	} {
 		if err := v.g.Driver.MemcpyH2D(c.Ptr(dst), data); err != nil {
 			c.Release()

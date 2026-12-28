@@ -10,6 +10,7 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/diffusion/graphs"
 )
 
@@ -92,7 +93,7 @@ func (w *ggufWeights) f32(name string, n int) backend.DevicePtr {
 	}
 	count := 1
 	for _, d := range t.Dims {
-		count *= int(d)
+		count *= intconv.To[int](d)
 	}
 	if count != n {
 		w.fail("tensor %q has %d elements (dims %v), want %d", name, count, t.Dims, n)
@@ -115,7 +116,7 @@ func (w *ggufWeights) matrix(name string, in, out int) (graphs.QWeight, bool) {
 	if !ok {
 		return graphs.QWeight{}, false
 	}
-	if len(t.Dims) != 2 || int(t.Dims[0]) != in || int(t.Dims[1]) != out {
+	if len(t.Dims) != 2 || intconv.To[int](t.Dims[0]) != in || intconv.To[int](t.Dims[1]) != out {
 		w.fail("tensor %q has dims %v, want [%d %d] (in, out)", name, t.Dims, in, out)
 		return graphs.QWeight{}, false
 	}
@@ -134,7 +135,7 @@ func (w *ggufWeights) matrix(name string, in, out int) (graphs.QWeight, bool) {
 		return graphs.QWeight{}, false
 	}
 	size := int64(out) * int64(rowBytes)
-	if int64(t.SizeInBytes) != size || int64(len(t.Data)) < size {
+	if intconv.To[int64](t.SizeInBytes) != size || int64(len(t.Data)) < size {
 		w.fail("tensor %q holds %d bytes (%d mapped), a %dx%d %s matrix needs %d", name, t.SizeInBytes, len(t.Data), out, in, ggmlTypeName(t.Type), size)
 		return graphs.QWeight{}, false
 	}

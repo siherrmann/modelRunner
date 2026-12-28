@@ -69,7 +69,7 @@ func (r *AdapterRegistry) Manifest(role, id string) (adapter.Manifest, error) {
 	if err != nil {
 		return adapter.Manifest{}, err
 	}
-	b, err := os.ReadFile(p)
+	b, err := os.ReadFile(p) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		return adapter.Manifest{}, err
 	}
@@ -82,12 +82,12 @@ func (r *AdapterRegistry) writeManifest(m adapter.Manifest) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 		return err
 	}
 	b, _ := json.MarshalIndent(m, "", " ")
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)

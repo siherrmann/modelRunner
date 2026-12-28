@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/rand"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 	"github.com/siherrmann/modelrunner/model"
 )
@@ -211,7 +212,7 @@ func Pack(exs []Example, maxTokens int) []Example {
 		if len(cur.Tokens) > 0 && len(cur.Tokens)+len(e.Tokens) > maxTokens {
 			flush()
 		}
-		start := int32(len(cur.Tokens))
+		start := intconv.To[int32](len(cur.Tokens))
 		for i := range e.Tokens {
 			w := e.Weights[i]
 			if i == 0 {

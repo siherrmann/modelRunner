@@ -1,6 +1,10 @@
 package vlm
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+)
 
 // M-RoPE (multimodal rotary position embedding) position assignment for the
 // Qwen2-VL / Qwen2.5-VL family, which olmOCR-2-7B-1025 inherits.
@@ -68,7 +72,7 @@ type MRoPEPositions struct {
 
 // TODO: add comment
 func (p *MRoPEPositions) NextDecodePosition(promptLen, step int) int32 {
-	return int32(promptLen) + p.PositionDelta + int32(step)
+	return intconv.To[int32](promptLen) + p.PositionDelta + intconv.To[int32](step)
 }
 
 // TODO: add comment
@@ -143,13 +147,13 @@ func ComputeMRoPEPositions(tokens []int32, grids []MRoPEImageGrid, cfg MRoPEConf
 		if g.GridW > span {
 			span = g.GridW
 		}
-		nextPos = base + int32(span/merge)
+		nextPos = base + intconv.To[int32](span/merge)
 	}
 
 	if imageIdx != len(grids) {
 		return nil, fmt.Errorf("ComputeMRoPEPositions: %d image grid(s) supplied but the prompt has only %d placeholder run(s)", len(grids), imageIdx)
 	}
 
-	out.PositionDelta = nextPos - int32(len(tokens))
+	out.PositionDelta = nextPos - intconv.To[int32](len(tokens))
 	return out, nil
 }

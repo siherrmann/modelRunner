@@ -8,6 +8,7 @@ import (
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 
@@ -67,7 +68,7 @@ func qwen4Read(ex formats.LayerWeightExtractor, name string, want int) ([]float3
 			if err != nil {
 				return nil, err
 			}
-			if err := qwen4BlockScale(out, int(t.Dims[0]), int(t.Dims[1]), scale, s.Dims); err != nil {
+			if err := qwen4BlockScale(out, intconv.To[int](t.Dims[0]), intconv.To[int](t.Dims[1]), scale, s.Dims); err != nil {
 				return nil, fmt.Errorf("qwen4: %s: %w", name, err)
 			}
 		}
@@ -83,7 +84,7 @@ func qwen4Read(ex formats.LayerWeightExtractor, name string, want int) ([]float3
 func qwen4BlockScale(v []float32, rows, cols int, scale []float32, dims []uint64) error {
 	const blk = 128
 	br, bc := (rows+blk-1)/blk, (cols+blk-1)/blk
-	if len(dims) != 2 || int(dims[0]) != br || int(dims[1]) != bc || len(scale) != br*bc {
+	if len(dims) != 2 || intconv.To[int](dims[0]) != br || intconv.To[int](dims[1]) != bc || len(scale) != br*bc {
 		return fmt.Errorf("block scale is %v, want [%d %d]", dims, br, bc)
 	}
 	for r := 0; r < rows; r++ {

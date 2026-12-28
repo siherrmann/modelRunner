@@ -6,6 +6,7 @@ import (
 	"sort"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // BatchOptions tune the batched path. Zero values mean the defaults.
@@ -84,8 +85,8 @@ func (g *LoadedGliner) closeBatch() {
 	g.fast.rt.close() // programs first: they point at the buffers freed below
 	g.fast.enc.close()
 	g.fast.lstm.close(g.bb.driver())
-	g.bb.driver().Free(g.fast.w1a)
-	g.bb.driver().Free(g.fast.w1b)
+	_ = g.bb.driver().Free(g.fast.w1a)
+	_ = g.bb.driver().Free(g.fast.w1b)
 	g.fast = nil
 }
 
@@ -255,7 +256,7 @@ func (g *LoadedGliner) nerBatch(seqs []nerSeq, batch []int, labels []string, thr
 		for t, id := range s.ids {
 			ids = append(ids, id)
 			if id == g.cfg.ClassTokenIndex {
-				classPos = append(classPos, int32(seqOff[k]+t))
+				classPos = append(classPos, intconv.To[int32](seqOff[k]+t))
 			}
 		}
 	}
@@ -296,16 +297,16 @@ func (g *LoadedGliner) nerBatch(seqs []nerSeq, batch []int, labels []string, thr
 		nw := len(seqs[u].words)
 		for t, m := range seqs[u].wm {
 			if m > 0 {
-				meta[oWord+k*Wp+int(m)-1] = int32(seqOff[k] + t)
+				meta[oWord+k*Wp+int(m)-1] = intconv.To[int32](seqOff[k] + t)
 			}
 		}
-		meta[oLen+k] = int32(nw)
+		meta[oLen+k] = intconv.To[int32](nw)
 		for w := 0; w < nw; w++ {
-			meta[oEnd+k*Wp+w] = int32(k*Wp + nw)
+			meta[oEnd+k*Wp+w] = intconv.To[int32](k*Wp + nw)
 		}
 	}
 	for k := 0; k < Bw; k++ {
-		meta[oStart+k] = int32(k * Wp)
+		meta[oStart+k] = intconv.To[int32](k * Wp)
 	}
 	c, err := rt.headProgram(headKey{kind: 0, b: Bw, w: Wp, n: L, thr: math.Float32bits(threshold), ns: nsKey}, lay.n, func(b *bp, mb backend.DevicePtr, aux *stageAux) {
 		g.recordNER(b, mb, aux, Bw, Wp, L, threshold, [5]int{oClass, oWord, oStart, oLen, oEnd}, ns)
@@ -336,7 +337,7 @@ func (g *LoadedGliner) nerBatch(seqs []nerSeq, batch []int, labels []string, thr
 		for w := 0; w < wordOff[k+1]-wordOff[k]; w++ {
 			gw := k*Wp + w
 			if c := out[2*gw]; c >= 0 {
-				res[k] = append(res[k], EntitySpan{Start: w, End: w + int(out[2*gw+1]), Label: labels[c], Score: math.Float32frombits(uint32(out[2*W+gw]))})
+				res[k] = append(res[k], EntitySpan{Start: w, End: w + int(out[2*gw+1]), Label: labels[c], Score: math.Float32frombits(intconv.Wrap[uint32](out[2*W+gw]))})
 			}
 		}
 	}

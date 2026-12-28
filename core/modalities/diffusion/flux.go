@@ -222,7 +222,7 @@ func (f *FLUXRunner) EncodeConditioning(ctx context.Context, prompt string) (dT5
 	dPooled, err = f.encodePooled(ctx, prompt)
 	f.CLIP.Unload()
 	if err != nil {
-		drv.Free(dT5)
+		_ = drv.Free(dT5)
 		return nil, nil, err
 	}
 	return dT5, dPooled, nil
@@ -255,7 +255,7 @@ func (f *FLUXRunner) encodePooled(ctx context.Context, prompt string) (backend.D
 		return nil, fmt.Errorf("flux clip: alloc pooled vector: %w", err)
 	}
 	if err := drv.MemcpyD2D(pooled, 0, hidden, int64(eos*cfg.Hidden)*4, int64(cfg.Hidden)*4); err != nil {
-		drv.Free(pooled)
+		_ = drv.Free(pooled)
 		return nil, fmt.Errorf("flux clip: read pooled vector: %w", err)
 	}
 	return pooled, nil

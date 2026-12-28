@@ -5,6 +5,7 @@ import (
 	"runtime"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // The audio front end on the compiled path (plan platform-unification T6d, migration B1): the log-mel pipeline and the resampler
@@ -414,7 +415,7 @@ func f32ToBytes(v []float32) []byte {
 	b := make([]byte, 4*len(v))
 	for i, x := range v {
 		u := math.Float32bits(x)
-		b[4*i], b[4*i+1], b[4*i+2], b[4*i+3] = byte(u), byte(u>>8), byte(u>>16), byte(u>>24)
+		b[4*i], b[4*i+1], b[4*i+2], b[4*i+3] = intconv.Wrap[byte](u), intconv.Wrap[byte](u>>8), intconv.Wrap[byte](u>>16), byte(u>>24)
 	}
 	return b
 }

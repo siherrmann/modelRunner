@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 // expertsCold.go: the third place for routed experts, for models whose experts fit neither into VRAM nor into the host memory the GPU can read. Such
@@ -49,7 +50,7 @@ func (g *expertStage) bytes(slot int) []byte { return g.host.bytes[int64(slot)*g
 
 // address is where the GPU finds a slot.
 func (g *expertStage) address(slot int) uint64 {
-	return expertAddress(g.host.device) + uint64(slot)*uint64(g.unit)
+	return expertAddress(g.host.device) + intconv.To[uint64](slot)*intconv.To[uint64](g.unit)
 }
 
 // drop frees the slot of an expert, if it has one.
@@ -141,7 +142,7 @@ func (s *expertStore) fetch(l int, experts []int32) error {
 			return fmt.Errorf("expert store: layer %d: the router chose expert %d of %d", l, e, s.experts)
 		}
 		if s.places[l].place[e] == coldExpert {
-			cold = append(cold, int32(l*s.experts)+e)
+			cold = append(cold, intconv.To[int32](l*s.experts)+e)
 		}
 	}
 	missing, evicted, err := s.stage.claim(cold)
@@ -167,7 +168,7 @@ func (s *expertStore) fetch(l int, experts []int32) error {
 	}
 	s.residency.fetched += uint64(len(missing))
 	row := s.tableShadow[l*s.experts:][:s.experts]
-	if err := s.driver.MemcpyH2D(s.table.Offset(int64(l*s.experts)*8, int64(s.experts)*8), unsafe.Slice((*byte)(unsafe.Pointer(&row[0])), len(row)*8)); err != nil {
+	if err := s.driver.MemcpyH2D(s.table.Offset(int64(l*s.experts)*8, int64(s.experts)*8), membytes.Of(row)); err != nil {
 		return fmt.Errorf("expert store: table of layer %d: %w", l, err)
 	}
 	return nil
@@ -191,7 +192,7 @@ func (s *expertStore) admit(swaps []expertSwap) error {
 	for _, w := range swaps {
 		y, row := s.places[w.layer], w.layer*s.experts
 		y.place[w.in], y.place[w.out] = y.place[w.out], coldExpert
-		s.stage.drop(int32(row + w.in))
+		s.stage.drop(intconv.To[int32](row + w.in))
 		s.tableShadow[row+w.in], s.tableShadow[row+w.out] = y.address(y.place[w.in]), 0
 	}
 	return nil
@@ -247,7 +248,7 @@ func (mr *ModelRunner) executePieces(ctx backend.DriverContext, pieces []program
 		// The active experts and, behind them, their number lie at the end of the scratch block.
 		lay := gprogram.MoEScratchLayout(int(p.route.DimM), int(p.route.DimK))
 		chosen := make([]int32, lay.NActive-lay.Active+1)
-		if err := ctx.Driver.MemcpyD2H(sliceAsBytes(chosen), mr.actPool.Offset(int64(p.route.OutOffset+lay.Active)*4, int64(len(chosen))*4)); err != nil {
+		if err := ctx.Driver.MemcpyD2H(sliceAsBytes(chosen), mr.actPool.Offset(intconv.To[int64](p.route.OutOffset+lay.Active)*4, int64(len(chosen))*4)); err != nil {
 			return fmt.Errorf("reading the chosen experts: %w", err)
 		}
 		n := int(chosen[len(chosen)-1])

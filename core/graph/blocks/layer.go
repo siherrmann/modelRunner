@@ -4,6 +4,7 @@ import (
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // LayerConfig describes the architectural parameters for a single transformer layer.
@@ -215,7 +216,7 @@ func BuildTransformerAttention(
 	noVNorm = cfg.NoVNorm
 	hasSink = cfg.HasSink
 	if cfg.HasSink {
-		sinkWeightOffset = layerBase + uint64(cfg.SinkWeightOffset)
+		sinkWeightOffset = layerBase + intconv.To[uint64](cfg.SinkWeightOffset)
 	}
 	b = BuildAttentionBlock(
 		b, mem, layout, layerBase,

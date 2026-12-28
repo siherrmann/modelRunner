@@ -99,7 +99,7 @@ type sdxlIndexJSON struct {
 }
 
 func readJSONFile(path string, v any) error {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return err
 	}

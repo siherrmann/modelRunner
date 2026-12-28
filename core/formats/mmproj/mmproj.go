@@ -122,7 +122,7 @@ func Open(path string) (*File, error) {
 	}
 	f, err := NewFile(path, r)
 	if err != nil {
-		r.Close()
+		_ = r.Close()
 		return nil, err
 	}
 	return f, nil

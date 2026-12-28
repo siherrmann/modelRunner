@@ -171,6 +171,19 @@ func TestQwen25Eyes(t *testing.T) {
 			describes(t, mr, e)
 		})
 	}
+	t.Run("reads images as large as the model is told to", func(t *testing.T) {
+		mr := toy(t)
+		rows := func() int {
+			e, err := qwen25Eyes(projectorQwen25(path), mr)
+			require.NoError(t, err)
+			l, err := e.layout(1200, 1800)
+			require.NoError(t, err)
+			return l.Rows
+		}
+		small := rows()
+		mr.ImageLongSide = 1800
+		assert.Greater(t, rows(), 2*small)
+	})
 	t.Run("no tower", func(t *testing.T) {
 		_, err := qwen25Eyes(projectorQwen25(filepath.Join(t.TempDir(), "none.gguf")), toy(t))
 		assert.Error(t, err)

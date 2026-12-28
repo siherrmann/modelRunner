@@ -3,10 +3,11 @@ package mlp
 import (
 	"fmt"
 	"math"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/modelrunner/core/membytes"
 	"github.com/siherrmann/modelrunner/model"
 )
 
@@ -81,10 +82,7 @@ func gt(t Tensor) *gpuTensor {
 }
 
 func f32bytes(v []float32) []byte {
-	if len(v) == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&v[0])), len(v)*4)
+	return membytes.Of(v)
 }
 
 // grid1 is the threadgroup count of a 1D launch with 256 threads (grid-stride kernels accept any).
@@ -161,25 +159,25 @@ func (d *GPU) dispatch(name string, grid [3]uint32, bufs []backend.DevicePtr, ar
 
 // BiasAddRows implements Device (bias_add_rows_kernel).
 func (d *GPU) BiasAddRows(y, b Tensor, rows, cols int) error {
-	return d.dispatch("bias_add_rows_kernel", grid1(rows*cols), []backend.DevicePtr{gt(y).p, gt(b).p}, int32(rows), int32(cols))
+	return d.dispatch("bias_add_rows_kernel", grid1(rows*cols), []backend.DevicePtr{gt(y).p, gt(b).p}, intconv.To[int32](rows), intconv.To[int32](cols))
 }
 
 // ActFwd implements Device (activation_fwd_kernel).
 func (d *GPU) ActFwd(x, y Tensor, n int, act model.TabularActivation) error {
-	return d.dispatch("activation_fwd_kernel", grid1(n), []backend.DevicePtr{gt(x).p, gt(y).p}, int32(n), int32(act))
+	return d.dispatch("activation_fwd_kernel", grid1(n), []backend.DevicePtr{gt(x).p, gt(y).p}, intconv.To[int32](n), intconv.To[int32](act))
 }
 
 // ActBwd implements Device (activation_bwd_kernel).
 func (d *GPU) ActBwd(x, dy, dx Tensor, n int, act model.TabularActivation) error {
-	return d.dispatch("activation_bwd_kernel", grid1(n), []backend.DevicePtr{gt(x).p, gt(dy).p, gt(dx).p}, int32(n), int32(act))
+	return d.dispatch("activation_bwd_kernel", grid1(n), []backend.DevicePtr{gt(x).p, gt(dy).p, gt(dx).p}, intconv.To[int32](n), intconv.To[int32](act))
 }
 
 // ColSum implements Device (fill_kernel to zero, then colsum_acc_kernel).
 func (d *GPU) ColSum(dy, g Tensor, rows, cols int) error {
-	if err := d.dispatch("fill_kernel", grid1(cols), []backend.DevicePtr{gt(g).p}, int32(cols), float32(0)); err != nil {
+	if err := d.dispatch("fill_kernel", grid1(cols), []backend.DevicePtr{gt(g).p}, intconv.To[int32](cols), float32(0)); err != nil {
 		return err
 	}
-	return d.dispatch("colsum_acc_kernel", [3]uint32{uint32(max((cols+255)/256, 1)), 1, 1}, []backend.DevicePtr{gt(dy).p, gt(g).p}, int32(rows), int32(cols))
+	return d.dispatch("colsum_acc_kernel", [3]uint32{intconv.To[uint32](max((cols+255)/256, 1)), 1, 1}, []backend.DevicePtr{gt(dy).p, gt(g).p}, intconv.To[int32](rows), intconv.To[int32](cols))
 }
 
 // AdamWStep implements Device (adamw_step_kernel).
@@ -187,7 +185,7 @@ func (d *GPU) AdamWStep(w, g, m, v Tensor, n int, p AdamW, step int) error {
 	bc1 := float32(1 - math.Pow(float64(p.Beta1), float64(step)))
 	bc2 := float32(1 - math.Pow(float64(p.Beta2), float64(step)))
 	return d.dispatch("adamw_step_kernel", grid1(n), []backend.DevicePtr{gt(w).p, gt(g).p, gt(m).p, gt(v).p},
-		int32(n), p.LR, p.Beta1, p.Beta2, p.Eps, p.WeightDecay, bc1, bc2)
+		intconv.To[int32](n), p.LR, p.Beta1, p.Beta2, p.Eps, p.WeightDecay, bc1, bc2)
 }
 
 // Sync implements Device.

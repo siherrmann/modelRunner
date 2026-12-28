@@ -6,6 +6,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
 
@@ -141,17 +142,17 @@ func (g *Graph) inputKey(inputs map[string]*tensor.T) uint64 {
 	h := fnv.New64a()
 	var buf [4]byte
 	put := func(v uint32) {
-		buf[0], buf[1], buf[2], buf[3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
-		h.Write(buf[:])
+		buf[0], buf[1], buf[2], buf[3] = intconv.Wrap[byte](v), intconv.Wrap[byte](v>>8), intconv.Wrap[byte](v>>16), byte(v>>24)
+		_, _ = h.Write(buf[:])
 	}
 	for _, name := range g.Inputs {
 		t := inputs[name]
-		h.Write([]byte(name))
+		_, _ = h.Write([]byte(name))
 		for _, d := range t.Shape {
-			put(uint32(d))
+			put(intconv.To[uint32](d))
 		}
 		for _, v := range t.IDs {
-			put(uint32(v))
+			put(intconv.Wrap[uint32](v))
 		}
 		for _, v := range t.Data {
 			put(math.Float32bits(v))

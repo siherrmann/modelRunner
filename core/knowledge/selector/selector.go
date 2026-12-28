@@ -69,7 +69,7 @@ func Open(o Options) (*Selector, error) {
 	s, err := newSelector(mr.Tokenizer, runnerDevice{mr: mr, own: own}, cfg, o)
 	if err != nil {
 		if own {
-			mr.Close()
+			_ = mr.Close()
 		}
 		return nil, err
 	}

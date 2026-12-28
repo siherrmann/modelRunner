@@ -1,6 +1,10 @@
 package vlm
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+)
 
 // Per-patch (height, width) rotary position ids for Qwen2-VL/Qwen2.5-VL's
 // vision transformer -- a direct port of transformers' get_vision_position_ids
@@ -47,8 +51,8 @@ func ComputeVisionPatchPositions(gridT, gridH, gridW, mergeSize int) (*VisionPat
 			for wb := 0; wb < wBlocks; wb++ {
 				for hm := 0; hm < mergeSize; hm++ {
 					for wm := 0; wm < mergeSize; wm++ {
-						hPos = append(hPos, int32(hb*mergeSize+hm))
-						wPos = append(wPos, int32(wb*mergeSize+wm))
+						hPos = append(hPos, intconv.To[int32](hb*mergeSize+hm))
+						wPos = append(wPos, intconv.To[int32](wb*mergeSize+wm))
 					}
 				}
 			}

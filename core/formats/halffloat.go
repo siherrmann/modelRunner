@@ -2,7 +2,9 @@ package formats
 
 import (
 	"math"
-	"unsafe"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 // TODO: add comment
@@ -49,10 +51,7 @@ func Float32ToBF16(f float32) uint16 {
 
 // TODO: add comment
 func Float32SliceToBytes(slice []float32) []byte {
-	if len(slice) == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&slice[0])), len(slice)*4)
+	return membytes.Of(slice)
 }
 
 // TODO: add comment
@@ -78,7 +77,7 @@ func Float32ToFloat16(f float32) uint16 {
 		shift := uint32(14 - exp)
 		half := uint32(1) << (shift - 1)
 		rounded := (mant + half - 1 + ((mant >> shift) & 1)) >> shift
-		return sign | uint16(rounded)
+		return sign | intconv.Wrap[uint16](rounded)
 	default:
 		rounded := (mant + 0x0FFF + ((mant >> 13) & 1)) >> 13
 		if rounded&0x400 != 0 {

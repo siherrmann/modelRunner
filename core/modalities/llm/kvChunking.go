@@ -6,6 +6,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // chunkedPool is persistentPool's counterpart for a KV cache that has to be
@@ -96,10 +97,10 @@ func buildKVRegionBytes(kOff []uint64, totalKFloats uint64, batch int) []int64 {
 	regions := make([]int64, 0, 2*n*batch)
 	for s := 0; s < batch; s++ {
 		for j := 0; j < n; j++ {
-			regions = append(regions, int64(perLayerFloats[j])*4)
+			regions = append(regions, intconv.To[int64](perLayerFloats[j])*4)
 		}
 		for j := 0; j < n; j++ {
-			regions = append(regions, int64(perLayerFloats[j])*4)
+			regions = append(regions, intconv.To[int64](perLayerFloats[j])*4)
 		}
 	}
 	return regions

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // WriteTinyQwen35GGUF writes a small random-weight qwen35 checkpoint -- Gated
@@ -38,7 +40,7 @@ func WriteTinyQwen35GGUF(t *testing.T, numLayers int, seed int64) string {
 		"general.architecture":                    "qwen35",
 		"qwen35.context_length":                   uint32(512),
 		"qwen35.embedding_length":                 uint32(embDim),
-		"qwen35.block_count":                      uint32(numLayers),
+		"qwen35.block_count":                      intconv.To[uint32](numLayers),
 		"qwen35.attention.head_count":             uint32(nHeads),
 		"qwen35.attention.head_count_kv":          uint32(nKVHeads),
 		"qwen35.attention.key_length":             uint32(headDim),
@@ -59,7 +61,7 @@ func WriteTinyQwen35GGUF(t *testing.T, numLayers int, seed int64) string {
 		"general.alignment":                       uint64(32),
 	}
 
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	vals := func(n int, scale, offset float64) []byte {
 		b := make([]byte, n*4)
 		for i := 0; i < n; i++ {
@@ -116,6 +118,6 @@ func WriteTinyQwen35GGUF(t *testing.T, numLayers int, seed int64) string {
 
 	raw := createTestGGUF(t, meta, tensors)
 	path := filepath.Join(t.TempDir(), "tiny-qwen35.gguf")
-	require.NoError(t, os.WriteFile(path, raw, 0644))
+	require.NoError(t, os.WriteFile(path, raw, 0o600))
 	return path
 }

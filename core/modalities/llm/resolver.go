@@ -8,6 +8,7 @@ import (
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TODO: add comment
@@ -52,7 +53,7 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 	}
 	for _, c := range candidatesQNorm {
 		if qnInfo, ok := extractor.GetTensorInfo(c); ok && len(qnInfo.Dims) > 0 {
-			headDim = int(qnInfo.Dims[0])
+			headDim = intconv.To[int](qnInfo.Dims[0])
 			break
 		}
 	}
@@ -63,7 +64,7 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 	numHeads := int(cfg.HeadCount)
 	for _, name := range []string{fmt.Sprintf("blk.%d.attn_q.weight", blockIdx), fmt.Sprintf("layers.%d.self_attn.q_proj.weight", blockIdx)} {
 		if tInfo, ok := extractor.GetTensorInfo(name); ok && len(tInfo.Dims) >= 2 {
-			qDim := int(tInfo.Dims[1])
+			qDim := intconv.To[int](tInfo.Dims[1])
 			if headDim > 0 && qDim%headDim == 0 {
 				numHeads = qDim / headDim
 				break
@@ -77,7 +78,7 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 	numKVHeads := int(cfg.KVHeadCount)
 	for _, name := range []string{fmt.Sprintf("blk.%d.attn_k.weight", blockIdx), fmt.Sprintf("layers.%d.self_attn.k_proj.weight", blockIdx)} {
 		if tInfo, ok := extractor.GetTensorInfo(name); ok && len(tInfo.Dims) >= 2 {
-			kDim := int(tInfo.Dims[1])
+			kDim := intconv.To[int](tInfo.Dims[1])
 			if headDim > 0 && kDim%headDim == 0 {
 				numKVHeads = kDim / headDim
 				break
@@ -363,7 +364,7 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 	}
 
 	refKVLayer := blockIdx
-	if cfg.SharedKVLayerIndex > 0 && uint32(blockIdx) >= cfg.SharedKVLayerIndex {
+	if cfg.SharedKVLayerIndex > 0 && intconv.To[uint32](blockIdx) >= cfg.SharedKVLayerIndex {
 		if isSWA {
 			refKVLayer = int(cfg.SharedKVLayerIndex) - 2
 		} else {

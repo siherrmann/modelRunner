@@ -43,7 +43,7 @@ func NewImageTensor(c, h, w int) *ImageTensor {
 // jpegExact.go, so pixels (and the embeddings computed from them) match Pillow and
 // the HuggingFace processors; a JPEG that decoder cannot handle is an error.
 func LoadImage(path string) (*ImageTensor, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("failed to open image file %s: %w", path, err)
 	}
@@ -233,7 +233,7 @@ func (img *ImageTensor) ToNRGBA() *image.NRGBA {
 
 // TODO: add comment
 func (img *ImageTensor) SavePNG(path string) error {
-	f, err := os.Create(path)
+	f, err := os.Create(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return fmt.Errorf("failed to create PNG file %s: %w", path, err)
 	}

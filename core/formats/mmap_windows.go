@@ -8,6 +8,8 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Real Win32 file mapping, mirroring the CreateFileMappingW/MapViewOfFile
@@ -61,20 +63,20 @@ func MmapFileWithDirectDisk(file *os.File, size int64, directDisk bool) ([]byte,
 	}
 	h := syscall.Handle(hMap)
 
-	addr, _, err := winMmapMapViewOfFile.Call(uintptr(h), fileMapRead, 0, 0, uintptr(size))
+	addr, _, err := winMmapMapViewOfFile.Call(uintptr(h), fileMapRead, 0, 0, intconv.To[uintptr](size))
 	if addr == 0 {
 		_ = syscall.CloseHandle(h)
 		return nil, fmt.Errorf("MapViewOfFile: %w", err)
 	}
 	// addr is an OS-owned address (MapViewOfFile), not Go heap memory; reinterpret
 	// the uintptr variable in place to avoid vet's unsafeptr uintptr->Pointer check.
-	ptr := *(**byte)(unsafe.Pointer(&addr))
+	ptr := *(**byte)(unsafe.Pointer(&addr)) // #nosec G103 -- addr is the address of the mapping
 
 	winMmapMu.Lock()
 	winMmapHandles[ptr] = h
 	winMmapMu.Unlock()
 
-	return unsafe.Slice(ptr, int(size)), nil
+	return unsafe.Slice(ptr, int(size)), nil // #nosec G103 -- the mapping has size bytes
 }
 
 // MunmapFile releases a mapping returned by MmapFile/MmapFileWithDirectDisk.
@@ -84,7 +86,7 @@ func MunmapFile(b []byte) error {
 	}
 	ptr := &b[0]
 
-	ok, _, err := winMmapUnmapViewOfFile.Call(uintptr(unsafe.Pointer(ptr)))
+	ok, _, err := winMmapUnmapViewOfFile.Call(uintptr(unsafe.Pointer(ptr))) // #nosec G103 -- the system call takes the address of the mapping
 
 	winMmapMu.Lock()
 	h, found := winMmapHandles[ptr]

@@ -159,7 +159,7 @@ func (f *FrozenSet) Save(dir string) error {
 	if len(f.Items) == 0 {
 		return fmt.Errorf("monitor: frozen set has no items")
 	}
-	if err := os.MkdirAll(frozenDir(dir), 0o755); err != nil {
+	if err := os.MkdirAll(frozenDir(dir), 0o750); err != nil {
 		return err
 	}
 	p := filepath.Join(frozenDir(dir), f.ID+".json")
@@ -171,7 +171,7 @@ func (f *FrozenSet) Save(dir string) error {
 		return err
 	}
 	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o444); err != nil {
+	if err := os.WriteFile(tmp, b, 0o400); err != nil {
 		return err
 	}
 	return os.Rename(tmp, p)
@@ -179,7 +179,7 @@ func (f *FrozenSet) Save(dir string) error {
 
 // LoadFrozen reads a frozen set and verifies its hash (a modified set is refused).
 func LoadFrozen(dir, id string) (*FrozenSet, error) {
-	b, err := os.ReadFile(filepath.Join(frozenDir(dir), id+".json"))
+	b, err := os.ReadFile(filepath.Join(frozenDir(dir), id+".json")) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +239,7 @@ func DropFrozenAfter(dir string, epoch uint64) ([]string, error) {
 		}
 		if f.Epoch > epoch {
 			p := filepath.Join(frozenDir(dir), id+".json")
-			_ = os.Chmod(p, 0o644)
+			_ = os.Chmod(p, 0o600)
 			if err := os.Remove(p); err != nil {
 				return gone, err
 			}
@@ -252,7 +252,7 @@ func DropFrozenAfter(dir string, epoch uint64) ([]string, error) {
 // DropFrozenWith removes one frozen set (rollback: it contains a unit that was removed).
 func DropFrozenWith(dir, id string) (bool, error) {
 	p := filepath.Join(frozenDir(dir), id+".json")
-	_ = os.Chmod(p, 0o644)
+	_ = os.Chmod(p, 0o600)
 	err := os.Remove(p)
 	if os.IsNotExist(err) {
 		return false, nil

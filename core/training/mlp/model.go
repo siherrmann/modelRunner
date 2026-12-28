@@ -22,7 +22,7 @@ func NewMLP(spec model.TabularSpec, seed int64) (*MLP, error) {
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	m := &MLP{Spec: spec, Meta: map[string]string{}}
 	d := spec.Dims()
 	for l := 0; l+1 < len(d); l++ {

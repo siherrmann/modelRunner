@@ -73,7 +73,7 @@ func pick(r *rand.Rand, s []string) string { return s[r.Intn(len(s))] }
 
 // GenerateDiary builds `years` years of daily entries.
 func GenerateDiary(seed int64, years int) *Diary {
-	r := rand.New(rand.NewSource(seed))
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	start := time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)
 	days := years * 365
 	c := &Diary{Start: start}

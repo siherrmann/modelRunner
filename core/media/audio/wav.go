@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"os"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // WAVHeader holds parsed parameters from a RIFF WAV file.
@@ -24,7 +26,7 @@ type WAVHeader struct {
 // resampling; a consumer that needs another rate resamples on the device with
 // Resample).
 func ReadWAVFile(path string) ([]float32, int, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to open WAV file %s: %w", path, err)
 	}
@@ -173,18 +175,18 @@ func WriteWAV(w io.Writer, pcm []float32, sampleRate, channels int) error {
 
 	hdr := new(bytes.Buffer)
 	hdr.WriteString("RIFF")
-	_ = binary.Write(hdr, binary.LittleEndian, uint32(36+dataBytes))
+	_ = binary.Write(hdr, binary.LittleEndian, intconv.To[uint32](36+dataBytes))
 	hdr.WriteString("WAVE")
 	hdr.WriteString("fmt ")
 	_ = binary.Write(hdr, binary.LittleEndian, uint32(16))
 	_ = binary.Write(hdr, binary.LittleEndian, uint16(1))
 	_ = binary.Write(hdr, binary.LittleEndian, uint16(channels))
-	_ = binary.Write(hdr, binary.LittleEndian, uint32(sampleRate))
-	_ = binary.Write(hdr, binary.LittleEndian, uint32(byteRate))
+	_ = binary.Write(hdr, binary.LittleEndian, intconv.To[uint32](sampleRate))
+	_ = binary.Write(hdr, binary.LittleEndian, intconv.To[uint32](byteRate))
 	_ = binary.Write(hdr, binary.LittleEndian, uint16(blockAlign))
 	_ = binary.Write(hdr, binary.LittleEndian, uint16(bitsPerSample))
 	hdr.WriteString("data")
-	_ = binary.Write(hdr, binary.LittleEndian, uint32(dataBytes))
+	_ = binary.Write(hdr, binary.LittleEndian, intconv.To[uint32](dataBytes))
 	if _, err := w.Write(hdr.Bytes()); err != nil {
 		return fmt.Errorf("audio: writing WAV header: %w", err)
 	}

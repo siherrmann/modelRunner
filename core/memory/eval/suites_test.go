@@ -214,6 +214,7 @@ func TestModelSuitesOnATinyModel(t *testing.T) {
 	require.NotEmpty(t, ov.Rows)
 
 	// tools and learn: the tiny model holds 1024 tokens, the tool list of the real grammar needs more (a char per token): shrink the frozen fixture
+	useToolFixtures(t)
 	tfx, err := toolsSuite{}.Setup(ctx, env)
 	require.NoError(t, err)
 	require.Greater(t, len(tfx.Data.(*toolFixture).tasks), 6)

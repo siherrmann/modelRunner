@@ -9,7 +9,6 @@ import (
 	goruntime "runtime"
 	"sort"
 	"time"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
@@ -19,7 +18,9 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/media/text"
+	"github.com/siherrmann/modelrunner/core/membytes"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 
@@ -795,7 +796,7 @@ func (mr *ModelRunner) GenerateBatched(
 	}
 	var keyPool, qPool backend.DevicePtr
 	var kvChunks kvcache.WeightChunks
-	if kvq == "" && fam.stack == STACK_GEMMA_4_E && int64(totalFloats)*4 > bufferLimitFor(mr.Gpuer.Driver) && kOffStrictlyIncreasing(kOff, totalKFloats) {
+	if kvq == "" && fam.stack == STACK_GEMMA_4_E && intconv.To[int64](totalFloats)*4 > bufferLimitFor(mr.Gpuer.Driver) && kOffStrictlyIncreasing(kOff, totalKFloats) {
 		regionBytes := buildKVRegionBytes(kOff, totalKFloats, B)
 		var kcErr error
 		kvChunks, kcErr = mr.kvChunkPool.ensure(driverCtx, regionBytes)
@@ -806,14 +807,14 @@ func (mr *ModelRunner) GenerateBatched(
 		// One quantized pool replaces the fp32 one for prefill AND decode: every
 		// float offset the graph uses maps to a block offset / 32.
 		var kerr error
-		qBytes := int64(totalFloats/32) * int64(kvBlockBytes(kvq))
+		qBytes := intconv.To[int64](totalFloats/32) * int64(kvBlockBytes(kvq))
 		qPool, kerr = mr.kvPool.ensure(driverCtx, mr.Gpuer.Engine, qBytes)
 		if kerr != nil {
 			return nil, fmt.Errorf("GenerateBatched: %s KV pool (%d floats): %w", kvq, totalFloats, kerr)
 		}
 	} else {
 		var kerr error
-		keyPool, kerr = mr.kvPool.ensure(driverCtx, mr.Gpuer.Engine, int64(totalFloats)*4)
+		keyPool, kerr = mr.kvPool.ensure(driverCtx, mr.Gpuer.Engine, intconv.To[int64](totalFloats)*4)
 		if kerr != nil {
 			return nil, fmt.Errorf("GenerateBatched: KV pool (%d floats): %w", totalFloats, kerr)
 		}
@@ -828,10 +829,10 @@ func (mr *ModelRunner) GenerateBatched(
 		if kvChunks.Buffers != nil && len(kvChunks.Buffers) > 0 {
 			return nil, fmt.Errorf("GenerateBatched: the KV cache regions (%d floats) exceed one buffer; lower the KV budget or use a quantized KV cache", totalFloats)
 		}
-		poolPtr, regionBytes, totalBytes := keyPool, int64(perSeqFloats)*4, int64(totalFloats)*4
+		poolPtr, regionBytes, totalBytes := keyPool, intconv.To[int64](perSeqFloats)*4, intconv.To[int64](totalFloats)*4
 		if kvq != "" {
 			blk := int64(kvBlockBytes(kvq))
-			poolPtr, regionBytes, totalBytes = qPool, int64(perSeqFloats/32)*blk, int64(totalFloats/32)*blk
+			poolPtr, regionBytes, totalBytes = qPool, intconv.To[int64](perSeqFloats/32)*blk, intconv.To[int64](totalFloats/32)*blk
 		}
 		chunkPool, chunkRegionBytes = poolPtr, regionBytes
 		mr.prefixKV.mu.Lock()
@@ -900,8 +901,8 @@ func (mr *ModelRunner) GenerateBatched(
 		mr.deltaStatePool.zeroOnlyWhenFresh = cacheN > 0
 		mr.deltaHistPool.zeroOnlyWhenFresh = cacheN > 0
 		var derr1, derr2 error
-		deltaStateBase, derr1 = mr.deltaStatePool.ensure(driverCtx, mr.Gpuer.Engine, int64(state.stateFloats)*4)
-		deltaHistBase, derr2 = mr.deltaHistPool.ensure(driverCtx, mr.Gpuer.Engine, int64(state.histFloats)*4)
+		deltaStateBase, derr1 = mr.deltaStatePool.ensure(driverCtx, mr.Gpuer.Engine, intconv.To[int64](state.stateFloats)*4)
+		deltaHistBase, derr2 = mr.deltaHistPool.ensure(driverCtx, mr.Gpuer.Engine, intconv.To[int64](state.histFloats)*4)
 		if err := errors.Join(derr1, derr2); err != nil {
 			return nil, fmt.Errorf("GenerateBatched: recurrent state pools: %w", err)
 		}
@@ -923,8 +924,8 @@ func (mr *ModelRunner) GenerateBatched(
 			}
 		}
 		// Rows 0..B-1 address regions 0..B-1 of whatever base the pools carry.
-		deltaStatePool = shiftPtr(deltaStateBase, int64(cacheR0)*int64(state.stateRow)*4)
-		deltaHistPool = shiftPtr(deltaHistBase, int64(cacheR0)*int64(state.histRow)*4)
+		deltaStatePool = shiftPtr(deltaStateBase, int64(cacheR0)*intconv.To[int64](state.stateRow)*4)
+		deltaHistPool = shiftPtr(deltaHistBase, int64(cacheR0)*intconv.To[int64](state.histRow)*4)
 	}
 
 	if len(kvChunks.Buffers) > 0 || (keyPool == nil && qPool == nil) || len(treeRegions) == 0 {
@@ -959,7 +960,7 @@ func (mr *ModelRunner) GenerateBatched(
 		} else {
 			own(dTreeTab)
 			own(dTreeMoves)
-			if err := driver.MemcpyH2D(dTreeTab, unsafe.Slice((*byte)(unsafe.Pointer(&tab[0])), len(tab)*8)); err != nil {
+			if err := driver.MemcpyH2D(dTreeTab, membytes.Of(tab)); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: upload tree KV table: %w", err)
 			}
 		}
@@ -993,20 +994,20 @@ func (mr *ModelRunner) GenerateBatched(
 	case STACK_QWEN_35:
 		c := qwen35Shape(B, widest)
 		scratch := graphs.CreateQwen35Scratch(embDim, interDim, nHeads, nKVHeads, headDim, c.NumVHeads, c.NumKHeads, c.DeltaHeadDim, (2*c.NumKHeads+c.NumVHeads)*c.DeltaHeadDim, B, widest).WithLoRA(widest, mr.loraRank, mr.loraMaxOut)
-		actFloatsMax = max(actFloatsMax, int(scratch.TotalFloats))
+		actFloatsMax = max(actFloatsMax, intconv.To[int](scratch.TotalFloats))
 	case STACK_QWEN_4:
-		actFloatsMax = max(actFloatsMax, int(graphs.CreateQwen4Scratch(qwen4Shape(1, widest), widePlan).TotalFloats))
+		actFloatsMax = max(actFloatsMax, intconv.To[int](graphs.CreateQwen4Scratch(qwen4Shape(1, widest), widePlan).TotalFloats))
 	case STACK_INKLING:
-		actFloatsMax = max(actFloatsMax, int(graphs.CreateInklingScratch(inklingShape(1, widest), widePlan, widest).TotalFloats))
+		actFloatsMax = max(actFloatsMax, intconv.To[int](graphs.CreateInklingScratch(inklingShape(1, widest), widePlan, widest).TotalFloats))
 	case STACK_NEMO_CHONK:
 		for _, sparse := range []bool{false, maxPromptLen+maxNewTokens > denseAttentionRange(cfg)} {
-			actFloatsMax = max(actFloatsMax, int(graphs.CreateNemoChonkScratch(chonkShape(1, widest, sparse)).TotalFloats))
+			actFloatsMax = max(actFloatsMax, intconv.To[int](graphs.CreateNemoChonkScratch(chonkShape(1, widest, sparse)).TotalFloats))
 			if specW > 0 {
-				actFloatsMax = max(actFloatsMax, int(graphs.CreateNemoChonkScratch(chonkShape(B, specT, sparse)).TotalFloats))
+				actFloatsMax = max(actFloatsMax, intconv.To[int](graphs.CreateNemoChonkScratch(chonkShape(B, specT, sparse)).TotalFloats))
 			}
 			if headDraft {
-				actFloatsMax = max(actFloatsMax, int(graphs.CreateNemoChonkDraftScratch(chonkShape(B, 1, sparse), false).TotalFloats),
-					int(graphs.CreateNemoChonkDraftScratch(chonkShape(1, widest, sparse), true).TotalFloats))
+				actFloatsMax = max(actFloatsMax, intconv.To[int](graphs.CreateNemoChonkDraftScratch(chonkShape(B, 1, sparse), false).TotalFloats),
+					intconv.To[int](graphs.CreateNemoChonkDraftScratch(chonkShape(1, widest, sparse), true).TotalFloats))
 			}
 		}
 	}
@@ -1431,7 +1432,7 @@ func (mr *ModelRunner) GenerateBatched(
 	}
 
 	embedRows := func(out, ids backend.DevicePtr, rows int) error {
-		p, err := embedProgs.GetOr(embedProgKey{hidden: out.Uintptr() + uintptr(backend.PtrOffsetBytes(out)), ids: ids.Uintptr() + uintptr(backend.PtrOffsetBytes(ids)), rows: rows}, func() (*backend.Program, error) {
+		p, err := embedProgs.GetOr(embedProgKey{hidden: out.Uintptr() + intconv.Wrap[uintptr](backend.PtrOffsetBytes(out)), ids: ids.Uintptr() + intconv.Wrap[uintptr](backend.PtrOffsetBytes(ids)), rows: rows}, func() (*backend.Program, error) {
 			r := backend.NewRec(mr.Gpuer.Engine, driverCtx)
 			mr.recordEmbedRows(r, out, ids, rows, embDim, mr.EmbeddingScale)
 			return r.Build(nil)
@@ -1461,7 +1462,7 @@ func (mr *ModelRunner) GenerateBatched(
 			if k < 0 {
 				continue
 			}
-			dst := dActPool.Offset(int64((to+uint64(bt*embDim))*4), int64(embDim*4))
+			dst := dActPool.Offset(intconv.To[int64]((to+intconv.To[uint64](bt*embDim))*4), int64(embDim*4))
 			src := rowVis[b].Embeds.Offset(int64((k%rowVis[b].NumTokens)*embDim*4), int64(embDim*4))
 			if err := driver.MemcpyD2DAsync(dst, 0, src, 0, int64(embDim*4), driverCtx.Stream); err != nil {
 				return err
@@ -1485,25 +1486,25 @@ func (mr *ModelRunner) GenerateBatched(
 		if lo > 0 {
 			// Rows lo.. of the batch are rows 0.. of this dispatch: move every
 			// per-sequence pool to region lo.
-			bufs.KV = shiftPtr(bufs.KV, int64(lo)*int64(perSeqFloats)*4)
+			bufs.KV = shiftPtr(bufs.KV, int64(lo)*intconv.To[int64](perSeqFloats)*4)
 			if kvq != "" {
-				bufs.KVQuant = shiftPtr(bufs.KVQuant, int64(lo)*int64(perSeqFloats/32)*int64(kvBlockBytes(kvq)))
+				bufs.KVQuant = shiftPtr(bufs.KVQuant, int64(lo)*intconv.To[int64](perSeqFloats/32)*int64(kvBlockBytes(kvq)))
 			}
 			if recurrent {
-				bufs.DeltaNetState = shiftPtr(bufs.DeltaNetState, int64(lo)*int64(state.stateRow)*4)
-				bufs.DeltaNetConvHistory = shiftPtr(bufs.DeltaNetConvHistory, int64(lo)*int64(state.histRow)*4)
+				bufs.DeltaNetState = shiftPtr(bufs.DeltaNetState, int64(lo)*intconv.To[int64](state.stateRow)*4)
+				bufs.DeltaNetConvHistory = shiftPtr(bufs.DeltaNetConvHistory, int64(lo)*intconv.To[int64](state.histRow)*4)
 			}
 		}
 		return bufs
 	}
 	tileState := func(mp gengine.ActivationMemoryPlan, T, BT int, last int32) gprogram.VMRuntimeState {
 		st := gprogram.VMRuntimeState{
-			TokenPos: last, MaxSeqLen: int32(kvSlots), ActiveBatchSize: int32(BT),
-			MaxTokensToGen: 1, PrefillLength: int32(maxPromptLen), VocabSize: uint32(headVocab),
+			TokenPos: last, MaxSeqLen: intconv.To[int32](kvSlots), ActiveBatchSize: intconv.To[int32](BT),
+			MaxTokensToGen: 1, PrefillLength: intconv.To[int32](maxPromptLen), VocabSize: intconv.To[uint32](headVocab),
 		}
 		st.Pad[0] = mp.GridBarrierOffset
-		st.Pad[1] = uint32(perSeqFloats)
-		st.Pad[2] = uint32(T)
+		st.Pad[1] = intconv.To[uint32](perSeqFloats)
+		st.Pad[2] = intconv.To[uint32](T)
 		return st
 	}
 	// runBeside runs a program that is not the layer stack over nb rows of t positions from slot lo on.
@@ -1551,7 +1552,7 @@ func (mr *ModelRunner) GenerateBatched(
 			return err
 		}
 
-		tokIDs := dActPool.Offset(int64(memPlanP.TokenIds*4), int64(BT)*4)
+		tokIDs := dActPool.Offset(intconv.To[int64](memPlanP.TokenIds*4), int64(BT)*4)
 		if err := driver.MemcpyH2D(tokIDs, sliceAsBytes(rowTok)); err != nil {
 			return err
 		}
@@ -1567,11 +1568,11 @@ func (mr *ModelRunner) GenerateBatched(
 				return err
 			}
 			at := graphs.CreateQwen4Scratch(qwen4Shape(sh.n, T), memPlanP).PLEEmb
-			if err := driver.MemcpyH2D(dActPool.Offset(int64(at)*4, int64(len(emb))*4), sliceAsBytes(emb)); err != nil {
+			if err := driver.MemcpyH2D(dActPool.Offset(intconv.To[int64](at)*4, int64(len(emb))*4), sliceAsBytes(emb)); err != nil {
 				return err
 			}
 		}
-		hiddenIn := dActPool.Offset(int64(memPlanP.HiddenIn*4), int64(BT*embDim*4))
+		hiddenIn := dActPool.Offset(intconv.To[int64](memPlanP.HiddenIn*4), int64(BT*embDim*4))
 		if err := embedRows(hiddenIn, tokIDs, BT); err != nil {
 			return err
 		}
@@ -1749,7 +1750,7 @@ func (mr *ModelRunner) GenerateBatched(
 				return fmt.Errorf("GenerateBatched: prefill sync @%d: %w", pos[lo], err)
 			}
 			if extras.PrefillSink != nil { // W13: the write side of the memory head
-				if err := mr.prefillSinkTile(driverCtx, eng, headProgs, dActPool.Offset(int64(sh.mp.HiddenIn*4), int64(cnt*embDim*4)), cnt, sh.T, lo, embDim, normType, rowPos[:cnt], rowTok[:cnt], extras.PrefillSink); err != nil {
+				if err := mr.prefillSinkTile(driverCtx, eng, headProgs, dActPool.Offset(intconv.To[int64](sh.mp.HiddenIn*4), int64(cnt*embDim*4)), cnt, sh.T, lo, embDim, normType, rowPos[:cnt], rowTok[:cnt], extras.PrefillSink); err != nil {
 					return err
 				}
 			}
@@ -1776,9 +1777,9 @@ func (mr *ModelRunner) GenerateBatched(
 			chunks.progress(chunkPool, chunkRegionBytes, cacheR0, cacheKeys, pos, to)
 		}
 	}
-	kvPool, kvRegion := keyPool, int64(perSeqFloats)*4
+	kvPool, kvRegion := keyPool, intconv.To[int64](perSeqFloats)*4
 	if kvq != "" {
-		kvPool, kvRegion = qPool, int64(perSeqFloats/32)*int64(kvBlockBytes(kvq))
+		kvPool, kvRegion = qPool, intconv.To[int64](perSeqFloats/32)*int64(kvBlockBytes(kvq))
 	}
 	if continuous && len(kvChunks.Buffers) > 0 {
 		return nil, fmt.Errorf("GenerateBatched: BatchedExtras.Slots (continuous batching) needs one KV pool buffer; this call's KV (%d floats) is chunked -- lower the KV budget or Slots", totalFloats)
@@ -1799,7 +1800,7 @@ func (mr *ModelRunner) GenerateBatched(
 				if err != nil {
 					return nil, err
 				}
-				return dActPool.Offset(int64(sh.mp.HiddenIn*4), int64(rows*embDim*4)), nil
+				return dActPool.Offset(intconv.To[int64](sh.mp.HiddenIn*4), int64(rows*embDim*4)), nil
 			},
 			headVocab: headVocab, embDim: embDim, normType: normType, normBuf: dNormBuf, logits: dLogits,
 			topV: dTopV, topI: dTopI, progs: headProgs, own: own, driverCtx: driverCtx,
@@ -1965,7 +1966,7 @@ func (mr *ModelRunner) GenerateBatched(
 	for b := 0; b < B; b++ {
 		orig[b] = queue[b]
 		cur[b] = prompts[b][len(prompts[b])-1]
-		pos[b] = int32(len(prompts[b]) - 1)
+		pos[b] = intconv.To[int32](len(prompts[b]) - 1)
 	}
 	nActive, nLeft := B, B
 	var decodeDur time.Duration
@@ -2037,8 +2038,8 @@ func (mr *ModelRunner) GenerateBatched(
 			}
 			own(tmpKV)
 			if recurrent {
-				tmpState, _ = driver.Alloc(int64(state.stateRow) * 4)
-				tmpHist, _ = driver.Alloc(int64(state.histRow) * 4)
+				tmpState, _ = driver.Alloc(intconv.To[int64](state.stateRow) * 4)
+				tmpHist, _ = driver.Alloc(intconv.To[int64](state.histRow) * 4)
 				if tmpState == nil || tmpHist == nil {
 					return fmt.Errorf("alloc recurrent swap buffers")
 				}
@@ -2057,7 +2058,7 @@ func (mr *ModelRunner) GenerateBatched(
 			if site.hist {
 				pool, tmp = deltaHistPool, tmpHist
 			}
-			at, n := int64(site.off)*4, int64(site.per)*4
+			at, n := intconv.To[int64](site.off)*4, intconv.To[int64](site.per)*4
 			if err := xfer(pool, at+int64(a)*n, at+int64(b)*n, n, tmp); err != nil {
 				return fmt.Errorf("move %s: %w", site.what, err)
 			}
@@ -2157,7 +2158,7 @@ func (mr *ModelRunner) GenerateBatched(
 			prompts[s], rowVis[s], rowCfg[s], rowMax[s] = allPrompts[r], allVis[r], allCfg[r], allMax[r]
 			cacheReuse[s] = sharedPrefix
 			history[s], outToks[s], done[s], capped[s], orig[s] = nil, nil, false, false, r
-			cur[s], pos[s] = prompts[s][len(prompts[s])-1], int32(len(prompts[s])-1)
+			cur[s], pos[s] = prompts[s][len(prompts[s])-1], intconv.To[int32](len(prompts[s])-1)
 			initSpec(s)
 			nActive++
 			nLeft++
@@ -2209,8 +2210,8 @@ func (mr *ModelRunner) GenerateBatched(
 	// from before the round and feeds only what was accepted.
 	var snapState, snapHist backend.DevicePtr
 	if specW > 0 && recurrent {
-		snapState, _ = driver.Alloc(int64(state.stateFloats) * 4)
-		snapHist, _ = driver.Alloc(int64(state.histFloats) * 4)
+		snapState, _ = driver.Alloc(intconv.To[int64](state.stateFloats) * 4)
+		snapHist, _ = driver.Alloc(intconv.To[int64](state.histFloats) * 4)
 		if snapState == nil || snapHist == nil {
 			return nil, fmt.Errorf("GenerateBatched: alloc recurrent-state snapshot buffers")
 		}
@@ -2363,7 +2364,7 @@ func (mr *ModelRunner) GenerateBatched(
 					// same K/V.
 					tok, p := cur[s], pos[s]
 					if len(d) > 0 {
-						tok, p = d[len(d)-1], pos[s]+int32(len(d))
+						tok, p = d[len(d)-1], pos[s]+intconv.To[int32](len(d))
 					}
 					rowTok[base+k], rowPos[base+k] = tok, p
 				}
@@ -2375,10 +2376,10 @@ func (mr *ModelRunner) GenerateBatched(
 			return nil, fmt.Errorf("GenerateBatched: %w", serr)
 		}
 		if T > 1 && recurrent {
-			if err := driver.MemcpyD2D(snapState, 0, deltaStateBase, 0, int64(state.stateFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(snapState, 0, deltaStateBase, 0, intconv.To[int64](state.stateFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: snapshot recurrent state: %w", err)
 			}
-			if err := driver.MemcpyD2D(snapHist, 0, deltaHistBase, 0, int64(state.histFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(snapHist, 0, deltaHistBase, 0, intconv.To[int64](state.histFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: snapshot recurrent history: %w", err)
 			}
 		}
@@ -2391,7 +2392,7 @@ func (mr *ModelRunner) GenerateBatched(
 
 		tLayers += time.Since(tL0)
 
-		hidden := dActPool.Offset(int64(sh.mp.HiddenIn*4), int64(cnt*embDim*4))
+		hidden := dActPool.Offset(intconv.To[int64](sh.mp.HiddenIn*4), int64(cnt*embDim*4))
 		tH0 := time.Now()
 		// The head behind the layers is compiled like them: final norm (+ the Hadamard head rotation), LM head and top-k are ONE
 		// recorded program per (hidden address, rows). A memory head or a grammar needs the logits on the way (their own device work
@@ -2421,7 +2422,7 @@ func (mr *ModelRunner) GenerateBatched(
 			r.Call("GPUTopKBatch", r.Ext(dLogits), r.Ext(dTopV), r.Ext(dTopI), topKFilter, headVocab, topRows)
 		}
 		launchHead := func(part headPart) error {
-			p, perr := headProgs.GetOr(headProgKey{hidden: hidden.Uintptr() + uintptr(backend.PtrOffsetBytes(hidden)), rows: cnt, part: part}, func() (*backend.Program, error) {
+			p, perr := headProgs.GetOr(headProgKey{hidden: hidden.Uintptr() + intconv.Wrap[uintptr](backend.PtrOffsetBytes(hidden)), rows: cnt, part: part}, func() (*backend.Program, error) {
 				r := backend.NewRec(eng, driverCtx)
 				if part == headLogits || part == headFused {
 					recordLogits(r)
@@ -2603,10 +2604,10 @@ func (mr *ModelRunner) GenerateBatched(
 		if T > 1 && recurrent && replay {
 			// Put the recurrent state back to where the round started and feed each row
 			// only the positions it kept; the rest of its tile is padding.
-			if err := driver.MemcpyD2D(deltaStateBase, 0, snapState, 0, int64(state.stateFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(deltaStateBase, 0, snapState, 0, intconv.To[int64](state.stateFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: restore recurrent state: %w", err)
 			}
-			if err := driver.MemcpyD2D(deltaHistBase, 0, snapHist, 0, int64(state.histFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(deltaHistBase, 0, snapHist, 0, intconv.To[int64](state.histFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: restore recurrent history: %w", err)
 			}
 		}
@@ -2718,7 +2719,7 @@ func (mr *ModelRunner) GenerateBatched(
 			}
 			if !done[s] && !capped[s] {
 				cur[s] = emitted[s][len(emitted[s])-1]
-				pos[s] += int32(len(emitted[s]))
+				pos[s] += intconv.To[int32](len(emitted[s]))
 				if specW > 0 && len(drafts[s]) == 0 && props[s] != nil {
 					props[s].observe(emitted[s])
 				}

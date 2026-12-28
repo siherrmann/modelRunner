@@ -8,6 +8,7 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/ops"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // streamingTransformer is the decoder stack shared by Pocket TTS's two
@@ -88,13 +89,13 @@ func recLinear(b *prog.Builder, dIn, dW, dOut backend.DevicePtr, inDim, outDim i
 	}
 	groups := uint32(32)
 	if outDim < 32 {
-		groups = uint32(outDim)
+		groups = intconv.To[uint32](outDim)
 	}
 	if groups == 0 {
 		groups = 1
 	}
 	b.Dispatch(backend.KERNEL_GEMV_F32, [3]uint32{groups, 1, 1}, [3]uint32{256, 1, 1},
-		[]backend.DevicePtr{dIn, dW, dOut}, []any{uint32(inDim), uint32(outDim)})
+		[]backend.DevicePtr{dIn, dW, dOut}, []any{intconv.To[uint32](inDim), intconv.To[uint32](outDim)})
 }
 
 // copyBytes is an asynchronous device-to-device copy on the context stream (data movement, no arithmetic).
@@ -342,7 +343,7 @@ func (t *streamingTransformer) advance(p *backend.Program, rows int) error {
 	if err := t.ctx.Driver.SynchronizeDevice(); err != nil {
 		return fmt.Errorf("tts: waiting for the previous step: %w", err)
 	}
-	t.state.Set(backend.StateTokenPos, int32(t.pos))
+	t.state.Set(backend.StateTokenPos, intconv.To[int32](t.pos))
 	if err := t.state.Upload(t.ctx.Stream); err != nil {
 		return fmt.Errorf("tts: uploading position: %w", err)
 	}

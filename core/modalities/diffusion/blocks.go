@@ -12,7 +12,7 @@ func GenerateGaussianNoise(numElements int, seed int64) []float32 {
 	if seed == 0 {
 		seed = 42
 	}
-	r := rand.New(rand.NewSource(seed))
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	out := make([]float32, numElements)
 	for i := 0; i < numElements; i++ {
 		out[i] = float32(r.NormFloat64())

@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -137,10 +138,10 @@ func encMeta(bi blockInfo) []byte {
 func decMeta(b []byte) (blockInfo, error) {
 	d := newDec(b)
 	var bi blockInfo
-	bi.n = uint16(d.uv())
+	bi.n = d.u16()
 	bi.level = d.u8()
 	bi.flags = d.u8()
-	bi.ver = uint32(d.uv())
+	bi.ver = d.u32()
 	bi.pos0 = d.uv()
 	bi.src = d.u64le()
 	bi.h1 = d.u64le()
@@ -157,7 +158,7 @@ func (cs *contentStore) loadBase(g *gen) error {
 	}
 	b.maxID = maxID
 	b.blk = make([]baseInfo, maxID+1)
-	b.byHash = newHashIndex(int(maxID), func(id uint32) uint64 { return b.blk[id].h1 })
+	b.byHash = newHashIndex(intconv.To[int](maxID), func(id uint32) uint64 { return b.blk[id].h1 })
 	// tombstones first: a dead block is not loaded at all
 	for _, r := range g.runs {
 		if err := r.each(fDead, func(k, v []byte) error {
@@ -219,7 +220,7 @@ func (cs *contentStore) loadBase(g *gen) error {
 // extend returns the base tables after the tail (x, dead) was sealed into a run. The receiver stays valid (readers pin it).
 func (b *baseTables) extend(x *tailX, dead map[models.BlockID]models.Epoch, live, tokens int64, maxID models.BlockID) *baseTables {
 	nb := &baseTables{
-		blk:     make([]baseInfo, max(len(b.blk), int(maxID)+1)),
+		blk:     make([]baseInfo, max(len(b.blk), intconv.To[int](maxID)+1)),
 		pos:     maps.Clone(b.pos),
 		dead:    slices.Clone(b.dead),
 		bySrc:   make(map[uint64][]srcEntry, len(b.bySrc)+len(x.bySrc)),
@@ -330,11 +331,11 @@ func eachPosting(v []byte, f func(id models.BlockID, tf uint16)) error {
 	var id models.BlockID
 	for !d.done() {
 		id += models.BlockID(d.uv())
-		tf := d.uv()
+		tf := d.u16()
 		if d.err != nil {
 			return d.err
 		}
-		f(id, uint16(tf))
+		f(id, tf)
 	}
 	return d.err
 }

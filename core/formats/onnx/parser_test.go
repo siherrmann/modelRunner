@@ -33,6 +33,17 @@ func TestParseFile(t *testing.T) {
 		assert.Nil(t, parsed.GetGraph())
 	})
 
+	t.Run("negative dimension", func(t *testing.T) {
+		name := "w"
+		data, err := proto.Marshal(&ModelProto{Graph: &GraphProto{Initializer: []*TensorProto{{Name: &name, Dims: []int64{-1, 4}}}}})
+		require.NoError(t, err)
+		path := filepath.Join(t.TempDir(), "model.onnx")
+		require.NoError(t, os.WriteFile(path, data, 0o644))
+
+		_, err = ParseFile(path)
+		assert.ErrorContains(t, err, "too large")
+	})
+
 	t.Run("missing file", func(t *testing.T) {
 		_, err := ParseFile(filepath.Join(t.TempDir(), "nonexistent.onnx"))
 		assert.ErrorContains(t, err, "failed to open ONNX file")

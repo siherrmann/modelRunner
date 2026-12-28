@@ -13,6 +13,7 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/resolver"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/model"
 )
 
@@ -124,8 +125,8 @@ func (r *AudioModelRunner) loadModelWeights(reader *gguf.Reader) {
 		}
 		if name == "ctc.weight" || name == "ctc.decoder.weight" || name == "decoder.weight" {
 			if len(info.Dims) >= 2 {
-				encDim := int(info.Dims[0])
-				vSize := int(info.Dims[1])
+				encDim := intconv.To[int](info.Dims[0])
+				vSize := intconv.To[int](info.Dims[1])
 				if r.Spec != nil && r.Spec.Audio != nil {
 					r.Spec.Audio.EncoderDim = encDim
 					r.Spec.Audio.VocabSize = vSize

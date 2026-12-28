@@ -107,7 +107,7 @@ func applyAddedTokens(vocab *UnifiedVocabulary, rawDict map[string]json.RawMessa
 }
 
 func ExtractFromJSON(jsonPath string) (*UnifiedVocabulary, error) {
-	data, err := os.ReadFile(jsonPath)
+	data, err := os.ReadFile(jsonPath) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, fmt.Errorf("failed to read tokenizer json file: %w", err)
 	}
@@ -159,7 +159,7 @@ func ExtractFromMerges(mergesPath string, vocab *UnifiedVocabulary) error {
 	if vocab == nil {
 		return fmt.Errorf("vocab is nil")
 	}
-	data, err := os.ReadFile(mergesPath)
+	data, err := os.ReadFile(mergesPath) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return fmt.Errorf("failed to read merges file: %w", err)
 	}

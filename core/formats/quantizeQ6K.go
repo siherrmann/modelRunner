@@ -3,6 +3,8 @@ package formats
 import (
 	"encoding/binary"
 	"math"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // QuantizeQ6_K packs src (whole blocks of 256 values) into Q6_K: 6-bit codes with an 8-bit scale per 16 values.
@@ -26,10 +28,10 @@ func QuantizeQ6_K(src []float32, dst []byte) {
 		}
 		for g, s := range scale {
 			q := int8(max(-128, min(127, math.RoundToEven(float64(s/d)))))
-			out[192+g] = byte(q)
+			out[192+g] = intconv.Wrap[byte](q)
 			step := d * float32(q)
 			for i, v := range x[g*16:][:16] {
-				code := uint8(code6(v, step) + 32)
+				code := intconv.Wrap[uint8](code6(v, step) + 32)
 				at := g*16 + i
 				n, part, l := at/128, at/32%4, at%32
 				out[n*64+part%2*32+l] |= code & 15 << (part / 2 * 4)

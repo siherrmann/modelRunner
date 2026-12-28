@@ -35,7 +35,7 @@ func LoadQwen25VLVisionConfigFromHF(configPath string) (*Qwen25VLVisionConfig, e
 	if fi, err := os.Stat(configPath); err == nil && fi.IsDir() {
 		configPath = filepath.Join(configPath, "config.json")
 	}
-	data, err := os.ReadFile(configPath)
+	data, err := os.ReadFile(configPath) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return nil, fmt.Errorf("LoadQwen25VLVisionConfigFromHF: reading %q: %w", configPath, err)
 	}
@@ -106,7 +106,7 @@ type hfMRoPESection struct {
 
 // readMRoPESectionsFromHFConfig returns the frequencies of the T and the H axis from the config.json of a checkpoint directory.
 func readMRoPESectionsFromHFConfig(checkpointDir string) ([2]int, error) {
-	data, err := os.ReadFile(filepath.Join(checkpointDir, "config.json"))
+	data, err := os.ReadFile(filepath.Join(checkpointDir, "config.json")) // #nosec G304 -- a file of the checkpoint the caller names
 	if err != nil {
 		return [2]int{}, fmt.Errorf("reading config.json: %w", err)
 	}

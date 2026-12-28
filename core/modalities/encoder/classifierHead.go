@@ -8,6 +8,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // ClassifierHead is a small linear head on top of an encoder's [CLS]
@@ -48,10 +49,10 @@ func LoadClassifierHead(drv backend.GPUDriver, extractor formats.LayerWeightExtr
 	if !ok {
 		return nil, fmt.Errorf("encoder: LoadClassifierHead: no classifier.weight tensor in this checkpoint")
 	}
-	if len(wInfo.Dims) != 2 || int(wInfo.Dims[1]) != hiddenDim {
+	if len(wInfo.Dims) != 2 || intconv.To[int](wInfo.Dims[1]) != hiddenDim {
 		return nil, fmt.Errorf("encoder: LoadClassifierHead: classifier.weight has shape %v, expected [numLabels, %d]", wInfo.Dims, hiddenDim)
 	}
-	numLabels := int(wInfo.Dims[0])
+	numLabels := intconv.To[int](wInfo.Dims[0])
 
 	wBuf := make([]byte, numLabels*hiddenDim*4)
 	if err := formats.DequantizeTensor(wInfo, wBuf); err != nil {
@@ -72,12 +73,12 @@ func LoadClassifierHead(drv backend.GPUDriver, extractor formats.LayerWeightExtr
 	if bInfo, ok := extractor.GetTensorInfo("classifier_dense.bias"); ok {
 		bBuf := make([]byte, numLabels*4)
 		if err := formats.DequantizeTensor(bInfo, bBuf); err != nil {
-			drv.Free(dW)
+			_ = drv.Free(dW)
 			return nil, fmt.Errorf("encoder: LoadClassifierHead: dequantize classifier.bias: %w", err)
 		}
 		dB, err := backend.AllocSlice(drv, bytesToF32Slice(bBuf))
 		if err != nil {
-			drv.Free(dW)
+			_ = drv.Free(dW)
 			return nil, fmt.Errorf("encoder: LoadClassifierHead: upload classifier.bias: %w", err)
 		}
 		head.dClassifierB = dB
@@ -93,8 +94,8 @@ func (h *ClassifierHead) Close() {
 	}
 	h.prog.Release()
 	h.prog = nil
-	h.drv.Free(h.dClassifierW)
-	h.drv.Free(h.dClassifierB)
+	_ = h.drv.Free(h.dClassifierW)
+	_ = h.drv.Free(h.dClassifierB)
 }
 
 // ApplyDevice runs the head on the pooled row [HiddenDim] and returns the logits [NumLabels] in a fresh device buffer. It
@@ -112,13 +113,13 @@ func (h *ClassifierHead) ApplyDevice(ctx backend.DriverContext, eng backend.Math
 		}
 		c, err := p.Build()
 		if err != nil {
-			h.drv.Free(dPooled)
+			_ = h.drv.Free(dPooled)
 			return nil, fmt.Errorf("encoder: ClassifierHead.ApplyDevice: %w", err)
 		}
 		h.prog, h.in, h.out = c, in, out
 	}
 	err := h.drv.MemcpyD2D(h.prog.Ptr(h.in), 0, dPooled, 0, inBytes)
-	h.drv.Free(dPooled)
+	_ = h.drv.Free(dPooled)
 	if err != nil {
 		return nil, fmt.Errorf("encoder: ClassifierHead.ApplyDevice: %w", err)
 	}
@@ -130,7 +131,7 @@ func (h *ClassifierHead) ApplyDevice(ctx backend.DriverContext, eng backend.Math
 		return nil, err
 	}
 	if err := h.drv.MemcpyD2D(dOut, 0, h.prog.Ptr(h.out), 0, outBytes); err != nil {
-		h.drv.Free(dOut)
+		_ = h.drv.Free(dOut)
 		return nil, fmt.Errorf("encoder: ClassifierHead.ApplyDevice: %w", err)
 	}
 	return dOut, nil

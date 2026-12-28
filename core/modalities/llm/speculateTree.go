@@ -18,6 +18,7 @@ import (
 	"github.com/siherrmann/gpuer/core/spec/draftindex"
 	"github.com/siherrmann/gpuer/core/spec/tree"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // treeProposer is implemented by proposers that can draft a tree.
@@ -126,8 +127,8 @@ func (l treeTileLayout) fillRow(cnt, row, T int, base int32, last int32, t *tree
 		}
 		l[i] = base + depth[k]
 		l[cnt+i] = slot
-		l[2*cnt+i] = int32(lo[k])
-		l[3*cnt+i] = int32(hi[k])
+		l[2*cnt+i] = intconv.Wrap[int32](lo[k])
+		l[3*cnt+i] = intconv.Wrap[int32](hi[k])
 		l[4*cnt+i] = base
 	}
 }
@@ -150,7 +151,7 @@ func treeKVRegions(l kvlayout.Layout, shape func(layer int) (nKV, hd int)) []kvR
 			nKV, hd = shape(j)
 		}
 		for _, off := range [2]uint64{l.KOffsets[j], l.TotalKFloats + l.KOffsets[j]} {
-			out = append(out, kvRegion{int64(off), int64(nKV), int64(hd), int64(l.SlotsOf[j]), int64(l.RingOf(j))})
+			out = append(out, kvRegion{intconv.To[int64](off), int64(nKV), int64(hd), int64(l.SlotsOf[j]), int64(l.RingOf(j))})
 		}
 	}
 	return out
@@ -163,7 +164,7 @@ func treePathMoves(dst []int32, base int32, accepted []int) []int32 {
 	dst = append(dst[:0], 0)
 	cnt := int32(0)
 	for j, nd := range accepted {
-		if src, d := base+1+int32(nd), base+1+int32(j); src != d {
+		if src, d := base+1+intconv.To[int32](nd), base+1+int32(j); src != d {
 			dst = append(dst, src, d)
 			cnt++
 		}
@@ -242,7 +243,7 @@ func selectTree(t *tree.Tree, minP float64, budget int) *tree.Tree {
 		if nd.Parent >= 0 {
 			par = remap[nd.Parent]
 		}
-		remap[i] = int32(len(out.Nodes))
+		remap[i] = intconv.To[int32](len(out.Nodes))
 		out.Nodes = append(out.Nodes, tree.Node{Token: nd.Token, Parent: par, Weight: nd.Weight})
 	}
 	out = out.Prune(budget)
@@ -283,7 +284,7 @@ func mergeScored(trees ...*tree.Tree) *tree.Tree {
 			}
 			j, ok := idx[key{p, nd.Token}]
 			if !ok {
-				j = int32(len(out.Nodes))
+				j = intconv.To[int32](len(out.Nodes))
 				out.Nodes = append(out.Nodes, tree.Node{Token: nd.Token, Parent: p})
 				idx[key{p, nd.Token}] = j
 				out.Nodes[j].Weight = nd.Weight

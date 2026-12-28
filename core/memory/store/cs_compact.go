@@ -10,6 +10,7 @@ import (
 	"github.com/siherrmann/gpuer/core/agg"
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -181,9 +182,9 @@ func (cs *contentStore) mergeLocked(set []*runSet, level int) (models.CompactSta
 			}
 			var rec enc
 			for _, t := range toks {
-				rec.uv(uint64(uint32(t)))
+				rec.uv(uint64(intconv.Wrap[uint32](t)))
 			}
-			if _, err := pw.Add(int32(uint64(e.id)-meta.MinBlock), rec.b, nil); err != nil {
+			if _, err := pw.Add(intconv.To[int32](uint64(e.id)-meta.MinBlock), rec.b, nil); err != nil {
 				pc.release()
 				pw.Abort()
 				return fail(err)

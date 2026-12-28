@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // QuantizeF32ToQ4_1Blocks quantizes src (a whole number of 32-value blocks) to ggml block_q4_1 into dst
@@ -35,7 +37,7 @@ func QuantizeF32ToQ4_1Blocks(src []float32, dst []byte) error {
 		for j := 0; j < 16; j++ {
 			q0 := min(15, int((x[j]-mn)*id+0.5))
 			q1 := min(15, int((x[j+16]-mn)*id+0.5))
-			o[4+j] = byte(q0) | byte(q1)<<4
+			o[4+j] = intconv.Wrap[byte](q0) | intconv.Wrap[byte](q1)<<4
 		}
 	}
 	return nil

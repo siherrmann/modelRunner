@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // TYPE_FP_8_B is FP8 (E4M3) behind one fp32 scale per 128 values: what the experts of an FP8 checkpoint with block scales become in memory,
@@ -51,7 +53,7 @@ func PackFP8B(t, s TensorInfo, dst []byte) error {
 	if len(t.Dims) != 2 || len(s.Dims) != 2 {
 		return fmt.Errorf("FP8B: values of shape %v with scales of shape %v", t.Dims, s.Dims)
 	}
-	rows, cols, blockRows, blockCols := int(t.Dims[0]), int(t.Dims[1]), int(s.Dims[0]), int(s.Dims[1])
+	rows, cols, blockRows, blockCols := intconv.To[int](t.Dims[0]), intconv.To[int](t.Dims[1]), intconv.To[int](s.Dims[0]), intconv.To[int](s.Dims[1])
 	size := cols / 128 * FP8B_BLOCK_BYTES
 	if blockRows == 0 || blockCols == 0 || rows%blockRows != 0 || cols%blockCols != 0 || cols/blockCols%128 != 0 ||
 		len(t.Data) != rows*cols || len(s.Data) != 4*blockRows*blockCols || len(dst) != rows*size {

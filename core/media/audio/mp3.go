@@ -63,7 +63,7 @@ func DecodeAudio(data []byte) ([]float32, int, error) {
 // single audio-file loading boundary of the CLI and the media pipelines; a
 // consumer that needs 16 kHz resamples on the device.
 func ReadAudioFile(path string) ([]float32, int, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- the caller names the file
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to open audio file %s: %w", path, err)
 	}

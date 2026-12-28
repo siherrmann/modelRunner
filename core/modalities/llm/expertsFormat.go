@@ -10,6 +10,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/blocks"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // expertsFormat.go: in which weight format the routed experts live. The rule is the same for every checkpoint and platform: experts keep the format
@@ -94,7 +95,7 @@ func (f expertFormats) geometry(y expertLayout, gateUp, down uint32) (expertGeom
 	g := expertGeometry{gateUpType: gateUp, downType: down, hidden: y.hidden, ff: y.ff, gateless: y.gateless}
 	if gateUp == expertTierType {
 		mat, unit, err := tierGeometry(y.hidden, y.ff)
-		g.MatBytes, g.downBytes = uint32(mat), unit-2*mat
+		g.MatBytes, g.downBytes = intconv.To[uint32](mat), unit-2*mat
 		g.GateUp, g.Down = gprogram.QUANT_MOE_TIER, gprogram.QUANT_MOE_TIER
 		return g, err
 	}
@@ -116,7 +117,7 @@ func (f expertFormats) geometry(y expertLayout, gateUp, down uint32) (expertGeom
 	if g.gateless {
 		mat /= 2
 	}
-	g.MatBytes, g.downBytes, g.GateUp, g.Down = uint32(mat), downBytes, f[gateUp].quant, f[down].quant
+	g.MatBytes, g.downBytes, g.GateUp, g.Down = intconv.To[uint32](mat), downBytes, f[gateUp].quant, f[down].quant
 	return g, nil
 }
 

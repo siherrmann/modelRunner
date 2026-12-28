@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
 
@@ -94,61 +95,61 @@ func actCode(k ActKind) int32 {
 
 func (a *Act) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	y := d.Alloc(in[0].Shape...)
-	launch1D(d, "activation_fwd_kernel", y.Size(), in[0], y, int32(y.Size()), actCode(a.Fn))
+	launch1D(d, "activation_fwd_kernel", y.Size(), in[0], y, intconv.To[int32](y.Size()), actCode(a.Fn))
 	return y, nil
 }
 
 func (a *Act) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	dx := d.Alloc(dy.Shape...)
-	launch1D(d, "activation_bwd_kernel", dx.Size(), bc.In[0], dy, dx, int32(dx.Size()), actCode(a.Fn))
+	launch1D(d, "activation_bwd_kernel", dx.Size(), bc.In[0], dy, dx, intconv.To[int32](dx.Size()), actCode(a.Fn))
 	return []*tensor.T{dx}
 }
 
 func (g *GLU) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	y := d.Alloc(in[0].Shape...)
-	launch1D(d, "glu_fwd_kernel", y.Size(), in[0], in[1], y, int32(y.Size()), actCode(g.Act))
+	launch1D(d, "glu_fwd_kernel", y.Size(), in[0], in[1], y, intconv.To[int32](y.Size()), actCode(g.Act))
 	return y, nil
 }
 
 func (g *GLU) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	dg, du := d.Alloc(dy.Shape...), d.Alloc(dy.Shape...)
-	launch1D(d, "glu_bwd_kernel", dg.Size(), bc.In[0], bc.In[1], dy, dg, du, int32(dg.Size()), actCode(g.Act))
+	launch1D(d, "glu_bwd_kernel", dg.Size(), bc.In[0], bc.In[1], dy, dg, du, intconv.To[int32](dg.Size()), actCode(g.Act))
 	return []*tensor.T{dg, du}
 }
 
 func (s *Softcap) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	y := d.Alloc(in[0].Shape...)
-	launch1D(d, "softcap_fwd_kernel", y.Size(), in[0], y, int32(y.Size()), s.Cap)
+	launch1D(d, "softcap_fwd_kernel", y.Size(), in[0], y, intconv.To[int32](y.Size()), s.Cap)
 	return y, nil
 }
 
 func (s *Softcap) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	dx := d.Alloc(dy.Shape...)
-	launch1D(d, "softcap_bwd_kernel", dx.Size(), bc.Out, dy, dx, int32(dx.Size()), s.Cap)
+	launch1D(d, "softcap_bwd_kernel", dx.Size(), bc.Out, dy, dx, intconv.To[int32](dx.Size()), s.Cap)
 	return []*tensor.T{dx}
 }
 
 func (m *Mul) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	y := d.Alloc(in[0].Shape...)
-	launch1D(d, "mul_fwd_kernel", y.Size(), in[0], in[1], y, int32(y.Size()))
+	launch1D(d, "mul_fwd_kernel", y.Size(), in[0], in[1], y, intconv.To[int32](y.Size()))
 	return y, nil
 }
 
 func (m *Mul) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	da, db := d.Alloc(dy.Shape...), d.Alloc(dy.Shape...)
-	launch1D(d, "mul_bwd_kernel", da.Size(), bc.In[0], bc.In[1], dy, da, db, int32(da.Size()))
+	launch1D(d, "mul_bwd_kernel", da.Size(), bc.In[0], bc.In[1], dy, da, db, intconv.To[int32](da.Size()))
 	return []*tensor.T{da, db}
 }
 
 func (s *Scale) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	y := d.Alloc(in[0].Shape...)
-	launch1D(d, "scale_kernel", y.Size(), in[0], y, int32(y.Size()), s.Factor)
+	launch1D(d, "scale_kernel", y.Size(), in[0], y, intconv.To[int32](y.Size()), s.Factor)
 	return y, nil
 }
 
 func (s *Scale) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	dx := d.Alloc(dy.Shape...)
-	launch1D(d, "scale_kernel", dx.Size(), dy, dx, int32(dx.Size()), s.Factor)
+	launch1D(d, "scale_kernel", dx.Size(), dy, dx, intconv.To[int32](dx.Size()), s.Factor)
 	return []*tensor.T{dx}
 }
 
@@ -179,28 +180,28 @@ func (l *LastRow) SupportsDevice() bool { return false }
 func (s *SliceCols) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	x := in[0]
 	y := d.Alloc(x.Rows(), s.Len)
-	launch1D(d, "slice_cols_fwd_kernel", y.Size(), x, y, int32(x.Rows()), int32(x.Cols()), int32(s.Start), int32(s.Len))
+	launch1D(d, "slice_cols_fwd_kernel", y.Size(), x, y, intconv.To[int32](x.Rows()), intconv.To[int32](x.Cols()), intconv.To[int32](s.Start), intconv.To[int32](s.Len))
 	return y, nil
 }
 
 func (s *SliceCols) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	x := bc.In[0]
 	dx := d.Alloc(x.Shape...)
-	launch1D(d, "slice_cols_bwd_kernel", dx.Size(), dy, dx, int32(x.Rows()), int32(x.Cols()), int32(s.Start), int32(s.Len))
+	launch1D(d, "slice_cols_bwd_kernel", dx.Size(), dy, dx, intconv.To[int32](x.Rows()), intconv.To[int32](x.Cols()), intconv.To[int32](s.Start), intconv.To[int32](s.Len))
 	return []*tensor.T{dx}
 }
 
 func (h *HeadSlice) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	x := in[0]
 	y := d.Alloc(x.Rows(), h.NHeads*h.Len)
-	launch1D(d, "head_slice_fwd_kernel", y.Size(), x, y, int32(x.Rows()), int32(h.NHeads), int32(h.Stride), int32(h.Offset), int32(h.Len))
+	launch1D(d, "head_slice_fwd_kernel", y.Size(), x, y, intconv.To[int32](x.Rows()), intconv.To[int32](h.NHeads), intconv.To[int32](h.Stride), intconv.To[int32](h.Offset), intconv.To[int32](h.Len))
 	return y, nil
 }
 
 func (h *HeadSlice) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	x := bc.In[0]
 	dx := d.Alloc(x.Shape...)
-	launch1D(d, "head_slice_bwd_kernel", dx.Size(), dy, dx, int32(x.Rows()), int32(h.NHeads), int32(h.Stride), int32(h.Offset), int32(h.Len))
+	launch1D(d, "head_slice_bwd_kernel", dx.Size(), dy, dx, intconv.To[int32](x.Rows()), intconv.To[int32](h.NHeads), intconv.To[int32](h.Stride), intconv.To[int32](h.Offset), intconv.To[int32](h.Len))
 	return []*tensor.T{dx}
 }
 
@@ -211,7 +212,7 @@ func (n *RMSNorm) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	groups := x.Size() / n.Dim
 	y, inv := d.Alloc(x.Shape...), d.Alloc(groups)
 	w, hasW := n.devWeight(inv)
-	must(d.Launch("rmsnorm_fwd_kernel", [3]int{groups, 1, 1}, block256, x, w, y, inv, int32(n.Dim), n.Eps, n.Offset, hasW))
+	must(d.Launch("rmsnorm_fwd_kernel", [3]int{groups, 1, 1}, block256, x, w, y, inv, intconv.To[int32](n.Dim), n.Eps, n.Offset, hasW))
 	return y, tensorRelease{inv}
 }
 
@@ -231,11 +232,11 @@ func (n *RMSNorm) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	var dx *tensor.T
 	if bc.Need(0) {
 		dx = d.Alloc(x.Shape...)
-		must(d.Launch("rmsnorm_bwd_kernel", [3]int{groups, 1, 1}, block256, x, w, inv, dy, dx, int32(n.Dim), n.Offset, hasW))
+		must(d.Launch("rmsnorm_bwd_kernel", [3]int{groups, 1, 1}, block256, x, w, inv, dy, dx, intconv.To[int32](n.Dim), n.Offset, hasW))
 	}
 	if n.Weight != nil && n.Weight.Trainable {
 		g := gradDev(n.Weight)
-		must(d.Launch("rmsnorm_dw_kernel", [3]int{(n.Dim + 255) / 256, 1, 1}, block256, x, inv, dy, g, int32(groups), int32(n.Dim)))
+		must(d.Launch("rmsnorm_dw_kernel", [3]int{(n.Dim + 255) / 256, 1, 1}, block256, x, inv, dy, g, intconv.To[int32](groups), intconv.To[int32](n.Dim)))
 		d.MarkWritten(g)
 	}
 	return []*tensor.T{dx}
@@ -245,7 +246,7 @@ func (n *L2Norm) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	x := in[0]
 	groups := x.Size() / n.Dim
 	y, inv := d.Alloc(x.Shape...), d.Alloc(groups)
-	must(d.Launch("l2norm_fwd_kernel", [3]int{groups, 1, 1}, block256, x, y, inv, int32(n.Dim), n.Eps))
+	must(d.Launch("l2norm_fwd_kernel", [3]int{groups, 1, 1}, block256, x, y, inv, intconv.To[int32](n.Dim), n.Eps))
 	return y, tensorRelease{inv}
 }
 
@@ -253,7 +254,7 @@ func (n *L2Norm) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T {
 	x := bc.In[0]
 	inv := bc.Saved.(tensorRelease)[0]
 	dx := d.Alloc(x.Shape...)
-	must(d.Launch("l2norm_bwd_kernel", [3]int{x.Size() / n.Dim, 1, 1}, block256, x, inv, dy, dx, int32(n.Dim)))
+	must(d.Launch("l2norm_bwd_kernel", [3]int{x.Size() / n.Dim, 1, 1}, block256, x, inv, dy, dx, intconv.To[int32](n.Dim)))
 	return []*tensor.T{dx}
 }
 
@@ -261,7 +262,7 @@ func (n *GatedRMSNorm) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	o, z := in[0], in[1]
 	groups := o.Size() / n.D
 	y, inv := d.Alloc(o.Shape...), d.Alloc(groups)
-	must(d.Launch("gated_rmsnorm_fwd_kernel", [3]int{groups, 1, 1}, block256, o, z, n.Weight.W, y, inv, int32(n.D), n.Eps))
+	must(d.Launch("gated_rmsnorm_fwd_kernel", [3]int{groups, 1, 1}, block256, o, z, n.Weight.W, y, inv, intconv.To[int32](n.D), n.Eps))
 	return y, tensorRelease{inv}
 }
 
@@ -270,10 +271,10 @@ func (n *GatedRMSNorm) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T
 	inv := bc.Saved.(tensorRelease)[0]
 	groups := o.Size() / n.D
 	dO, dz := d.Alloc(o.Shape...), d.Alloc(z.Shape...)
-	must(d.Launch("gated_rmsnorm_bwd_kernel", [3]int{groups, 1, 1}, block256, o, z, n.Weight.W, inv, dy, dO, dz, int32(n.D)))
+	must(d.Launch("gated_rmsnorm_bwd_kernel", [3]int{groups, 1, 1}, block256, o, z, n.Weight.W, inv, dy, dO, dz, intconv.To[int32](n.D)))
 	if n.Weight.Trainable {
 		g := gradDev(n.Weight)
-		must(d.Launch("gated_rmsnorm_dw_kernel", [3]int{(n.D + 255) / 256, 1, 1}, block256, o, z, inv, dy, g, int32(groups), int32(n.D)))
+		must(d.Launch("gated_rmsnorm_dw_kernel", [3]int{(n.D + 255) / 256, 1, 1}, block256, o, z, inv, dy, g, intconv.To[int32](groups), intconv.To[int32](n.D)))
 		d.MarkWritten(g)
 	}
 	return []*tensor.T{dO, dz}
@@ -285,8 +286,8 @@ func (r *RoPE) SupportsDevice() bool { return r.Positions == nil }
 
 func (r *RoPE) launch(d Dev, x *tensor.T, inverse int32) *tensor.T {
 	y := d.Alloc(x.Shape...)
-	launch1D(d, "rope_train_kernel", y.Size(), x, y, int32(x.Rows()), int32(r.NHeads), int32(r.HeadDim), int32(r.rot()),
-		float32(r.Theta), int32(r.Style), int32(r.PosOffset), inverse)
+	launch1D(d, "rope_train_kernel", y.Size(), x, y, intconv.To[int32](x.Rows()), intconv.To[int32](r.NHeads), intconv.To[int32](r.HeadDim), intconv.To[int32](r.rot()),
+		float32(r.Theta), intconv.To[int32](r.Style), intconv.To[int32](r.PosOffset), inverse)
 	return y
 }
 
@@ -322,11 +323,11 @@ func (h *Hadamard) launch(d Dev, x *tensor.T, bwd int32) *tensor.T {
 		// one wave per segment, no shared memory (hadamard_train_wave_kernel): 8 segments per 256-thread block
 		total := rows * (w / h.Block)
 		must(d.Launch("hadamard_train_wave_kernel", [3]int{(total + 7) / 8, 1, 1}, block256, x, y, h.signsTensor(),
-			int32(w), int32(h.Block), h.Mode, h.Perm, bwd, int32(total)))
+			intconv.To[int32](w), int32(h.Block), h.Mode, h.Perm, bwd, intconv.To[int32](total)))
 		return y
 	}
 	must(d.Launch("hadamard_train_kernel", [3]int{rows * (w / h.Block), 1, 1}, block256, x, y, h.signsTensor(),
-		int32(w), int32(h.Block), h.Mode, h.Perm, bwd))
+		intconv.To[int32](w), intconv.To[int32](h.Block), h.Mode, h.Perm, bwd))
 	return y
 }
 
@@ -380,7 +381,7 @@ func (c *CausalConv1D) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	x := in[0]
 	T := x.Rows()
 	y := d.Alloc(T, c.C)
-	launch1D(d, "causal_conv1d_fwd_kernel", y.Size(), x, c.Weight.W, y, int32(T), int32(c.C), int32(c.K), c.actArg())
+	launch1D(d, "causal_conv1d_fwd_kernel", y.Size(), x, c.Weight.W, y, intconv.To[int32](T), intconv.To[int32](c.C), intconv.To[int32](c.K), c.actArg())
 	return y, nil
 }
 
@@ -390,11 +391,11 @@ func (c *CausalConv1D) BackwardDev(d Dev, bc *BackCtx, dy *tensor.T) []*tensor.T
 	var dx *tensor.T
 	if bc.Need(0) {
 		dx = d.Alloc(T, c.C)
-		launch1D(d, "causal_conv1d_bwd_dx_kernel", dx.Size(), x, c.Weight.W, dy, dx, int32(T), int32(c.C), int32(c.K), c.actArg())
+		launch1D(d, "causal_conv1d_bwd_dx_kernel", dx.Size(), x, c.Weight.W, dy, dx, intconv.To[int32](T), intconv.To[int32](c.C), intconv.To[int32](c.K), c.actArg())
 	}
 	if c.Weight.Trainable {
 		g := gradDev(c.Weight)
-		launch1D(d, "causal_conv1d_bwd_dw_kernel", c.C*c.K, x, c.Weight.W, dy, g, int32(T), int32(c.C), int32(c.K), c.actArg())
+		launch1D(d, "causal_conv1d_bwd_dw_kernel", c.C*c.K, x, c.Weight.W, dy, g, intconv.To[int32](T), intconv.To[int32](c.C), intconv.To[int32](c.K), c.actArg())
 		d.MarkWritten(g)
 	}
 	return []*tensor.T{dx}
@@ -426,7 +427,7 @@ func (g *GatedDeltaRule) ForwardDev(d Dev, in []*tensor.T) (*tensor.T, any) {
 	ckpt := d.Alloc(g.NV * nck * g.D * g.D)
 	fname, fblock := g.launchShape(d, "fwd")
 	must(d.Launch(fname, [3]int{g.NV, 1, 1}, [3]int{fblock, 1, 1}, q, k, v, br, ar, g.A.W, g.DtBias.W, o, ckpt,
-		int32(T), int32(g.NV), int32(g.NK), int32(every)))
+		intconv.To[int32](T), intconv.To[int32](g.NV), intconv.To[int32](g.NK), intconv.To[int32](every)))
 	return o, tensorRelease{ckpt}
 }
 
@@ -442,17 +443,17 @@ func (g *GatedDeltaRule) BackwardDev(d Dev, bc *BackCtx, dO *tensor.T) []*tensor
 	dA, dDt := d.Alloc(g.NV), d.Alloc(g.NV)
 	bname, bblock := g.launchShape(d, "bwd")
 	must(d.Launch(bname, [3]int{g.NV, 1, 1}, [3]int{bblock, 1, 1}, q, k, v, br, ar, g.A.W, g.DtBias.W, dO, ckpt,
-		scratch, dqh, dkh, dv, dbr, dar, dA, dDt, int32(T), int32(g.NV), int32(g.NK), int32(every)))
+		scratch, dqh, dkh, dv, dbr, dar, dA, dDt, intconv.To[int32](T), intconv.To[int32](g.NV), intconv.To[int32](g.NK), intconv.To[int32](every)))
 	dq, dk := d.Alloc(T, g.NK*g.D), d.Alloc(T, g.NK*g.D)
-	launch1D(d, "delta_rule_reduce_heads_kernel", dq.Size(), dqh, dkh, dq, dk, int32(T), int32(g.NV), int32(g.NK), int32(g.D))
+	launch1D(d, "delta_rule_reduce_heads_kernel", dq.Size(), dqh, dkh, dq, dk, intconv.To[int32](T), intconv.To[int32](g.NV), intconv.To[int32](g.NK), intconv.To[int32](g.D))
 	if g.A.Trainable {
 		ga := gradDev(g.A)
-		launch1D(d, "add_scaled_kernel", g.NV, ga, dA, ga, int32(g.NV), float32(1))
+		launch1D(d, "add_scaled_kernel", g.NV, ga, dA, ga, intconv.To[int32](g.NV), float32(1))
 		d.MarkWritten(ga)
 	}
 	if g.DtBias.Trainable {
 		gd := gradDev(g.DtBias)
-		launch1D(d, "add_scaled_kernel", g.NV, gd, dDt, gd, int32(g.NV), float32(1))
+		launch1D(d, "add_scaled_kernel", g.NV, gd, dDt, gd, intconv.To[int32](g.NV), float32(1))
 		d.MarkWritten(gd)
 	}
 	for _, t := range []*tensor.T{scratch, dqh, dkh, dA, dDt} {

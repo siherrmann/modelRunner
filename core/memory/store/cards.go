@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // cards.go (W9): the source cards -- the persistent, incremental aggregates behind the overview questions ("how many files are in D", "which directories
@@ -198,7 +200,7 @@ func ExtractCard(name string, version uint32, text string, tokens, timeMs int64)
 		ts = ts[:cardMaxTerms]
 	}
 	for _, t := range ts {
-		c.Terms = append(c.Terms, CardTerm{TermHash(t.w), uint8(t.n[0]), uint8(t.n[1]), uint8(t.n[2])})
+		c.Terms = append(c.Terms, CardTerm{TermHash(t.w), intconv.Wrap[uint8](t.n[0]), intconv.Wrap[uint8](t.n[1]), intconv.Wrap[uint8](t.n[2])})
 	}
 	sort.Slice(c.Terms, func(i, j int) bool { return c.Terms[i].H < c.Terms[j].H })
 	return c
@@ -340,10 +342,10 @@ func encodeCard(c *SourceCard) []byte {
 	s := func(v string) { u(uint64(len(v))); p = append(p, v...) }
 	s(c.Name)
 	u(uint64(c.Version))
-	u(uint64(c.Bytes))
-	u(uint64(c.Lines))
-	u(uint64(c.Tokens))
-	u(uint64(c.TimeMs))
+	u(intconv.Wrap[uint64](c.Bytes))
+	u(intconv.Wrap[uint64](c.Lines))
+	u(intconv.Wrap[uint64](c.Tokens))
+	u(intconv.Wrap[uint64](c.TimeMs))
 	u(uint64(len(c.Head)))
 	for _, h := range c.Head {
 		s(h)
@@ -378,9 +380,18 @@ func decodeCard(p []byte) (*SourceCard, bool) {
 		p = p[n:]
 		return v
 	}
+	upTo := func(limit uint64) uint64 {
+		v := u()
+		if v > limit {
+			ok = false
+			return 0
+		}
+		return v
+	}
+	count := func() int { return intconv.To[int](upTo(uint64(len(p)))) } // of strings, bytes or entries: each takes at least a byte
 	s := func() string {
-		n := int(u())
-		if !ok || n < 0 || n > len(p) {
+		n := count()
+		if !ok || n > len(p) {
 			ok = false
 			return ""
 		}
@@ -390,21 +401,21 @@ func decodeCard(p []byte) (*SourceCard, bool) {
 	}
 	c := &SourceCard{}
 	c.Name = s()
-	c.Version = uint32(u())
-	c.Bytes = int64(u())
-	c.Lines = int64(u())
-	c.Tokens = int64(u())
-	c.TimeMs = int64(u())
-	for n := int(u()); ok && n > 0; n-- {
+	c.Version = intconv.To[uint32](upTo(math.MaxUint32))
+	c.Bytes = intconv.Wrap[int64](u())
+	c.Lines = intconv.Wrap[int64](u())
+	c.Tokens = intconv.Wrap[int64](u())
+	c.TimeMs = intconv.Wrap[int64](u())
+	for n := count(); ok && n > 0; n-- {
 		c.Head = append(c.Head, s())
 	}
-	for n := int(u()); ok && n > 0; n-- {
+	for n := count(); ok && n > 0; n-- {
 		r := s()
-		c.Refs = append(c.Refs, CardRef{r, uint16(u())})
+		c.Refs = append(c.Refs, CardRef{r, intconv.To[uint16](upTo(math.MaxUint16))})
 	}
 	var prev uint32
-	for n := int(u()); ok && n > 0; n-- {
-		prev += uint32(u())
+	for n := count(); ok && n > 0; n-- {
+		prev += intconv.To[uint32](upTo(math.MaxUint32))
 		if len(p) < 3 {
 			ok = false
 			break
@@ -417,7 +428,7 @@ func decodeCard(p []byte) (*SourceCard, bool) {
 
 // readCards calls f for every intact record of the file, skipping torn ones.
 func readCards(path string, f func(*SourceCard)) error {
-	fh, err := os.Open(path)
+	fh, err := os.Open(path) // #nosec G304 -- a file of the memory directory the caller opened
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -514,7 +525,7 @@ func (x *CardIndex) Add(c *SourceCard) {
 		x.srcs[id] = c
 		x.gen[id]++
 	} else {
-		id = int32(len(x.srcs))
+		id = intconv.To[int32](len(x.srcs))
 		x.srcs = append(x.srcs, c)
 		x.gen = append(x.gen, 0)
 		x.byName[c.Name] = id

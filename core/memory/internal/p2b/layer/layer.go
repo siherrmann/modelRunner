@@ -12,6 +12,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // Source is one ingested document (file) with its aggregate statistics.
@@ -92,7 +94,7 @@ func (l *Layer) AddSource(id, text string) {
 	dir, name, ext := split(id)
 	s := &Source{ID: id, Dir: dir, Name: name, Ext: ext, tf: map[string]int32{}, refs: map[string]int32{}}
 	s.Head = text[:min(len(text), 400)]
-	idx := int32(len(l.Src))
+	idx := intconv.To[int32](len(l.Src))
 	l.Src = append(l.Src, s)
 	l.byID[id] = idx
 	// words and path-like runs

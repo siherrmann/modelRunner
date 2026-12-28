@@ -446,13 +446,14 @@ func TestTailDerived(t *testing.T) {
 	}
 }
 
-// TestReplayNeverLinks pins the rule "replay applies derived data, it never relinks units": the WAL files may use only models, seglog and lsm and none of
+// TestReplayNeverLinks pins the rule "replay applies derived data, it never relinks units": the WAL files may use only models, seglog, lsm and intconv and none of
 // the identifiers of the segmenter/linker/emergent index.
 func TestReplayNeverLinks(t *testing.T) {
 	forbidden := map[string]bool{"linkUnit": true, "Segmenter": true, "NewSegmenter": true, "HashEmbedder": true, "Embedder": true, "Memory": true, "Structure": true, "NewStructure": true,
 		"blockIndex": true, "Flush": true, "Settle": true, "Scope": true, "Manager": true}
 	allowedImport := map[string]bool{"errors": true, "fmt": true, "sort": true, "sync": true, "io/fs": true, "path/filepath": true, "os": true, "strconv": true, "strings": true,
-		"github.com/siherrmann/gpuer/storage/seglog": true, "github.com/siherrmann/gpuer/storage/lsm": true, "github.com/siherrmann/modelrunner/core/memory/models": true}
+		"github.com/siherrmann/gpuer/storage/seglog": true, "github.com/siherrmann/gpuer/storage/lsm": true, "github.com/siherrmann/modelrunner/core/memory/models": true,
+		"github.com/siherrmann/modelrunner/core/intconv": true}
 	for _, f := range []string{"wal.go", "wal_replay.go", "format.go"} {
 		fset := token.NewFileSet()
 		af, err := parser.ParseFile(fset, f, nil, 0)

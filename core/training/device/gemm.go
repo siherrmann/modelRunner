@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/ops"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
@@ -40,7 +41,7 @@ func (s *Session) dispatchGemm(a, b, c backend.DevicePtr, m, n, k, lda, ldb, ldc
 		}
 		total := int64(batch) * int64(m) * int64(n)
 		return s.G.Engine.DispatchKernel(s.ctx, "fill_kernel", [3]uint32{uint32(min(max((total+255)/256, 1), 65535)), 1, 1}, [3]uint32{256, 1, 1},
-			[]backend.DevicePtr{c}, []any{int32(total), float32(0)})
+			[]backend.DevicePtr{c}, []any{intconv.To[int32](total), float32(0)})
 	}
 	return s.gemm2(a, b, c, m, n, k, lda, ldb, ldc, transA, transB, accumulate, precise, batch, sa, sb, sc, bdiv)
 }
@@ -64,5 +65,5 @@ func (s *Session) Gemm(g ops.GemmArgs) error {
 	}
 	s.MarkWritten(g.C)
 	return s.dispatchGemm(sub(pa, g.A, g.AOff), sub(pb, g.B, g.BOff), sub(pc, g.C, g.COff), g.M, g.N, g.K, g.LDA, g.LDB, g.LDC,
-		g.TransA, g.TransB, g.Accumulate, g.Precise, max(g.Batch, 1), uint64(g.StrideA), uint64(g.StrideB), uint64(g.StrideC), max(g.BDiv, 1))
+		g.TransA, g.TransB, g.Accumulate, g.Precise, max(g.Batch, 1), intconv.To[uint64](g.StrideA), intconv.To[uint64](g.StrideB), intconv.To[uint64](g.StrideC), max(g.BDiv, 1))
 }

@@ -66,7 +66,7 @@ var ErrModelChanged = errors.New("headstore: the head was written for another mo
 
 // ReadTable reads atoms.json of dir without touching the device; (nil, nil) when there is none.
 func ReadTable(dir string) (*Table, error) {
-	b, err := os.ReadFile(filepath.Join(dir, "atoms.json"))
+	b, err := os.ReadFile(filepath.Join(dir, "atoms.json")) // #nosec G304 -- a file of the memory directory the caller opened
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -201,7 +201,7 @@ func newHead(mr *llm.ModelRunner, maxPlaces int, dir string) (h *memhead.TwoScal
 	}
 	ctx = backend.DriverContext{Driver: g.Driver, Stream: st}
 	cfg := memhead.Config{Dim: hi.Dim, Vocab: hi.Vocab, Seed: 1, Softcap: hi.Softcap, Params: memhead.DefaultParams(), MaxPlaces: maxPlaces}
-	if b, err := os.ReadFile(filepath.Join(dir, "params.json")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(dir, "params.json")); err == nil { // #nosec G304 -- a file of the memory directory the caller opened
 		if err := json.Unmarshal(b, &cfg.Params); err != nil {
 			return nil, ctx, false, fmt.Errorf("headstore: %s: %w", filepath.Join(dir, "params.json"), err)
 		}
@@ -407,7 +407,7 @@ func (s *Store) Save() error {
 	if !s.dirty {
 		return nil
 	}
-	if err := os.MkdirAll(s.o.Dir, 0o755); err != nil {
+	if err := os.MkdirAll(s.o.Dir, 0o750); err != nil {
 		return err
 	}
 	var buf bytes.Buffer
@@ -418,7 +418,7 @@ func (s *Store) Save() error {
 	}
 	tmp := filepath.Join(s.o.Dir, "head.bin.tmp")
 	if buf.Len() > 0 {
-		if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
 			return err
 		}
 	}
@@ -442,7 +442,7 @@ func (s *Store) Save() error {
 	} else if err := os.Remove(filepath.Join(s.o.Dir, "head.bin")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(s.o.Dir, "atoms.json.tmp"), tb, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.o.Dir, "atoms.json.tmp"), tb, 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(filepath.Join(s.o.Dir, "atoms.json.tmp"), filepath.Join(s.o.Dir, "atoms.json")); err != nil {

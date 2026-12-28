@@ -109,7 +109,7 @@ func recallCorpus(env *Env) (string, string, error) {
 	sort.Strings(files)
 	var sb strings.Builder
 	for _, f := range files {
-		if b, err := os.ReadFile(f); err == nil {
+		if b, err := os.ReadFile(f); err == nil { // #nosec G304 -- the evaluation reads the repository and files the user names
 			sb.Write(b)
 			sb.WriteString("\n")
 		}

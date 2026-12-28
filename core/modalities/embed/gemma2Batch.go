@@ -9,9 +9,10 @@ import (
 	"sort"
 	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/intconv"
+	"github.com/siherrmann/modelrunner/core/membytes"
 )
 
 const (
@@ -94,7 +95,7 @@ func (b *gemma2Batch) Close() {
 	b.dropPrograms()
 	for _, p := range b.weightAllocs {
 		if p != nil {
-			b.drv.Free(p)
+			_ = b.drv.Free(p)
 		}
 	}
 	b.weightAllocs = nil
@@ -109,7 +110,7 @@ func (b *gemma2Batch) dropPrograms() {
 func (b *gemma2Batch) freeActs() {
 	for _, p := range b.actAllocs {
 		if p != nil {
-			b.drv.Free(p)
+			_ = b.drv.Free(p)
 		}
 	}
 	b.actAllocs = nil
@@ -333,8 +334,8 @@ func (b *gemma2Batch) embedItems(ctx context.Context, items []EmbedItem, maxToke
 		h := fnv.New64a()
 		var w [4]byte
 		for _, v := range s {
-			w[0], w[1], w[2], w[3] = byte(v), byte(v>>8), byte(v>>16), byte(v>>24)
-			h.Write(w[:])
+			w[0], w[1], w[2], w[3] = intconv.Wrap[byte](v), intconv.Wrap[byte](v>>8), intconv.Wrap[byte](v>>16), intconv.Wrap[byte](v>>24)
+			_, _ = h.Write(w[:])
 		}
 		key := h.Sum64()
 		found := -1
@@ -463,11 +464,11 @@ func (b *gemma2Batch) fillMedia(u *packUnit, off int) error {
 			return err
 		}
 		if got != s.n {
-			b.drv.Free(dTok)
+			_ = b.drv.Free(dTok)
 			return fmt.Errorf("embed: media tower produced %d soft tokens, prompt reserved %d", got, s.n)
 		}
 		err = b.drv.MemcpyD2D(b.dEmb32, int64((off+s.start)*H*4), dTok, 0, int64(s.n*H*4))
-		b.drv.Free(dTok)
+		_ = b.drv.Free(dTok)
 		if err != nil {
 			return err
 		}
@@ -588,7 +589,7 @@ func (b *gemma2Batch) program(sh egShape) (look, body *backend.Program, err erro
 // [row, row+len(units)). The batch is padded to its shape bucket (egPad) with one dummy sequence of <pad> tokens.
 func (b *gemma2Batch) runBatch(units []*packUnit, dRes backend.DevicePtr, row int) error {
 	t, drv := b.t, b.drv
-	pad := int32(t.cfg.Text.PadTokenID)
+	pad := t.cfg.Text.PadTokenID
 
 	T, S := 0, len(units)
 	for _, u := range units {
@@ -606,9 +607,9 @@ func (b *gemma2Batch) runBatch(units []*packUnit, dRes backend.DevicePtr, row in
 	}
 	nt := 0
 	addSeq := func(k, off, n int, soft []mediaSpan, p int32) {
-		seqStart[k], seqLen[k] = int32(off), int32(n)
+		seqStart[k], seqLen[k] = intconv.To[int32](off), intconv.To[int32](n)
 		for q := 0; q < n; q += 16 {
-			tTok0[nt], tCnt[nt], tSS[nt], tSL[nt] = int32(off+q), int32(min(16, n-q)), int32(off), int32(n)
+			tTok0[nt], tCnt[nt], tSS[nt], tSL[nt] = intconv.To[int32](off+q), intconv.To[int32](min(16, n-q)), intconv.To[int32](off), intconv.To[int32](n)
 			nt++
 		}
 		for j := 0; j < n; j++ {
@@ -676,8 +677,5 @@ func (b *gemma2Batch) runBatch(units []*packUnit, dRes backend.DevicePtr, row in
 }
 
 func unsafeBytes(s []int32) []byte {
-	if len(s) == 0 {
-		return nil
-	}
-	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), len(s)*4)
+	return membytes.Of(s)
 }

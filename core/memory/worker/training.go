@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 	"github.com/siherrmann/modelrunner/core/memory/store"
 )
@@ -186,7 +187,7 @@ func UnitExamples(units []PrincipalUnit, o BuildOpts) []TrainExample {
 					ex.Prefix = o.Present(ctx, "")
 				}
 				out = append(out, ex)
-				if (ci+int(u.Ref))%o.ClozeEvery == 0 && len(words) >= 2*o.ClozeWords {
+				if (ci+intconv.To[int](u.Ref))%o.ClozeEvery == 0 && len(words) >= 2*o.ClozeWords {
 					cut := len(words) - o.ClozeWords
 					out = append(out, TrainExample{Kind: ExCloze, Prefix: strings.Join(words[:cut], " "), Answer: " " + strings.Join(words[cut:], " "), Unit: u.Ref, Member: u.Member})
 				}
@@ -211,7 +212,7 @@ func ReplayExamples(prev []TrainExample, n int, seed int64) []TrainExample {
 	if len(pool) == 0 || n <= 0 {
 		return nil
 	}
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	rng.Shuffle(len(pool), func(i, j int) { pool[i], pool[j] = pool[j], pool[i] })
 	if len(pool) > n {
 		pool = pool[:n]
@@ -258,7 +259,7 @@ func lastTrainPath(dir string) string { return filepath.Join(dir, "last-train.js
 
 // SaveLastTraining keeps the examples of a cycle (not the anchors) for the next replay.
 func SaveLastTraining(dir string, es []TrainExample) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
 	var keep []TrainExample
@@ -271,7 +272,7 @@ func SaveLastTraining(dir string, es []TrainExample) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(lastTrainPath(dir), b, 0o644)
+	return os.WriteFile(lastTrainPath(dir), b, 0o600)
 }
 
 // LoadLastTraining returns the examples kept by SaveLastTraining (nil when there are none).
@@ -287,7 +288,7 @@ func LoadLastTraining(dir string) []TrainExample {
 
 // Shuffle orders the examples deterministically (seeded) so the trainer does not see one source after the other.
 func (t *TrainingSet) Shuffle(seed int64) {
-	rng := rand.New(rand.NewSource(seed))
+	rng := rand.New(rand.NewSource(seed)) // #nosec G404 -- seeded so that a run can be repeated, not security
 	rng.Shuffle(len(t.Examples), func(i, j int) { t.Examples[i], t.Examples[j] = t.Examples[j], t.Examples[i] })
 }
 

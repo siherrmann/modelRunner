@@ -8,6 +8,7 @@ import (
 
 	"github.com/siherrmann/gpuer/storage/lsm"
 	"github.com/siherrmann/gpuer/storage/page"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -67,20 +68,20 @@ func encFeeds(fs []feedRec) models.WALRawSub {
 
 func decFeeds(body []byte) ([]feedRec, error) {
 	d := newDec(body)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(body) {
 		return nil, errShort
 	}
 	out := make([]feedRec, 0, n)
 	for i := 0; i < n; i++ {
 		f := feedRec{key: d.uv()}
-		k := int(d.uv())
+		k := d.int()
 		if k < 0 || k > len(body) {
 			return nil, errShort
 		}
 		f.words = make([]uint32, k)
 		for j := range f.words {
-			f.words[j] = uint32(d.uv())
+			f.words[j] = d.u32()
 		}
 		out = append(out, f)
 	}
@@ -95,8 +96,8 @@ func putF32s(e *enc, v []float32) {
 }
 
 func getF32s(d *dec) []float32 {
-	n := int(d.uv())
-	if n < 0 || n*4 > len(d.b) {
+	n := d.int()
+	if n > len(d.b)/4 {
 		d.fail()
 		return nil
 	}
@@ -111,7 +112,7 @@ func encSummaries(us []*models.Unit) models.WALRawSub {
 	var e enc
 	e.uv(uint64(len(us)))
 	for _, u := range us {
-		e.uv(uint64(u.ID))
+		e.uv(intconv.Wrap[uint64](u.ID))
 		e.str(u.Text)
 		putF32s(&e, u.Cent)
 	}
@@ -120,13 +121,13 @@ func encSummaries(us []*models.Unit) models.WALRawSub {
 
 func decSummaries(body []byte) ([]*models.Unit, error) {
 	d := newDec(body)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(body) {
 		return nil, errShort
 	}
 	out := make([]*models.Unit, 0, n)
 	for i := 0; i < n; i++ {
-		u := &models.Unit{ID: int32(d.uv()), Start: -1, End: -1}
+		u := &models.Unit{ID: d.i32(), Start: -1, End: -1}
 		u.Text = d.str()
 		u.Cent = getF32s(d)
 		out = append(out, u)
@@ -138,11 +139,11 @@ func encUnitBlocks(us []*models.Unit) models.WALRawSub {
 	var e enc
 	e.uv(uint64(len(us)))
 	for _, u := range us {
-		e.uv(uint64(u.ID))
+		e.uv(intconv.Wrap[uint64](u.ID))
 		e.uv(uint64(len(u.Blocks)))
 		for i, b := range u.Blocks {
 			e.uv(b)
-			e.uv(uint64(u.BlockOff[i]))
+			e.uv(intconv.Wrap[uint64](u.BlockOff[i]))
 		}
 	}
 	return rawSub(tagUnitBlocks, e.b)
@@ -155,21 +156,21 @@ type unitBlocks struct {
 
 func decUnitBlocks(body []byte) (map[int32]unitBlocks, error) {
 	d := newDec(body)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(body) {
 		return nil, errShort
 	}
 	out := make(map[int32]unitBlocks, n)
 	for i := 0; i < n; i++ {
-		id := int32(d.uv())
-		k := int(d.uv())
+		id := d.i32()
+		k := d.int()
 		if k < 0 || k > len(body) {
 			return nil, errShort
 		}
 		bl := unitBlocks{make([]uint64, k), make([]int32, k)}
 		for j := range bl.keys {
 			bl.keys[j] = d.uv()
-			bl.off[j] = int32(d.uv())
+			bl.off[j] = d.i32()
 		}
 		out[id] = bl
 	}
@@ -182,7 +183,7 @@ func encPurges(ps []purgeRec) models.WALRawSub {
 	for _, p := range ps {
 		e.uv(uint64(len(p.units)))
 		for _, u := range p.units {
-			e.uv(uint64(u.id))
+			e.uv(intconv.Wrap[uint64](u.id))
 			e.uv(uint64(len(u.words)))
 			for _, w := range u.words {
 				e.uv(uint64(w))
@@ -198,37 +199,37 @@ func encPurges(ps []purgeRec) models.WALRawSub {
 
 func decPurges(body []byte) ([]purgeRec, error) {
 	d := newDec(body)
-	n := int(d.uv())
+	n := d.int()
 	if n < 0 || n > len(body) {
 		return nil, errShort
 	}
 	out := make([]purgeRec, 0, n)
 	for i := 0; i < n; i++ {
 		var p purgeRec
-		nu := int(d.uv())
+		nu := d.int()
 		if nu < 0 || nu > len(body) {
 			return nil, errShort
 		}
 		for j := 0; j < nu; j++ {
-			u := purgedUnit{id: int32(d.uv())}
-			k := int(d.uv())
+			u := purgedUnit{id: d.i32()}
+			k := d.int()
 			if k < 0 || k > len(body) {
 				return nil, errShort
 			}
 			if k > 0 {
 				u.words = make([]uint32, k)
 				for q := range u.words {
-					u.words[q] = uint32(d.uv())
+					u.words[q] = d.u32()
 				}
 			}
 			p.units = append(p.units, u)
 		}
-		nb := int(d.uv())
+		nb := d.int()
 		if nb < 0 || nb > len(body) {
 			return nil, errShort
 		}
 		for j := 0; j < nb; j++ {
-			p.blank = append(p.blank, uint32(d.uv()))
+			p.blank = append(p.blank, d.u32())
 		}
 		out = append(out, p)
 	}
@@ -237,10 +238,10 @@ func decPurges(body []byte) ([]purgeRec, error) {
 
 func encState(c structCounters) models.WALRawSub {
 	var e enc
-	e.uv(uint64(c.Open))
-	e.uv(uint64(c.NToks))
-	e.uv(uint64(c.NUnits))
-	e.uv(uint64(c.NBlocks))
+	e.uv(intconv.To[uint64](c.Open))
+	e.uv(intconv.To[uint64](c.NToks))
+	e.uv(intconv.To[uint64](c.NUnits))
+	e.uv(intconv.To[uint64](c.NBlocks))
 	e.uv(c.LastKey)
 	if c.Dirty {
 		e.u8(1)
@@ -252,7 +253,7 @@ func encState(c structCounters) models.WALRawSub {
 
 func decState(body []byte) (structCounters, error) {
 	d := newDec(body)
-	c := structCounters{Open: int(d.uv()), NToks: int(d.uv()), NUnits: int(d.uv()), NBlocks: int(d.uv()), LastKey: d.uv()}
+	c := structCounters{Open: d.int(), NToks: d.int(), NUnits: d.int(), NBlocks: d.int(), LastKey: d.uv()}
 	c.Dirty = d.u8() == 1
 	return c, d.err
 }
@@ -266,7 +267,7 @@ func (x *index) deltaToBatch(d *structDelta) *models.WALBatch {
 		b.Vocab = []models.WALVocab{{First: d.vocabFrom, Words: d.vocab}}
 	}
 	for _, u := range d.units {
-		b.Units = append(b.Units, models.WALUnit{ID: models.UnitID(u.ID), Start: uint64(u.Start), End: uint64(u.End), Cent: centBits(u.Cent), Rare: u.Rare})
+		b.Units = append(b.Units, models.WALUnit{ID: intconv.Wrap[models.UnitID](u.ID), Start: intconv.Wrap[uint64](u.Start), End: intconv.Wrap[uint64](u.End), Cent: centBits(u.Cent), Rare: u.Rare})
 	}
 	for _, o := range d.ops {
 		b.Edges = append(b.Edges, opToWAL(o))
@@ -310,7 +311,7 @@ func batchToDelta(b *models.WALBatch) (*structDelta, error) {
 		}
 	}
 	for _, w := range b.Units {
-		d.units = append(d.units, &models.Unit{ID: int32(w.ID), Start: int(w.Start), End: int(w.End), Cent: centFromBits(w.Cent), Rare: w.Rare, Blocks: blocks[int32(w.ID)].keys, BlockOff: blocks[int32(w.ID)].off})
+		d.units = append(d.units, &models.Unit{ID: intconv.Wrap[int32](w.ID), Start: intconv.Wrap[int](w.Start), End: intconv.Wrap[int](w.End), Cent: centFromBits(w.Cent), Rare: w.Rare, Blocks: blocks[intconv.Wrap[int32](w.ID)].keys, BlockOff: blocks[intconv.Wrap[int32](w.ID)].off})
 	}
 	for _, e := range b.Edges {
 		d.ops = append(d.ops, opFromWAL(e))
@@ -558,7 +559,7 @@ func (cs *contentStore) writeStructDump(g *gen, b *lsm.Builder, meta *runMeta, d
 			}
 		}
 		for i := int(wordsFrom); i < m.voc.n(); i++ {
-			if err := wo.add(key32(uint32(i)), []byte(m.voc.word(uint32(i)))); err != nil {
+			if err := wo.add(key32(intconv.To[uint32](i)), []byte(m.voc.word(intconv.To[uint32](i)))); err != nil {
 				return err
 			}
 		}
@@ -597,7 +598,7 @@ func (cs *contentStore) writeStructDump(g *gen, b *lsm.Builder, meta *runMeta, d
 		}
 		for _, u := range dirty {
 			r := m.G.Row(u)
-			if err := eo.add(key32(uint32(u)), encRow(r.To, r.X, r.C)); err != nil {
+			if err := eo.add(key32(intconv.Wrap[uint32](u)), encRow(r.To, r.X, r.C)); err != nil {
 				return err
 			}
 		}
@@ -668,7 +669,7 @@ func (cs *contentStore) writeStructDump(g *gen, b *lsm.Builder, meta *runMeta, d
 		for _, id := range ids {
 			var e enc
 			e.uv(uint64(d.dead[id]))
-			if err := do.add(key32(uint32(id)), e.b); err != nil {
+			if err := do.add(key32(intconv.Wrap[uint32](id)), e.b); err != nil {
 				return err
 			}
 		}
@@ -738,8 +739,8 @@ func (w *unitWriter) add(u *models.Unit, birth models.Epoch, first int64) error 
 	if u.Start < 0 {
 		kind = 1
 	}
-	w.spec.AddUnit(&h, n, int64(birth), u.Cent, kind, terms)
-	_, err := w.pw.Add(int32(int64(u.ID)-first), encUnitRec(u, birth), w.spec.Encode(nil, h))
+	w.spec.AddUnit(&h, n, intconv.To[int64](birth), u.Cent, kind, terms)
+	_, err := w.pw.Add(intconv.To[int32](int64(u.ID)-first), encUnitRec(u, birth), w.spec.Encode(nil, h))
 	return err
 }
 
@@ -752,7 +753,7 @@ func (w *unitWriter) abort()       { w.pw.Abort() }
 func (cs *contentStore) deadUnits(runs []*runSet) (map[int32]struct{}, error) {
 	dead := map[int32]struct{}{}
 	for _, r := range runs {
-		if err := r.each(fUDead, func(k, v []byte) error { dead[int32(unkey32(k))] = struct{}{}; return nil }); err != nil {
+		if err := r.each(fUDead, func(k, v []byte) error { dead[intconv.Wrap[int32](unkey32(k))] = struct{}{}; return nil }); err != nil {
 			return nil, err
 		}
 	}
@@ -830,7 +831,7 @@ func (cs *contentStore) mergeStructFiles(g *gen, b *lsm.Builder, set []*runSet, 
 		}
 		minU := r.meta.MinUnit
 		if err := eachPageRec(pr, func(node int32, rec []byte) error {
-			id := int32(minU + int64(node))
+			id := intconv.To[int32](minU + int64(node))
 			if unitDead(id) {
 				return nil
 			}
@@ -935,7 +936,7 @@ func (cs *contentStore) loadStructure(x *index) (bool, error) {
 				case id == m.voc.n():
 					m.id(string(v))
 				case id < m.voc.n():
-					m.voc.set(uint32(id), string(v))
+					m.voc.set(intconv.To[uint32](id), string(v))
 				default:
 					return fmt.Errorf("store: run %d: word %d after %d words", r.run.ID, id, m.voc.n())
 				}

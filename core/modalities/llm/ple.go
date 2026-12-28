@@ -7,6 +7,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // PerLayerEmbedder manages the auxiliary Per-Layer Embedding tables (PLE) introduced in
@@ -81,7 +82,7 @@ func NewPerLayerEmbedder(g *gpuer.Gpuer, extractor formats.LayerWeightExtractor,
 		}
 		var elems int64 = 1
 		for _, d := range tokEmbdInfo.Dims {
-			elems *= int64(d)
+			elems *= intconv.To[int64](d)
 		}
 		cols := int64(numLayers) * int64(pleDim)
 		if cols <= 0 || elems%cols != 0 {
@@ -123,13 +124,13 @@ func NewPerLayerEmbedder(g *gpuer.Gpuer, extractor formats.LayerWeightExtractor,
 						if errD := dq.RunOnce(nil); errD == nil {
 							ple.dPerLayerModelProj = dOutF32
 						} else {
-							g.Driver.Free(dOutF32)
+							_ = g.Driver.Free(dOutF32)
 						}
 					}
-					g.Driver.Free(dInRaw)
+					_ = g.Driver.Free(dInRaw)
 				}
 			} else {
-				g.Driver.Free(dInRaw)
+				_ = g.Driver.Free(dInRaw)
 			}
 		}
 	}
@@ -157,13 +158,13 @@ func NewPerLayerEmbedder(g *gpuer.Gpuer, extractor formats.LayerWeightExtractor,
 						if errD := dq.RunOnce(nil); errD == nil {
 							ple.dPerLayerProjNorm = dOutF32
 						} else {
-							g.Driver.Free(dOutF32)
+							_ = g.Driver.Free(dOutF32)
 						}
 					}
-					g.Driver.Free(dInRaw)
+					_ = g.Driver.Free(dInRaw)
 				}
 			} else {
-				g.Driver.Free(dInRaw)
+				_ = g.Driver.Free(dInRaw)
 			}
 		}
 	}

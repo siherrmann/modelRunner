@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/model"
 )
 
@@ -83,7 +84,7 @@ func LoadMLP(path string) (*MLP, error) {
 		return nil, fmt.Errorf("%s: too short for safetensors", path)
 	}
 	hl := binary.LittleEndian.Uint64(b[:8])
-	if hl > uint64(len(b)-8) {
+	if hl > intconv.To[uint64](len(b)-8) {
 		return nil, fmt.Errorf("%s: header length %d exceeds file", path, hl)
 	}
 	var raw map[string]json.RawMessage

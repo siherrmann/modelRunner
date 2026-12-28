@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"unsafe"
+
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // expertsCache.go: the repacked cache file. A checkpoint stores the experts matrix by matrix, the GPU wants a unit per expert. The first load of a large
@@ -27,7 +29,7 @@ const (
 // alignedBytes returns n bytes (a multiple of ioAlign) starting at an ioAlign-aligned address.
 func alignedBytes(n int) []byte {
 	b := make([]byte, n+ioAlign)
-	off := int(uintptr(unsafe.Pointer(&b[0])) & (ioAlign - 1))
+	off := int(uintptr(unsafe.Pointer(&b[0])) & (ioAlign - 1)) // #nosec G103 -- only the address is read, to align the buffer
 	if off != 0 {
 		off = ioAlign - off
 	}
@@ -44,7 +46,7 @@ func grow(buf *[]byte, n int64) []byte {
 
 // isAligned reports whether a read of p at off keeps to sector boundaries.
 func isAligned(p []byte, off int64) bool {
-	return len(p) > 0 && int(uintptr(unsafe.Pointer(&p[0]))&(ioAlign-1)) == 0 && off%ioAlign == 0 && len(p)%ioAlign == 0
+	return len(p) > 0 && int(uintptr(unsafe.Pointer(&p[0]))&(ioAlign-1)) == 0 && off%ioAlign == 0 && len(p)%ioAlign == 0 // #nosec G103 -- only the address is read, to check the alignment
 }
 
 // directFile reads byte ranges of a file; with direct set the page cache is bypassed and every read has to keep to sector boundaries.
@@ -190,8 +192,8 @@ func (c *expertCacheFile) header(complete bool) []byte {
 	copy(h, expertCacheMagic[:])
 	binary.LittleEndian.PutUint64(h[8:], uint64(c.slotSize))
 	binary.LittleEndian.PutUint64(h[16:], uint64(c.unit))
-	binary.LittleEndian.PutUint32(h[24:], uint32(c.experts))
-	binary.LittleEndian.PutUint32(h[28:], uint32(len(c.layers)))
+	binary.LittleEndian.PutUint32(h[24:], intconv.To[uint32](c.experts))
+	binary.LittleEndian.PutUint32(h[28:], intconv.To[uint32](len(c.layers)))
 	if complete {
 		binary.LittleEndian.PutUint32(h[32:], 1)
 	}
@@ -239,7 +241,7 @@ type expertCacheWriter struct {
 // createWriter starts a new file in the place of those it replaces. It is nil if there is no room for one or it cannot be created: the model runs without.
 func (c *expertCacheFile) createWriter(verbose bool) *expertCacheWriter {
 	dir := filepath.Dir(c.path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil
 	}
 	if c.replaces != "" {
@@ -258,7 +260,7 @@ func (c *expertCacheFile) createWriter(verbose bool) *expertCacheWriter {
 	open := openDirectFile
 	if c.unit%ioAlign != 0 { // experts that do not end on a sector (tiny models) cannot be written past the page cache
 		open = func(path string, _ bool) (*os.File, bool, error) {
-			f, err := os.Create(path)
+			f, err := os.Create(path) // #nosec G304 -- the cache file next to the model
 			return f, false, err
 		}
 	}
@@ -267,8 +269,8 @@ func (c *expertCacheFile) createWriter(verbose bool) *expertCacheWriter {
 		return nil
 	}
 	if _, err := f.WriteAt(c.header(false), 0); err != nil {
-		f.Close()
-		os.Remove(c.path)
+		_ = f.Close()
+		_ = os.Remove(c.path)
 		return nil
 	}
 	return &expertCacheWriter{c: c, f: f}
@@ -317,9 +319,11 @@ func (w *expertCacheWriter) finish(verbose bool) {
 			ok = false
 		}
 	}
-	w.f.Close()
+	if err := w.f.Close(); err != nil {
+		ok = false
+	}
 	if !ok {
-		os.Remove(w.c.path)
+		_ = os.Remove(w.c.path)
 		if verbose {
 			fmt.Fprintf(os.Stderr, "[moe] expert cache: write failed (%v), removed\n", w.err)
 		}
@@ -336,8 +340,8 @@ func (w *expertCacheWriter) abort() {
 		return
 	}
 	w.wg.Wait()
-	w.f.Close()
-	os.Remove(w.c.path)
+	_ = w.f.Close()
+	_ = os.Remove(w.c.path)
 }
 
 // readLayer reads layer's slab from the cache file into dst with large reads.

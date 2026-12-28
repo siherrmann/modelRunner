@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 )
 
 // GGUFExtractor implements formats.LayerWeightExtractor on GGUF files.
@@ -60,7 +61,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 	}
 	if !ok && headCount > 0 {
 		if qTensor, exists := reader.Tensors()["blk.0.attn_q.weight"]; exists && len(qTensor.Dims) >= 2 {
-			headDim = uint32(qTensor.Dims[1] / uint64(headCount))
+			headDim = intconv.To[uint32](qTensor.Dims[1] / uint64(headCount))
 		} else {
 			headDim = embDim / headCount
 		}
@@ -101,7 +102,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 	if !ok {
 		if tokensVal, exists := reader.metadata["tokenizer.ggml.tokens"]; exists {
 			if tokensArr, isArr := tokensVal.Value.([]any); isArr {
-				vocabSize = uint32(len(tokensArr))
+				vocabSize = intconv.To[uint32](len(tokensArr))
 			}
 		}
 	}
@@ -115,28 +116,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 		}
 	}
 
-	var layerInterDims []uint32
-	if ffVal, exists := reader.metadata[arch+".feed_forward_length"]; exists {
-		if arr, isArr := ffVal.Value.([]any); isArr {
-			for _, item := range arr {
-				if val, ok := item.(int32); ok {
-					layerInterDims = append(layerInterDims, uint32(val))
-				} else if val, ok := item.(uint32); ok {
-					layerInterDims = append(layerInterDims, val)
-				} else if val, ok := item.(int64); ok {
-					layerInterDims = append(layerInterDims, uint32(val))
-				} else if val, ok := item.(uint64); ok {
-					layerInterDims = append(layerInterDims, uint32(val))
-				}
-			}
-		} else if arr, isArr := ffVal.Value.([]int32); isArr {
-			for _, val := range arr {
-				layerInterDims = append(layerInterDims, uint32(val))
-			}
-		} else if arr, isArr := ffVal.Value.([]uint32); isArr {
-			layerInterDims = append(layerInterDims, arr...)
-		}
-	}
+	layerInterDims, _ := reader.GetMetadataUint32Slice(arch + ".feed_forward_length") // a single number is the size of every layer
 
 	if len(layerInterDims) == 0 {
 		layerInterDims = make([]uint32, blockCount)
@@ -165,7 +145,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 		curHeadDim := headDim
 		qnName := fmt.Sprintf("blk.%d.attn_q_norm.weight", i)
 		if qnTensor, exists := reader.Tensors()[qnName]; exists && len(qnTensor.Dims) > 0 {
-			curHeadDim = uint32(qnTensor.Dims[0])
+			curHeadDim = intconv.To[uint32](qnTensor.Dims[0])
 		}
 
 		layerHeadCounts[i] = headCount
@@ -173,12 +153,12 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 
 		qName := fmt.Sprintf("blk.%d.attn_q.weight", i)
 		if qTensor, exists := reader.Tensors()[qName]; exists && len(qTensor.Dims) >= 2 && curHeadDim > 0 {
-			layerHeadCounts[i] = uint32(qTensor.Dims[1] / uint64(curHeadDim))
+			layerHeadCounts[i] = intconv.To[uint32](qTensor.Dims[1] / uint64(curHeadDim))
 		}
 
 		kName := fmt.Sprintf("blk.%d.attn_k.weight", i)
 		if kTensor, exists := reader.Tensors()[kName]; exists && len(kTensor.Dims) >= 2 && curHeadDim > 0 {
-			layerKVHeadCounts[i] = uint32(kTensor.Dims[1] / uint64(curHeadDim))
+			layerKVHeadCounts[i] = intconv.To[uint32](kTensor.Dims[1] / uint64(curHeadDim))
 		}
 	}
 
@@ -237,7 +217,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 		curHeadDim := headDim
 		qnName := fmt.Sprintf("blk.%d.attn_q_norm.weight", i)
 		if qnTensor, exists := reader.Tensors()[qnName]; exists && len(qnTensor.Dims) > 0 {
-			curHeadDim = uint32(qnTensor.Dims[0])
+			curHeadDim = intconv.To[uint32](qnTensor.Dims[0])
 		}
 		layerHeadDims[i] = curHeadDim
 
@@ -315,7 +295,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 		_, hasSinks = reader.Tensors()["blk.0.attn_sinks.weight"]
 	}
 	// <arch>.attention.rope_pattern (bool per block): false = no positional encoding on that layer.
-	if rp, okRP := reader.GetMetadataBoolSlice(arch + ".attention.rope_pattern"); okRP && uint32(len(rp)) == blockCount {
+	if rp, okRP := reader.GetMetadataBoolSlice(arch + ".attention.rope_pattern"); okRP && intconv.To[uint32](len(rp)) == blockCount {
 		layerNoRoPE = make([]bool, blockCount)
 		for i := range rp {
 			layerNoRoPE[i] = !rp[i]
@@ -323,7 +303,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 	}
 	// <arch>.attention.sliding_window_pattern (bool per block): true = sliding-window layer. Applied only next to routed experts / a
 	// rope pattern (Recursive Flint); other architectures keep their existing per-layer window rule.
-	if sp, okSP := reader.GetMetadataBoolSlice(arch + ".attention.sliding_window_pattern"); okSP && uint32(len(sp)) == blockCount && !isGemma4 && (routedExperts > 0 || layerNoRoPE != nil) {
+	if sp, okSP := reader.GetMetadataBoolSlice(arch + ".attention.sliding_window_pattern"); okSP && intconv.To[uint32](len(sp)) == blockCount && !isGemma4 && (routedExperts > 0 || layerNoRoPE != nil) {
 		copy(layerIsSWA, sp)
 	}
 
@@ -334,7 +314,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 			headCount, kvHeadCount = layerHeadCounts[0], layerKVHeadCounts[0]
 		}
 		if inkling.VocabUnpadded > 0 {
-			vocabSize = uint32(inkling.VocabUnpadded)
+			vocabSize = intconv.To[uint32](inkling.VocabUnpadded)
 		}
 		routerSigmoid, routerRenorm = true, true
 		for i := range layerInterDims {
@@ -447,7 +427,7 @@ func (e *GGUFExtractor) ExtractLayerWeights(layerIdx int) (map[string][]byte, er
 	if e.config.TotalBlockCount > maxBlock {
 		maxBlock = e.config.TotalBlockCount
 	}
-	if layerIdx < 0 || (maxBlock > 0 && uint32(layerIdx) >= maxBlock) {
+	if layerIdx < 0 || (maxBlock > 0 && intconv.To[uint32](layerIdx) >= maxBlock) {
 		return nil, fmt.Errorf("requested layer index %d out of bounds (blocks present: %d)", layerIdx, maxBlock)
 	}
 

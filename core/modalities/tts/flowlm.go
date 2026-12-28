@@ -105,7 +105,7 @@ func newFlowLM(ctx core.GPUContext, cfg Config, w *Weights, decodeSteps int, cap
 		dOutEOSW:      w.Get("flow_lm.out_eos.weight"),
 		dOutEOSB:      w.Get("flow_lm.out_eos.bias"),
 		dBOSEmb:       w.Get("flow_lm.bos_emb"),
-		rng:           rand.New(rand.NewSource(seed)),
+		rng:           rand.New(rand.NewSource(seed)), // #nosec G404 -- seeded so that a run can be repeated, not security
 		idsHost:       make([]int32, tr.maxBatch),
 		noise:         make([]float32, cfg.LatentDim),
 		promptProgs:   backend.NewProgramCache[stepKey](nil),

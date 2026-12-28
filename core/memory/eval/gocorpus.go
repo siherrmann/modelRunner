@@ -92,7 +92,7 @@ func LoadGoRepo(root string, skip map[string]bool, maxFiles int) (*GoCorpus, err
 	}
 	var files []pf
 	for _, p := range paths {
-		src, err := os.ReadFile(p)
+		src, err := os.ReadFile(p) // #nosec G304 -- the evaluation reads the repository and files the user names
 		if err != nil {
 			continue
 		}

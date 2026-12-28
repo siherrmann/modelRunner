@@ -454,6 +454,19 @@ func TestSafetensorsExtractor_extractConfig(t *testing.T) {
 	})
 }
 
+func TestHfConfigJSON_check(t *testing.T) {
+	t.Run("unset and negative values", func(t *testing.T) {
+		assert.NoError(t, (&hfConfigJSON{HiddenSize: 768, PositionBuckets: -1}).check())
+	})
+	t.Run("size too large", func(t *testing.T) {
+		assert.ErrorContains(t, (&hfConfigJSON{VocabSize: math.MaxInt32 + 1}).check(), "too large")
+	})
+	t.Run("optional value too large", func(t *testing.T) {
+		pad := math.MaxInt32 + 1
+		assert.ErrorContains(t, (&hfConfigJSON{PadTokenID: &pad}).check(), "too large")
+	})
+}
+
 func Test_isBertFamilyModelType(t *testing.T) {
 	cases := []struct {
 		name  string

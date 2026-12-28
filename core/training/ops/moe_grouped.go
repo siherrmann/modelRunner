@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/training/tensor"
 )
 
@@ -83,7 +84,7 @@ func (m *MoE) forwardGrouped(d MoEDev, mat int64, x *tensor.T) (*tensor.T, *moeG
 	g.ids, g.wts = d.Alloc(p), d.Alloc(p)
 	g.counts, g.pairs = d.Alloc(ne), d.Alloc(ne*t)
 	g.tiles, g.nTiles = d.Alloc(2*g.maxTiles), d.Alloc(1)
-	if err := d.Launch("moe_topk_kernel", [3]int{(t + 127) / 128, 1, 1}, [3]int{128, 1, 1}, g.logits, g.ids, g.wts, int32(t), int32(ne), int32(k), b2i(m.Renorm), m.scale()); err != nil {
+	if err := d.Launch("moe_topk_kernel", [3]int{(t + 127) / 128, 1, 1}, [3]int{128, 1, 1}, g.logits, g.ids, g.wts, intconv.To[int32](t), intconv.To[int32](ne), intconv.To[int32](k), b2i(m.Renorm), m.scale()); err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			moeKernelsMissing.Store(true)
 			g.Release()
@@ -91,15 +92,15 @@ func (m *MoE) forwardGrouped(d MoEDev, mat int64, x *tensor.T) (*tensor.T, *moeG
 		}
 		panic(err)
 	}
-	must(d.Launch("moe_bucket_kernel", [3]int{ne, 1, 1}, block256, g.ids, g.counts, g.pairs, int32(t), int32(p)))
-	must(d.Launch("moe_tiles_kernel", [3]int{1, 1, 1}, block256, g.counts, g.tiles, g.nTiles, int32(ne)))
+	must(d.Launch("moe_bucket_kernel", [3]int{ne, 1, 1}, block256, g.ids, g.counts, g.pairs, intconv.To[int32](t), intconv.To[int32](p)))
+	must(d.Launch("moe_tiles_kernel", [3]int{1, 1, 1}, block256, g.counts, g.tiles, g.nTiles, intconv.To[int32](ne)))
 	g.hg, g.hu = d.Alloc(p, in), d.Alloc(p, in)
 	act := d.Alloc(p, in)
 	must(d.LaunchMoE("moe_gate_up_fwd_kernel", [3]int{(in + 63) / 64, g.maxTiles, 1}, block256,
-		x, m.Gate[0], m.Up[0], g.counts, g.pairs, g.tiles, g.nTiles, g.hg, g.hu, act, int32(t), int32(k), int32(h), int32(in), uint64(mat)))
+		x, m.Gate[0], m.Up[0], g.counts, g.pairs, g.tiles, g.nTiles, g.hg, g.hu, act, intconv.To[int32](t), intconv.To[int32](k), intconv.To[int32](h), intconv.To[int32](in), intconv.To[uint64](mat)))
 	g.y = d.Alloc(p, h)
 	must(d.LaunchMoE("moe_down_fwd_kernel", [3]int{(h + 63) / 64, g.maxTiles, 1}, block256,
-		act, m.Down[0], g.counts, g.pairs, g.tiles, g.nTiles, g.y, int32(t), int32(k), int32(h), int32(in), uint64(mat)))
+		act, m.Down[0], g.counts, g.pairs, g.tiles, g.nTiles, g.y, intconv.To[int32](t), intconv.To[int32](k), intconv.To[int32](h), intconv.To[int32](in), intconv.To[uint64](mat)))
 	act.Free()
 	shared := g.wts // placeholder when there is no shared expert (never read)
 	var ys *tensor.T
@@ -111,7 +112,7 @@ func (m *MoE) forwardGrouped(d MoEDev, mat int64, x *tensor.T) (*tensor.T, *moeG
 		shared = ys
 	}
 	out := d.Alloc(t, h)
-	launch1D(d, "moe_combine_fwd_kernel", t*h, g.y, g.wts, shared, out, int32(t), int32(h), int32(k), b2i(ys != nil))
+	launch1D(d, "moe_combine_fwd_kernel", t*h, g.y, g.wts, shared, out, intconv.To[int32](t), intconv.To[int32](h), intconv.To[int32](k), b2i(ys != nil))
 	if ys != nil {
 		ys.Free()
 	}
@@ -124,14 +125,14 @@ func (m *MoE) backwardGrouped(d MoEDev, mat int64, g *moeGrouped, x, dOut *tenso
 	p := t * k
 	dhg, dhu := d.Alloc(p, in), d.Alloc(p, in)
 	must(d.LaunchMoE("moe_down_bwd_kernel", [3]int{(in + 63) / 64, g.maxTiles, 1}, block256,
-		dOut, g.wts, m.Down[0], g.hg, g.hu, g.counts, g.pairs, g.tiles, g.nTiles, dhg, dhu, int32(t), int32(k), int32(h), int32(in), uint64(mat)))
+		dOut, g.wts, m.Down[0], g.hg, g.hu, g.counts, g.pairs, g.tiles, g.nTiles, dhg, dhu, intconv.To[int32](t), intconv.To[int32](k), intconv.To[int32](h), intconv.To[int32](in), intconv.To[uint64](mat)))
 	dxp := d.Alloc(p, h)
 	must(d.LaunchMoE("moe_gate_up_bwd_kernel", [3]int{(h + 63) / 64, g.maxTiles, 1}, block256,
-		dhg, dhu, m.Gate[0], m.Up[0], g.counts, g.pairs, g.tiles, g.nTiles, dxp, int32(t), int32(k), int32(h), int32(in), uint64(mat)))
+		dhg, dhu, m.Gate[0], m.Up[0], g.counts, g.pairs, g.tiles, g.nTiles, dxp, intconv.To[int32](t), intconv.To[int32](k), intconv.To[int32](h), intconv.To[int32](in), intconv.To[uint64](mat)))
 	dhg.Free()
 	dhu.Free()
 	dx := d.Alloc(t, h)
-	launch1D(d, "moe_dxsum_kernel", t*h, dxp, dx, int32(t), int32(h), int32(k), int32(0))
+	launch1D(d, "moe_dxsum_kernel", t*h, dxp, dx, intconv.To[int32](t), intconv.To[int32](h), intconv.To[int32](k), int32(0))
 	dxp.Free()
 	d.MarkWritten(dx)
 	if m.SharedGate != nil {
@@ -145,9 +146,9 @@ func (m *MoE) backwardGrouped(d MoEDev, mat int64, g *moeGrouped, x, dOut *tenso
 	}
 	if !m.RouterStopGrad {
 		dw := d.Alloc(p)
-		must(d.Launch("moe_dw_kernel", [3]int{p, 1, 1}, block256, dOut, g.y, dw, int32(h), int32(k)))
+		must(d.Launch("moe_dw_kernel", [3]int{p, 1, 1}, block256, dOut, g.y, dw, intconv.To[int32](h), intconv.To[int32](k)))
 		dl := d.Alloc(t, ne)
-		must(d.Launch("moe_dlogit_kernel", [3]int{t, 1, 1}, [3]int{64, 1, 1}, g.logits, g.ids, dw, dl, int32(t), int32(ne), int32(k), b2i(m.Renorm), m.scale()))
+		must(d.Launch("moe_dlogit_kernel", [3]int{t, 1, 1}, [3]int{64, 1, 1}, g.logits, g.ids, dw, dl, intconv.To[int32](t), intconv.To[int32](ne), intconv.To[int32](k), b2i(m.Renorm), m.scale()))
 		dw.Free()
 		dxr := mulBackDev(d, m.Router, dl, t)
 		dl.Free()

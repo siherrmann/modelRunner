@@ -42,9 +42,9 @@ type TokenSampler struct {
 func NewSampler(seed int64) *TokenSampler {
 	var r *rand.Rand
 	if seed != 0 {
-		r = rand.New(rand.NewSource(seed))
+		r = rand.New(rand.NewSource(seed)) // #nosec G404 -- token sampling, not security
 	} else {
-		r = rand.New(rand.NewSource(time.Now().UnixNano()))
+		r = rand.New(rand.NewSource(time.Now().UnixNano())) // #nosec G404 -- token sampling, not security
 	}
 	return &TokenSampler{
 		rand: r,
@@ -180,7 +180,7 @@ func (s *TokenSampler) Sample(logits []float32, generatedHistory []int32, config
 	if s.rand != nil {
 		r = s.rand.Float32()
 	} else {
-		r = rand.Float32()
+		r = rand.Float32() // #nosec G404 -- token sampling, not security
 	}
 
 	var cumSum float32

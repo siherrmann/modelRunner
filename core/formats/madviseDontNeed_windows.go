@@ -22,7 +22,7 @@ func AdviseDontNeed(b []byte) error {
 	for off := 0; off < len(b); off += chunk {
 		n := min(chunk, len(b)-off)
 		// the view base is OS memory (MapViewOfFile), not Go heap, so the uintptr arithmetic is safe
-		winVirtualUnlock.Call(uintptr(unsafe.Pointer(&b[off])), uintptr(n))
+		_, _, _ = winVirtualUnlock.Call(uintptr(unsafe.Pointer(&b[off])), uintptr(n)) // #nosec G103 -- the system call takes the address of the mapping
 	}
 	return nil
 }

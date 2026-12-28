@@ -8,6 +8,7 @@ import (
 	"github.com/siherrmann/gpuer/core/graph"
 	"github.com/siherrmann/gpuer/core/graph/affinity"
 	"github.com/siherrmann/gpuer/core/vec"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/memory/models"
 )
 
@@ -222,7 +223,7 @@ func (m *Structure) refine(prev, b int) int {
 // finalize closes the unit [s, e) (s is the start of the open unit): centroid, source blocks, then the links.
 func (m *Structure) finalize(s, e int) *models.Unit {
 	words := append([]uint32(nil), m.buf[:e-m.open]...)
-	u := &models.Unit{ID: int32(m.nUnits), Start: s, End: e, Words: words}
+	u := &models.Unit{ID: intconv.To[int32](m.nUnits), Start: s, End: e, Words: words}
 	d := m.emb.Dim()
 	sum := make([]float32, d)
 	for _, id := range words {
@@ -237,7 +238,7 @@ func (m *Structure) finalize(s, e int) *models.Unit {
 	for _, b := range m.blks {
 		if b.start < e && b.end > s {
 			u.Blocks = append(u.Blocks, b.key)
-			u.BlockOff = append(u.BlockOff, int32(max(0, b.start-s)))
+			u.BlockOff = append(u.BlockOff, intconv.To[int32](max(0, b.start-s)))
 		}
 	}
 	// the open unit moves on
@@ -387,7 +388,7 @@ func (m *Structure) eachCentroid(v []float32, pages, scanAll int, f func(id int3
 
 // linkUnit creates the learned edges of a new unit. Cost: O(candidate units * D) + O(rare words * PostCap).
 func (m *Structure) linkUnit(u *models.Unit) {
-	n := int32(m.nUnits)
+	n := intconv.To[int32](m.nUnits)
 	a := m.cfg.Aff
 	// (1) sequence adjacency
 	if u.ID > 0 {

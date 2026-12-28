@@ -70,7 +70,7 @@ func loadToolFixture(env *Env) (*toolFixture, string, error) {
 		if err != nil {
 			return nil, "", skip("tool grammar %s not readable (%v)", f, err)
 		}
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- the evaluation reads the repository and files the user names
 			gram = append(gram, HashOf(string(b)))
 		}
 		for _, c := range cs {
@@ -105,7 +105,7 @@ func loadToolFixture(env *Env) (*toolFixture, string, error) {
 func repoFilesWithTests(r *Repo) []repoFile {
 	fs := repoFiles(r)
 	for rel := range r.TestFile {
-		if b, err := os.ReadFile(filepath.Join(r.Root, rel)); err == nil {
+		if b, err := os.ReadFile(filepath.Join(r.Root, rel)); err == nil { // #nosec G304 -- the evaluation reads the repository and files the user names
 			fs = append(fs, repoFile{rel, string(b)})
 		}
 	}
@@ -212,14 +212,14 @@ func (toolsSuite) Run(ctx context.Context, env *Env, fx Fixture) (*Result, error
 		if arm == "on" {
 			st, err := e.IngestGlobal(ctx, tf.docs)
 			if err != nil {
-				e.Close()
+				_ = e.Close()
 				return res, err
 			}
 			res.Print("corpus: %d files, %d tokens in %v\n", st.Docs, st.Tokens, st.Elapsed.Round(time.Millisecond))
 			res.AddValue("tools.corpus_tokens", float64(st.Tokens), "tokens")
 		}
 		o, err := askTools(ctx, env, e, tf.cmds, tf.tasks, arm, res, true)
-		e.Close()
+		_ = e.Close()
 		if err != nil {
 			return res, err
 		}
@@ -310,7 +310,7 @@ func usageArm(ctx context.Context, env *Env, pipe *llm.ModelRunner, res *Result,
 	e.NoLearn = learnOff
 	use := append([]ToolTask(nil), tf.train...)
 	if order != 0 {
-		rand.New(rand.NewSource(order)).Shuffle(len(use), func(i, j int) { use[i], use[j] = use[j], use[i] })
+		rand.New(rand.NewSource(order)).Shuffle(len(use), func(i, j int) { use[i], use[j] = use[j], use[i] }) // #nosec G404 -- seeded so that a run can be repeated, not security
 	}
 	okTrain := 0
 	for i, t := range use {

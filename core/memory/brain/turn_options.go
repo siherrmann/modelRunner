@@ -54,7 +54,7 @@ func (o TurnOptions) Open(mr *llm.ModelRunner, dir string) (*Endless, error) {
 	}
 	e.Speculative, e.DraftTokens = o.Speculative, o.Draft
 	if err := e.attachMemHead(o.MemHeadStore); err != nil { // memhead.go
-		e.Close()
+		_ = e.Close()
 		return nil, err
 	}
 	if len(o.Speculative) > 0 && e.DraftTokens < 2 {
@@ -63,7 +63,7 @@ func (o TurnOptions) Open(mr *llm.ModelRunner, dir string) (*Endless, error) {
 	for _, s := range o.Speculative {
 		if s == "brain" || s == "memory" {
 			if err := e.EnableDrafting(); err != nil {
-				e.Close()
+				_ = e.Close()
 				return nil, err
 			}
 		}

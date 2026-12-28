@@ -8,6 +8,7 @@ import (
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/intconv"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 
@@ -134,7 +135,7 @@ func (t nemoChonkTensor) stored(ex formats.LayerWeightExtractor, quant weightQua
 		return info, kept, fmt.Errorf("tensor %s is missing", t.name)
 	}
 	n := tensorElems(info)
-	if int64(n) != t.dims[0]*t.dims[1] || len(info.Dims) == 0 || int64(info.Dims[0]) != t.dims[0] {
+	if int64(n) != t.dims[0]*t.dims[1] || len(info.Dims) == 0 || intconv.To[int64](info.Dims[0]) != t.dims[0] {
 		return info, kept, fmt.Errorf("tensor %s has shape %v, want %v", t.name, info.Dims, t.dims)
 	}
 	if t.float {

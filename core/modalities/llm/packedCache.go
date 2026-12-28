@@ -19,7 +19,7 @@ func packedCache(dir, modelPath, quantization string, numResident int) (path, ke
 	if dir == "" {
 		return "", ""
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return "", ""
 	}
 	st, err := os.Stat(modelPath)

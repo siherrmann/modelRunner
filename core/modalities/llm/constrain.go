@@ -373,7 +373,7 @@ func (c *Constrainer) LaunchWide(ctx backend.DriverContext, eng backend.MathEngi
 	need := int64(rows * w * 4)
 	if c.dSet == nil || need > c.dCapSet {
 		if c.dSet != nil {
-			ctx.Driver.Free(c.dSet)
+			_ = ctx.Driver.Free(c.dSet)
 			c.dSet = nil
 		}
 		p, err := ctx.Driver.Alloc(need)
@@ -384,7 +384,7 @@ func (c *Constrainer) LaunchWide(ctx backend.DriverContext, eng backend.MathEngi
 	}
 	if c.dWide == nil || int64(rows*4) > c.dCapOut {
 		if c.dWide != nil {
-			ctx.Driver.Free(c.dWide)
+			_ = ctx.Driver.Free(c.dWide)
 			c.dWide = nil
 		}
 		p, err := ctx.Driver.Alloc(int64(len(c.seqs)*4 + 64))
@@ -468,7 +468,7 @@ func (c *Constrainer) ensureBuffers(ctx backend.DriverContext) error {
 	}
 	scores, err := ctx.Driver.Alloc(bytes)
 	if err != nil {
-		ctx.Driver.Free(indices)
+		_ = ctx.Driver.Free(indices)
 		return err
 	}
 	c.dIndices, c.dScores = indices, scores
@@ -578,19 +578,19 @@ func (c *Constrainer) Close(ctx backend.DriverContext) {
 	}
 	if c != nil && ctx.Driver != nil {
 		if c.dSet != nil {
-			ctx.Driver.Free(c.dSet)
+			_ = ctx.Driver.Free(c.dSet)
 			c.dSet = nil
 		}
 		if c.dWide != nil {
-			ctx.Driver.Free(c.dWide)
+			_ = ctx.Driver.Free(c.dWide)
 			c.dWide = nil
 		}
 	}
 	if c == nil || c.dIndices == nil || ctx.Driver == nil {
 		return
 	}
-	ctx.Driver.Free(c.dIndices)
-	ctx.Driver.Free(c.dScores)
+	_ = ctx.Driver.Free(c.dIndices)
+	_ = ctx.Driver.Free(c.dScores)
 	c.dIndices, c.dScores = nil, nil
 }
 

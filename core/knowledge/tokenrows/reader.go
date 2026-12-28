@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"unsafe"
 
+	"github.com/siherrmann/modelrunner/core/membytes"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
 )
 
@@ -126,7 +126,7 @@ func (r *Reader) hostRows(seqs [][]int32, batch int) ([]TextRows, error) {
 	}
 	defer r.mr.Gpuer.Driver.Free(rows.X)
 	host := make([]float32, len(rows.Tokens)*rows.D)
-	if err := r.mr.Gpuer.Driver.MemcpyD2H(unsafe.Slice((*byte)(unsafe.Pointer(&host[0])), len(host)*4), rows.X); err != nil {
+	if err := r.mr.Gpuer.Driver.MemcpyD2H(membytes.Of(host), rows.X); err != nil {
 		return nil, err
 	}
 	out := make([]TextRows, len(seqs))

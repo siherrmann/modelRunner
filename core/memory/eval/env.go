@@ -155,14 +155,14 @@ func (e *Env) Pipe() (*llm.ModelRunner, error) {
 // Close releases the loaded model.
 func (e *Env) Close() {
 	if e.pipe != nil {
-		e.pipe.Close()
+		_ = e.pipe.Close()
 		e.pipe = nil
 	}
 }
 
 // OpenBrain opens the endless memory in dir with the turn options of the run.
 func (e *Env) OpenBrain(pipe *llm.ModelRunner, dir string) (*brain.Endless, error) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	b, err := e.Turn.Open(pipe, dir)
@@ -186,7 +186,7 @@ func RepoRoot(dir string) (string, error) {
 		return "", fmt.Errorf("repository root of %s: %w", dir, err)
 	}
 	for d := abs; ; d = filepath.Dir(d) {
-		if b, err := os.ReadFile(filepath.Join(d, "go.mod")); err == nil && modulePath(b) == Module {
+		if b, err := os.ReadFile(filepath.Join(d, "go.mod")); err == nil && modulePath(b) == Module { // #nosec G304 -- the evaluation reads the repository and files the user names
 			return d, nil
 		}
 		if filepath.Dir(d) == d {
@@ -204,7 +204,7 @@ func (e *Env) FreshDir(name string) string {
 
 // TempDir is a new temporary directory below Opts.Data (not removed).
 func (e *Env) TempDir(prefix string) (string, error) {
-	_ = os.MkdirAll(e.data(), 0o755)
+	_ = os.MkdirAll(e.data(), 0o750)
 	e.seq++
 	return os.MkdirTemp(e.data(), fmt.Sprintf("%s%d-%d-", prefix, e.seq, time.Now().Unix()%1000))
 }
