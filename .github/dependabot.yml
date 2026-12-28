@@ -1,12 +1,7 @@
 version: 2
 updates:
-  - package-ecosystem: gomod
-    directory: /
-    schedule:
-      interval: weekly
-    groups:
-      go:
-        patterns: ["*"]
+  # No entry for the Go modules: go.mod replaces gpuer with ../gpuer, which Dependabot does not check out. The weekly run
+  # of lint.yml reports a known vulnerability in them.
   - package-ecosystem: github-actions
     directory: /
     schedule:
