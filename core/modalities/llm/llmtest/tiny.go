@@ -260,6 +260,7 @@ func WriteTinyFlintGGUF(t *testing.T, seed int64) (string, *Model) {
 		"tokenizer.ggml.model":                    "llama",
 		"tokenizer.ggml.eos_token_id":             uint32(100),
 		"tokenizer.ggml.bos_token_id":             uint32(0),
+		"tokenizer.ggml.add_bos_token":            false,
 		"tokenizer.ggml.eog_token_ids":            []uint32{100},
 		"general.alignment":                       uint64(32),
 	}

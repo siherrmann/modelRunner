@@ -35,10 +35,14 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 
 	totalBlockCount := blockCount
 	mtpPredictLayers, _ := reader.GetMetadataUint32(arch + ".nextn_predict_layers")
-	if mtpPredictLayers > 0 && mtpPredictLayers < blockCount {
-		blockCount -= mtpPredictLayers
-	} else {
+	var draftLayers uint32
+	switch {
+	case mtpPredictLayers >= blockCount:
 		mtpPredictLayers = 0
+	case arch == formats.ArchNemoChonk: // its draft head runs, see formats.ModelConfig.DraftLayers
+		draftLayers = mtpPredictLayers
+	default:
+		blockCount -= mtpPredictLayers
 	}
 	headCount, _ := reader.GetMetadataUint32(arch + ".attention.head_count")
 
@@ -373,6 +377,7 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 		BlockCount:                   blockCount,
 		MTPPredictLayers:             mtpPredictLayers,
 		TotalBlockCount:              totalBlockCount,
+		DraftLayers:                  draftLayers,
 		HeadCount:                    headCount,
 		HeadDim:                      headDim,
 		KVHeadCount:                  kvHeadCount,
@@ -415,6 +420,9 @@ func NewGGUFExtractor(reader *Reader) *GGUFExtractor {
 		LayerNoRoPE:                  layerNoRoPE,
 		HasAttnSinks:                 hasSinks,
 		Inkling:                      inkling,
+	}
+	if arch == formats.ArchNemoChonk {
+		applyNemoChonk(reader, &cfg)
 	}
 
 	return &GGUFExtractor{

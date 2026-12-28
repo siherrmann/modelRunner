@@ -14,7 +14,6 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
-	"github.com/siherrmann/modelrunner/core/modalities/vlm"
 )
 
 // olmocrSafetensorsDir is the HF-native olmOCR-2-7B-1025 checkpoint directory
@@ -78,14 +77,7 @@ func TestOlmOCR2Safetensors_RealImage_EndToEnd(t *testing.T) {
 		t.Skipf("test image not found at %s, skipping", imgPath)
 	}
 
-	runner, err := vlm.NewOlmOCR2RunnerFromSafetensors(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}, dir)
-	require.NoError(t, err, "NewOlmOCR2RunnerFromSafetensors")
-	defer runner.Close()
-
-	outs, err := runner.CreateCompletion(context.Background(), []vlm.OlmOCR2Request{{ImagePath: imgPath, UserText: "Describe this image in one sentence.", MaxTokens: 64}}, nil, nil)
-	require.NoError(t, err, "CreateCompletion")
-	out := outs[0]
-	t.Logf("output: %q", out)
+	out, _ := ask(t, sensing(t, dir, "", llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}), imgPath, "", "Describe this image in one sentence.", 64)
 	require.NotEmpty(t, strings.TrimSpace(out), "empty generation output")
 	lower := strings.ToLower(out)
 	assert.Regexp(t, "mountain|landscape|hill|peak", lower, "output does not mention anything mountain/landscape-like, suggesting the model never actually saw the image: %q", out)

@@ -16,7 +16,7 @@ import (
 // subsampling + a conformer stack with chunked local relative-position
 // attention) followed by embed_audio (RMSNorm without scale + a projection
 // into the text model's width). It is shared by the Gemma 4 chat models
-// (Gemma4MultimodalAdapter) and EmbeddingGemma 2, which carries the same
+// (gemma4Ears) and EmbeddingGemma 2, which carries the same
 // tower. All tensor math runs on the GPU in one compiled program per clip length, including the mel front end
 // (gemma4AudioMel.go); the host only builds constant tables (DFT basis, mel
 // filterbank, positional encoding, per-dim query scale, attention band mask)
@@ -292,6 +292,11 @@ func (a *Gemma4AudioEncoder) numRelPositions() int {
 // the sum of the twice stride-2 subsampled valid-frame mask; the feature
 // extractor truncates at 30 s).
 func (a *Gemma4AudioEncoder) NumSoftTokens(numSamples, sampleRate int) int {
+	return gemma4AudioRows(numSamples, sampleRate)
+}
+
+// gemma4AudioRows is NumSoftTokens, which does not depend on the weights.
+func gemma4AudioRows(numSamples, sampleRate int) int {
 	if sampleRate > 0 && sampleRate != gemma4AudioSampleRate {
 		numSamples = int(float64(numSamples) / (float64(sampleRate) / float64(gemma4AudioSampleRate)))
 	}

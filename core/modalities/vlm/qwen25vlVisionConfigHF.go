@@ -89,3 +89,35 @@ func LoadQwen25VLVisionConfigFromHF(configPath string) (*Qwen25VLVisionConfig, e
 
 	return cfg, nil
 }
+
+// hfRopeScalingConfigJSON reads just enough of an HF config.json to recover M-RoPE's frequency-section split -- the safetensors counterpart
+// to a GGUF's "<arch>.rope.dimension_sections" metadata key. Qwen2.5-VL has it as rope_scaling.mrope_section at the top level, newer
+// checkpoints (Qwen 4) in text_config.rope_parameters.
+type hfRopeScalingConfigJSON struct {
+	RopeScaling hfMRoPESection `json:"rope_scaling"`
+	Text        struct {
+		RopeParameters hfMRoPESection `json:"rope_parameters"`
+	} `json:"text_config"`
+}
+
+type hfMRoPESection struct {
+	MRoPESection []int `json:"mrope_section"`
+}
+
+// readMRoPESectionsFromHFConfig returns the frequencies of the T and the H axis from the config.json of a checkpoint directory.
+func readMRoPESectionsFromHFConfig(checkpointDir string) ([2]int, error) {
+	data, err := os.ReadFile(filepath.Join(checkpointDir, "config.json"))
+	if err != nil {
+		return [2]int{}, fmt.Errorf("reading config.json: %w", err)
+	}
+	var hf hfRopeScalingConfigJSON
+	if err := json.Unmarshal(data, &hf); err != nil {
+		return [2]int{}, fmt.Errorf("parsing config.json: %w", err)
+	}
+	for _, sec := range [][]int{hf.RopeScaling.MRoPESection, hf.Text.RopeParameters.MRoPESection} {
+		if len(sec) >= 2 {
+			return [2]int{sec[0], sec[1]}, nil
+		}
+	}
+	return [2]int{}, fmt.Errorf("config.json is missing rope_scaling.mrope_section (M-RoPE frequency-section split)")
+}

@@ -17,6 +17,7 @@ type headPart uint8
 const (
 	headFused  headPart = iota // final norm, LM head, top-k in one program
 	headLogits                 // final norm, LM head (a memory head / grammar acts on the logits next)
+	headCap                    // the bound on the final logits
 	headTopK                   // top-k over the (corrected) logits
 )
 

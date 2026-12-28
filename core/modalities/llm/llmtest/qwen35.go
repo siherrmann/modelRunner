@@ -23,7 +23,7 @@ func WriteTinyQwen35GGUF(t *testing.T, numLayers int, seed int64) string {
 		embDim    = 64
 		nHeads    = 4
 		nKVHeads  = 2
-		headDim   = 16
+		headDim   = 32
 		ffnDim    = 128
 		vocab     = 8
 		convK     = 4

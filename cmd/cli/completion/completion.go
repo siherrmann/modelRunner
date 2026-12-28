@@ -1,5 +1,5 @@
 // Package completion is the completion resource of the command line: create
-// completion runs a language or vision-language model on prompts, bench
+// completion runs a language model on prompts, images and audio, bench
 // completion measures its prefill and decode throughput.
 package completion
 
@@ -57,7 +57,7 @@ func SamplingFlags(f *pflag.FlagSet, s *model.Sampling) {
 
 // SpeculativeFlags registers on f the decode strategy flags into c.
 func SpeculativeFlags(f *pflag.FlagSet, c *model.CompletionSet) {
-	f.StringSliceVar(&c.Speculative, "speculative", nil, "decode strategies: "+strings.Join(model.Speculatives, ", ")+" (default auto: plain decoding)")
+	f.StringSliceVar(&c.Speculative, "speculative", nil, "decode strategies: "+strings.Join(model.Speculatives, ", ")+" (default auto: the draft head of the model if it has one)")
 	f.IntVar(&c.DraftTokens, "draft-tokens", 0, "window width of the brain draft (0: 8)")
 	f.IntVar(&c.JacobiWindow, "jacobi-window", 0, "window width of jacobi decoding (0: 4)")
 }
@@ -91,20 +91,21 @@ func create(c *cli.CLI) cli.Command {
 	return cli.Command{
 		Verb:  cli.Create,
 		Kind:  "completion",
-		Short: "Complete prompts with a language or vision-language model",
-		Long: "Loads a language model (GGUF or safetensors; with --projector a vision-language model) and answers every " +
-			"--prompt, or the prompt --stdin reads, as one batch. --image and --audio attach media to every prompt " +
-			"(vision-language models only). With -o table a single prompt is streamed as it comes. --user reads and " +
+		Short: "Complete prompts, about images and audio too, with a language model",
+		Long: "Loads a language model (GGUF or safetensors) and answers every " +
+			"--prompt, or the prompt --stdin reads, as one batch. --image and --audio attach media to every prompt; " +
+			"the model needs its vision or audio tower for them, next to the model or named by --projector. Without a prompt " +
+			"they are described, read or transcribed, whatever the model is made for. With -o table a single prompt is streamed as it comes. --user reads and " +
 			"extends the endless memory of that user (needs --memory-dir).",
 		Example: cli.Self + " create completion --model ./gemma-4-E4B-it-Q4_K_M.gguf --prompt \"What is the capital of France?\"\n" +
 			cli.Self + " create completion -m ./gemma.gguf --prompt a --prompt b --temperature 0.7 -o json\n" +
-			cli.Self + " create completion -m ./gemma.gguf --projector ./mmproj.gguf --image cat.png --prompt \"What is this?\"",
+			cli.Self + " create completion -m ./gemma.gguf --image cat.png --prompt \"What is this?\"",
 		Flags: func(f *pflag.FlagSet) {
 			cli.ModelFlags(f, &m)
 			cli.CompletionFlags(f, &m)
 			f.StringArrayVarP(&prompts, "prompt", "t", nil, "a prompt; repeat for a batch")
 			f.BoolVar(&stdin, "stdin", false, "read one prompt from standard input")
-			f.StringArrayVar(&images, "image", nil, "an image every prompt is about")
+			f.StringArrayVar(&images, "image", nil, "an image every prompt is about; repeat for several")
 			f.StringVar(&audio, "audio", "", "an audio clip every prompt is about (WAV or MP3)")
 			f.StringVarP(&in.System, "system", "s", "", "the system prompt")
 			f.IntVarP(&itemMaxTokens, "max-tokens", "n", 0, "most tokens to write per prompt (0: 128)")
@@ -121,7 +122,10 @@ func create(c *cli.CLI) cli.Command {
 				prompts = append(prompts, text)
 			}
 			if len(prompts) == 0 {
-				return nil, fmt.Errorf("%w: give a --prompt or --stdin", model.ErrInvalid)
+				if len(images) == 0 && audio == "" {
+					return nil, fmt.Errorf("%w: give a --prompt, --stdin, --image or --audio", model.ErrInvalid)
+				}
+				prompts = []string{""} // the model's own question about its media
 			}
 			api, id, err := c.Load(ctx, &m)
 			if err != nil {

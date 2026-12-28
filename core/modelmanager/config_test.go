@@ -81,6 +81,16 @@ func Test_buildModels(t *testing.T) {
 		_, _, _, err := buildModels(Config{})
 		assert.ErrorContains(t, err, "at least one model")
 	})
+	t.Run("where the kv cache lives and the format of the experts", func(t *testing.T) {
+		models, _, _, err := buildModels(Config{Models: []ModelConfig{{ID: "m", Path: "p.gguf", KVOffload: "ram", WeightQuant: "q4_1"}}})
+		require.NoError(t, err)
+		assert.Equal(t, "ram", models["m"].KVOffload)
+		assert.Equal(t, "q4_1", models["m"].WeightQuant)
+	})
+	t.Run("an unknown kv offload is an error", func(t *testing.T) {
+		_, _, _, err := buildModels(Config{Models: []ModelConfig{{ID: "m", Path: "p.gguf", KVOffload: "tape"}}})
+		assert.ErrorContains(t, err, `model "m"`)
+	})
 }
 
 func TestSamplingConfig(t *testing.T) {

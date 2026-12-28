@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,9 +23,8 @@ func TestPersistentPool_ensure(t *testing.T) {
 		defer g.Driver.DestroyStream(stream)
 		ctx := backend.DriverContext{Driver: g.Driver, Stream: stream}
 
-		var p persistentPool
-		p.name = "test"
-		defer p.release(g.Driver)
+		p := persistentPool{name: "test", mem: deviceKVMemory{}}
+		defer p.release()
 
 		_, err = p.ensure(ctx, g.Engine, 0)
 		assert.Error(t, err, "a non-positive size is a caller bug, not a silent no-op")
@@ -44,10 +42,10 @@ func TestPersistentPool_ensure(t *testing.T) {
 		require.NotNil(t, bigger)
 		assert.Equal(t, int64(8192), p.bytes)
 
-		p.release(g.Driver)
+		p.release()
 		assert.Nil(t, p.buf)
 		assert.Zero(t, p.bytes)
-		p.release(g.Driver)
+		p.release()
 	})
 
 	t.Run("zeroes every byte on the default backend", func(t *testing.T) {
@@ -65,9 +63,8 @@ func TestPersistentPool_ensure(t *testing.T) {
 		const n = 64 << 20
 		sizeBytes := int64(n) * 4
 
-		var p persistentPool
-		p.name = "test"
-		defer p.release(g.Driver)
+		p := persistentPool{name: "test", mem: deviceKVMemory{}}
+		defer p.release()
 
 		buf, err := p.ensure(ctx, g.Engine, sizeBytes)
 		require.NoError(t, err)
@@ -94,9 +91,8 @@ func TestPersistentPool_ensure(t *testing.T) {
 	t.Run("zeroes the whole buffer on the CPU backend", func(t *testing.T) {
 		g, ctx := newCPUCtx(t)
 		const n = 1 << 16
-		var p persistentPool
-		p.name = "test"
-		defer p.release(g.Driver)
+		p := persistentPool{name: "test", mem: deviceKVMemory{}}
+		defer p.release()
 
 		buf, err := p.ensure(ctx, g.Engine, n*4)
 		require.NoError(t, err)
@@ -120,8 +116,8 @@ func TestPersistentPool_ensure(t *testing.T) {
 	t.Run("a pool that zeroes only when fresh keeps its content", func(t *testing.T) {
 		g, ctx := newCPUCtx(t)
 		const n = 1 << 12
-		p := persistentPool{name: "kv", zeroOnlyWhenFresh: true}
-		defer p.release(g.Driver)
+		p := persistentPool{name: "kv", mem: deviceKVMemory{}, zeroOnlyWhenFresh: true}
+		defer p.release()
 
 		buf, err := p.ensure(ctx, g.Engine, n*4)
 		require.NoError(t, err)
@@ -140,9 +136,8 @@ func TestPersistentPool_ensure(t *testing.T) {
 
 	t.Run("growing frees the smaller buffer first", func(t *testing.T) {
 		g, ctx := newCPUCtx(t)
-		var p persistentPool
-		p.name = "grow"
-		defer p.release(g.Driver)
+		p := persistentPool{name: "grow", mem: deviceKVMemory{}}
+		defer p.release()
 		cd := &countingDriver{GPUDriver: g.Driver}
 		cctx := backend.DriverContext{Driver: cd, Stream: ctx.Stream}
 		_, err := p.ensure(cctx, g.Engine, 1024)
@@ -156,7 +151,7 @@ func TestPersistentPool_ensure(t *testing.T) {
 
 	t.Run("an allocation failure is reported", func(t *testing.T) {
 		g, ctx := newCPUCtx(t)
-		p := persistentPool{name: "failing"}
+		p := persistentPool{name: "failing", mem: deviceKVMemory{}}
 		bad := backend.DriverContext{Driver: failingDriver{GPUDriver: g.Driver, failAlloc: true}, Stream: ctx.Stream}
 		buf, err := p.ensure(bad, g.Engine, 1024)
 		require.Error(t, err)
@@ -165,40 +160,21 @@ func TestPersistentPool_ensure(t *testing.T) {
 		assert.Nil(t, p.buf)
 	})
 
-	t.Run("file backing is used or reported", func(t *testing.T) {
+	t.Run("memory that is new and zero is not cleared again", func(t *testing.T) {
 		g, ctx := newCPUCtx(t)
-		p := persistentPool{name: "disk", filePath: filepath.Join(t.TempDir(), "kv.bin")}
-		defer p.release(g.Driver)
-		buf, err := p.ensure(ctx, g.Engine, 1<<20)
-		if err != nil {
-			assert.ErrorContains(t, err, "file backing", "platforms without file backing say so")
-			return
-		}
+		d, _ := pinningDriver(t, g.Driver, nil)
+		p := persistentPool{name: "host", mem: hostKVMemory{}, zeroOnlyWhenFresh: true}
+		defer p.release()
+		buf, err := p.ensure(backend.DriverContext{Driver: d, Stream: ctx.Stream}, g.Engine, 64)
+		require.NoError(t, err)
 		assert.NotNil(t, buf)
-		if p.file == nil {
-			assert.False(t, p.useFile(), "a driver that cannot map files drops back to device memory")
-		}
 	})
 
 	t.Run("a negative size is refused", func(t *testing.T) {
-		var p persistentPool
-		p.name = "neg"
+		p := persistentPool{name: "neg", mem: deviceKVMemory{}}
 		buf, err := p.ensure(backend.DriverContext{}, nil, -5)
 		assert.ErrorContains(t, err, "non-positive size -5")
 		assert.Nil(t, buf)
-	})
-}
-
-func TestPersistentPool_useFile(t *testing.T) {
-	t.Run("nil pool", func(t *testing.T) {
-		var p *persistentPool
-		assert.False(t, p.useFile())
-	})
-	t.Run("no scratch path", func(t *testing.T) {
-		assert.False(t, (&persistentPool{}).useFile())
-	})
-	t.Run("a scratch path", func(t *testing.T) {
-		assert.True(t, (&persistentPool{filePath: "/tmp/kv.bin"}).useFile())
 	})
 }
 
@@ -206,10 +182,10 @@ func TestPersistentPool_release(t *testing.T) {
 	g, ctx := newCPUCtx(t)
 	t.Run("frees the buffer and forgets it", func(t *testing.T) {
 		cd := &countingDriver{GPUDriver: g.Driver}
-		p := persistentPool{name: "r"}
+		p := persistentPool{name: "r", mem: deviceKVMemory{}}
 		_, err := p.ensure(backend.DriverContext{Driver: cd, Stream: ctx.Stream}, g.Engine, 512)
 		require.NoError(t, err)
-		p.release(cd)
+		p.release()
 		assert.Equal(t, 1, cd.frees)
 		assert.Nil(t, p.buf)
 		assert.Zero(t, p.bytes)
@@ -218,19 +194,10 @@ func TestPersistentPool_release(t *testing.T) {
 		cd := &countingDriver{GPUDriver: g.Driver}
 		var p persistentPool
 		assert.NotPanics(t, func() {
-			p.release(cd)
-			p.release(nil)
+			p.release()
+			p.release()
 		})
 		assert.Zero(t, cd.frees)
-	})
-	t.Run("without a driver the buffer is only forgotten", func(t *testing.T) {
-		p := persistentPool{name: "r"}
-		_, err := p.ensure(ctx, g.Engine, 512)
-		require.NoError(t, err)
-		buf := p.buf
-		p.release(nil)
-		assert.Nil(t, p.buf)
-		assert.NoError(t, g.Driver.Free(buf))
 	})
 }
 

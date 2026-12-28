@@ -75,3 +75,19 @@ func smallAdapter(r *rand.Rand, rank int, alpha float64) *adapter.File {
 	f.Tensors["blk.0.attn_q.lora_A"], f.Tensors["blk.0.attn_q.lora_B"] = A, B
 	return f
 }
+
+func TestAdapterRegistry_RoleDir(t *testing.T) {
+	role := adapter.PrincipalRole("user:alice")
+	t.Run("the state directory of the principal", func(t *testing.T) {
+		dir := t.TempDir()
+		reg := &AdapterRegistry{Root: t.TempDir(), PrincipalRoot: func(string) string { return dir }}
+		got, err := reg.RoleDir(role)
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(dir, "adapters", "principal"), got)
+	})
+	t.Run("a principal without a state directory is refused", func(t *testing.T) {
+		reg := &AdapterRegistry{Root: t.TempDir(), PrincipalRoot: func(string) string { return "" }}
+		_, err := reg.RoleDir(role)
+		require.ErrorContains(t, err, "user:alice")
+	})
+}

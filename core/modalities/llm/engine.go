@@ -2,10 +2,8 @@ package llm
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	goruntime "runtime"
 	"runtime/debug"
 	"sync"
@@ -37,7 +35,10 @@ func kvQuantBlkBytes(mode string) int {
 type ModelRunner struct {
 	// MemHead is the memory head (modelrunner/memory/headstore) every decode call of this runner reads when its BatchedExtras name none; nil (the default): the model alone,
 	// byte-identical to a build without a head. Set by `runner text --mem-head-store`.
-	MemHead   backend.MemoryHead
+	MemHead backend.MemoryHead
+	// Sight and Hearing let prompts have images and audio (Row.Images, Row.Audio); nil for a model that cannot see or hear. Close releases them.
+	Sight     Sight
+	Hearing   Hearing
 	Gpuer     *gpuer.Gpuer
 	Reader    *gguf.Reader
 	Resolver  *resolver.Resolver
@@ -51,7 +52,6 @@ type ModelRunner struct {
 	// see ModelRunner.vocabBytes. Zero value is ready to use.
 	vocab           vocabularyCache
 	lmHeadPtr       backend.DevicePtr
-	lmHeadQuantized bool
 	lmHeadQuantType backend.QuantType
 	finalNormPtr    backend.DevicePtr
 	hadamard        *hadamardRuntime // non-nil for Hadamard-folded (Prism ternary) checkpoints
@@ -78,6 +78,7 @@ type ModelRunner struct {
 	actPool      backend.DevicePtr
 	actPoolSize  int
 	packedLayers [][]byte
+	streamed     *streamedLayers
 	// residencyMu guards residencePlan/residentLayers/layerLogicalOffset/
 	// weightChunks/coldStore/packedLayers against concurrent Promote/Evict
 	// calls (see promote.go). GenerateBatched takes a brief RLock once per
@@ -186,6 +187,9 @@ type ModelRunner struct {
 	// diffusion is the decoding loop of a block-diffusion checkpoint, nil for an autoregressive one; set at load.
 	diffusion *blockDiffusion
 
+	// DraftHead drafts with the multi-token-prediction head of the model, if it has one that runs (formats.ModelConfig.DraftLayers) and no other draft is on.
+	DraftHead bool
+	onDraft   func(slot int, pos int32, draft []int32) // sees every draft of the head and the position it starts behind; nil outside of tests
 	// EnableJacobi turns on Jacobi self-speculation (JacobiWindow wide).
 	EnableJacobi bool
 	JacobiWindow int
@@ -216,9 +220,8 @@ type ModelRunner struct {
 	// KVBudgetBytes caps the KV pool. 0 falls back to a fraction of the
 	// configured GPU limit, or DefaultKVBudgetBytes when no limit is set.
 	KVBudgetBytes int64
-	// KVOffloadDisk routes the KV pool through a file-backed mapping. Set at
-	// load; read when the pool is first sized.
-	KVOffloadDisk bool
+	// KVOffload is where the KV cache lives (RunnerOptions.KVOffload).
+	KVOffload core.KVOffload
 	// kvCacheSeqs / prefixKV: prefix caching, see RunnerOptions.KVCacheSeqs.
 	kvCacheSeqs int
 	prefixKV    prefixCache
@@ -270,18 +273,15 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-// TODO: add comment
-func (mr *ModelRunner) initPools() {
-	mr.kvPool.name = "KV"
-	mr.kvPool.zeroOnlyWhenFresh = true
-	mr.kvChunkPool.name = "KV (chunked)"
-	mr.deltaStatePool.name = "DeltaNet state"
-	mr.deltaHistPool.name = "DeltaNet conv history"
-	if mr.KVOffloadDisk {
-		mr.kvPool.filePath = filepath.Join(os.TempDir(), fmt.Sprintf("gpuer-kv-%d.bin", os.Getpid()))
-	}
+// initPools prepares the pools that live as long as the runner: the KV cache in kvMem, the small recurrent state always in device memory.
+func (mr *ModelRunner) initPools(kvMem kvMemory) {
+	mr.kvPool = persistentPool{name: "KV", mem: kvMem, zeroOnlyWhenFresh: true}
+	mr.kvChunkPool = chunkedPool{name: "KV (chunked)", mem: kvMem}
+	mr.deltaStatePool = persistentPool{name: "DeltaNet state", mem: deviceKVMemory{}}
+	mr.deltaHistPool = persistentPool{name: "DeltaNet conv history", mem: deviceKVMemory{}}
 }
 
+// Close frees everything the runner holds.
 func (mr *ModelRunner) Close() error {
 	if mr.closeCancel != nil {
 		mr.closeCancel()
@@ -293,12 +293,22 @@ func (mr *ModelRunner) Close() error {
 	mr.closed = true
 	mr.closeChunkStore()
 	var firstErr error
+	if mr.Sight != nil {
+		firstErr = mr.Sight.Close()
+		mr.Sight = nil
+	}
+	if mr.Hearing != nil {
+		if err := mr.Hearing.Close(); firstErr == nil {
+			firstErr = err
+		}
+		mr.Hearing = nil
+	}
 	if mr.Gpuer != nil && mr.Gpuer.Driver != nil {
 		_ = mr.Gpuer.Driver.SynchronizeDevice()
-		mr.kvPool.release(mr.Gpuer.Driver)
-		mr.kvChunkPool.release(mr.Gpuer.Driver)
-		mr.deltaStatePool.release(mr.Gpuer.Driver)
-		mr.deltaHistPool.release(mr.Gpuer.Driver)
+		mr.kvPool.release()
+		mr.kvChunkPool.release()
+		mr.deltaStatePool.release()
+		mr.deltaHistPool.release()
 	}
 	if mr.lmHeadPtr != nil && mr.Gpuer != nil && mr.Gpuer.Driver != nil {
 		if mr.tokenEmbdPtr != nil && backend.KeyOf(mr.tokenEmbdPtr) == backend.KeyOf(mr.lmHeadPtr) {
@@ -399,6 +409,11 @@ func (mr *ModelRunner) Close() error {
 		}
 		mr.pleEmbedder = nil
 	}
+	mr.packedLayers = nil
+	if mr.streamed != nil {
+		mr.streamed.close()
+		mr.streamed = nil
+	}
 	if mr.Gpuer != nil {
 		if err := mr.Gpuer.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -417,7 +432,6 @@ func (mr *ModelRunner) Close() error {
 		}
 		mr.Reader = nil
 	}
-	mr.packedLayers = nil
 	mr.tokenEmbd = nil
 
 	goruntime.GC()

@@ -94,6 +94,13 @@ func classOf(nodes int) int {
 	return ledgerClasses[len(ledgerClasses)-1]
 }
 
+// knowsPlain reports whether a plain step of n rows was measured, which every draft is compared with.
+func (l *specLedger) knowsPlain(n int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.plain[n] > 0
+}
+
 // allow returns the most draft nodes, up to maxNodes, whose width is not stopped (a width that loses stops every wider one
 // as well, they cost more for the same acceptance); 0 when even the narrowest is stopped.
 func (l *specLedger) allow(maxNodes, bucket int) int {

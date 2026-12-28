@@ -95,7 +95,7 @@ func TestLongContextFlashKV(t *testing.T) {
 		OffloadStorage: core.OFFLOAD_RAM,
 		PinnedRatio:    1.0,
 		KVBudgetBytes:  512 << 20,
-		KVOffloadDisk:  true,
+		KVOffload:      core.KV_OFFLOAD_DISK,
 	})
 	require.NoError(t, err)
 	defer mr.Close()

@@ -28,6 +28,8 @@ type chunkedPool struct {
 	bases   []uint64
 	sizes   []int64
 	name    string
+	mem     kvMemory // where the chunks are allocated
+	free    []func() // give the chunks back
 }
 
 func samePlan(sizesA []int64, basesA []uint64, sizesB []int64, basesB []uint64) bool {
@@ -42,7 +44,7 @@ func samePlan(sizesA []int64, basesA []uint64, sizesB []int64, basesB []uint64) 
 	return true
 }
 
-// TODO: add comment
+// ensure returns chunks that hold regionBytes, no region across two chunks. The same regions reuse the chunks.
 func (p *chunkedPool) ensure(ctx backend.DriverContext, regionBytes []int64) (gkvcache.KVChunks, error) {
 	if len(regionBytes) == 0 {
 		return gkvcache.KVChunks{}, fmt.Errorf("%s chunked pool: no regions", p.name)
@@ -51,45 +53,30 @@ func (p *chunkedPool) ensure(ctx backend.DriverContext, regionBytes []int64) (gk
 	if samePlan(p.sizes, p.bases, chunkSizes, chunkBases) {
 		return gkvcache.KVChunks{Bases: p.bases, Buffers: p.buffers}, nil
 	}
-	for _, b := range p.buffers {
-		if b != nil {
-			_ = ctx.Driver.Free(b)
-		}
-	}
-	buffers := make([]backend.DevicePtr, len(chunkSizes))
+	p.release()
 	for i, sz := range chunkSizes {
-		b, err := ctx.Driver.Alloc(sz)
-		if err != nil || b == nil {
-			for _, ob := range buffers {
-				if ob != nil {
-					_ = ctx.Driver.Free(ob)
-				}
-			}
-			return gkvcache.KVChunks{}, fmt.Errorf("%s chunked pool: alloc chunk %d (%d bytes): %w", p.name, i, sz, err)
+		buf, zeroed, free, err := p.mem.alloc(ctx.Driver, p.name, sz)
+		if err != nil {
+			p.release()
+			return gkvcache.KVChunks{}, fmt.Errorf("%s pool: chunk %d: %w", p.name, i, err)
 		}
-		if err := gengine.ZeroDeviceRange(ctx, b, sz); err != nil {
-			for _, ob := range buffers {
-				if ob != nil {
-					_ = ctx.Driver.Free(ob)
-				}
+		p.buffers, p.free = append(p.buffers, buf), append(p.free, free)
+		if !zeroed {
+			if err := gengine.ZeroDeviceRange(ctx, buf, sz); err != nil {
+				p.release()
+				return gkvcache.KVChunks{}, fmt.Errorf("%s pool: zero chunk %d: %w", p.name, i, err)
 			}
-			return gkvcache.KVChunks{}, fmt.Errorf("%s chunked pool: zero chunk %d: %w", p.name, i, err)
 		}
-		buffers[i] = b
 	}
-	p.buffers, p.sizes, p.bases = buffers, chunkSizes, chunkBases
+	p.sizes, p.bases = chunkSizes, chunkBases
 	return gkvcache.KVChunks{Bases: p.bases, Buffers: p.buffers}, nil
 }
 
-func (p *chunkedPool) release(drv backend.GPUDriver) {
-	if drv != nil {
-		for _, b := range p.buffers {
-			if b != nil {
-				_ = drv.Free(b)
-			}
-		}
+func (p *chunkedPool) release() {
+	for _, free := range p.free {
+		free()
 	}
-	p.buffers, p.bases, p.sizes = nil, nil, nil
+	p.buffers, p.bases, p.sizes, p.free = nil, nil, nil, nil
 }
 
 // TODO: add comment

@@ -68,16 +68,14 @@ func Test_slidingWindowOf(t *testing.T) {
 	})
 }
 
-func TestBuildGemma4ABatchedKernel(t *testing.T) {
+func TestGemma4AStack(t *testing.T) {
 	layouts := gemma4ALayouts()
 
 	t.Run("builds a non-empty program for several batch sizes", func(t *testing.T) {
 		for _, B := range []int{1, 2, 4} {
-			mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 4096, B)
-			res := BuildGemma4ABatchedKernel(
-				gprogram.NewProgramBuilder(), mp, 6, 64, 128, 4, 2, 16,
-				nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS,
-			)
+			mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 0, B)
+			res := emitStack(t, Gemma4AStack(mp, 6, 64, 128, 4, 2, 16,
+				nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil))
 			require.NotNil(t, res, "B=%d", B)
 			prog, err := res.Build()
 			require.NoError(t, err, "B=%d", B)
@@ -86,49 +84,37 @@ func TestBuildGemma4ABatchedKernel(t *testing.T) {
 	})
 
 	t.Run("zero layers append nothing", func(t *testing.T) {
-		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 4096, 1)
-		res := BuildGemma4ABatchedKernel(
-			gprogram.NewProgramBuilder(), mp, 0, 64, 128, 4, 2, 16,
-			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS,
-		)
+		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 0, 1)
+		res := emitStack(t, Gemma4AStack(mp, 0, 64, 128, 4, 2, 16,
+			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil))
 		prog, err := res.Build()
 		require.NoError(t, err)
 		assert.Equal(t, 0, prog.Len())
 	})
 
 	t.Run("per-layer dimension overrides still build", func(t *testing.T) {
-		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 4096, 1)
+		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 0, 1)
 		inter := []uint32{128, 128, 128, 128, 128, 128}
 		heads := []uint32{4, 4, 4, 4, 4, 4}
 		kvHeads := []uint32{2, 2, 2, 2, 2, 2}
-		res := BuildGemma4ABatchedKernel(
-			gprogram.NewProgramBuilder(), mp, 6, 64, 128, 4, 2, 16,
-			inter, heads, kvHeads, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS,
-		)
+		res := emitStack(t, Gemma4AStack(mp, 6, 64, 128, 4, 2, 16,
+			inter, heads, kvHeads, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil))
 		prog, err := res.Build()
 		require.NoError(t, err)
 		assert.Greater(t, prog.Len(), 0)
 	})
-}
-
-func TestBuildGemma4ALayered(t *testing.T) {
-	layouts := gemma4ALayouts()
 
 	t.Run("layered split sums to the fused program for several batch sizes", func(t *testing.T) {
 		for _, B := range []int{1, 2, 4} {
-			mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 4096, B)
+			mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 0, B)
 
-			fused := BuildGemma4ABatchedKernel(
-				gprogram.NewProgramBuilder(), mp, 6, 64, 128, 4, 2, 16,
-				nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS,
-			)
+			fused := emitStack(t, Gemma4AStack(mp, 6, 64, 128, 4, 2, 16,
+				nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil))
 			fusedProg, ferr := fused.Build()
 			require.NoError(t, ferr, "B=%d", B)
 
-			layered, lerr := BuildGemma4ALayered(
-				mp, 6, 64, 128, 4, 2, 16,
-				nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil,
-			)
+			layered, lerr := Gemma4AStack(mp, 6, 64, 128, 4, 2, 16,
+				nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil).Layered()
 			require.NoError(t, lerr, "B=%d", B)
 
 			assert.Nil(t, layered.Pre, "B=%d", B)
@@ -145,32 +131,26 @@ func TestBuildGemma4ALayered(t *testing.T) {
 	})
 
 	t.Run("zero layers yield an empty non-nil Layers slice", func(t *testing.T) {
-		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 4096, 1)
-		layered, err := BuildGemma4ALayered(
-			mp, 0, 64, 128, 4, 2, 16,
-			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil,
-		)
+		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 0, 1)
+		layered, err := Gemma4AStack(mp, 0, 64, 128, 4, 2, 16,
+			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil).Layered()
 		require.NoError(t, err)
 		assert.NotNil(t, layered.Layers)
 		assert.Empty(t, layered.Layers)
 	})
 
 	t.Run("pinned rows route only their layer's FFN through the pinned split", func(t *testing.T) {
-		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 4096, 1)
-		layered, err := BuildGemma4ALayered(
-			mp, 3, 64, 128, 4, 2, 16,
-			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, testPinned,
-		)
+		mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 0, 1)
+		layered, err := Gemma4AStack(mp, 3, 64, 128, 4, 2, 16,
+			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, testPinned).Layered()
 		require.NoError(t, err)
 		assert.Equal(t, []int{0, 3, 0}, pinnedSplitOps(layered))
 	})
-}
 
-func Test_gemma4ALayerBuilder(t *testing.T) {
-	mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 4096, 1)
+	mp := gengine.CreateActivationMemoryPlan(64, 128, 4, 2, 16, 0, 1)
 	mk := func(ls []gkvcache.TransformerWeightsLayout) func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder {
-		return gemma4ALayerBuilder(mp, 6, 64, 128, 4, 2, 16,
-			nil, nil, nil, nil, ls, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil)
+		return Gemma4AStack(mp, 6, 64, 128, 4, 2, 16,
+			nil, nil, nil, nil, ls, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil).Layer
 	}
 	buildLen := func(t *testing.T, fn func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder, l int) int {
 		t.Helper()
@@ -210,8 +190,8 @@ func Test_gemma4ALayerBuilder(t *testing.T) {
 		for i := range ls {
 			ls[i].HeadDim = 0
 		}
-		fn := gemma4ALayerBuilder(mp, 6, 64, 128, 4, 2, 16,
-			[]uint32{128}, []uint32{4}, []uint32{2}, []uint32{16}, ls, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil)
+		fn := Gemma4AStack(mp, 6, 64, 128, 4, 2, 16,
+			[]uint32{128}, []uint32{4}, []uint32{2}, []uint32{16}, ls, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil).Layer
 		assert.Greater(t, buildLen(t, fn, 0), 0)
 	})
 

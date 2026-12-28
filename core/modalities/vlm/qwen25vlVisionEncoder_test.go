@@ -335,3 +335,29 @@ func TestQwen25VLVisionEncoder_Forward(t *testing.T) {
 		assert.False(t, allSame, "merged tokens must not all be identical")
 	})
 }
+
+func TestQwen25VLVisionEncoder_Encode(t *testing.T) {
+	env := newCPUEnv(t)
+	enc, w := newTinyQwenEncoder(t, env)
+	img := &mediaimage.PatchedImage{Patches: detVals(16*w.PatchDim, 77), PatchDim: w.PatchDim, GridT: 1, GridH: 4, GridW: 4, MergeSize: 2}
+	t.Run("puts the patches into window order for the tower", func(t *testing.T) {
+		out, err := enc.Encode(img)
+		require.NoError(t, err)
+		defer env.G.Driver.Free(out)
+		want, err := enc.Forward(tinyQwenInput(t, enc.Config, w.PatchDim))
+		require.NoError(t, err)
+		defer env.G.Driver.Free(want)
+		n := 4 * enc.Config.OutHiddenDim
+		assert.Equal(t, downloadF32(t, env.G.Driver, want, n), downloadF32(t, env.G.Driver, out, n))
+	})
+	t.Run("an image without patches is an error", func(t *testing.T) {
+		_, err := enc.Encode(&mediaimage.PatchedImage{PatchDim: w.PatchDim, MergeSize: 2})
+		assert.Error(t, err)
+	})
+	t.Run("fewer patches than the grid has is an error", func(t *testing.T) {
+		short := *img
+		short.Patches = img.Patches[:w.PatchDim]
+		_, err := enc.Encode(&short)
+		assert.Error(t, err)
+	})
+}

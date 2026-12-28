@@ -2,6 +2,7 @@ package llm
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,7 +33,8 @@ import (
 var LoRARoles = []string{
 	"attn_q", "attn_k", "attn_v", "attn_output",
 	"ffn_gate", "ffn_up", "ffn_down",
-	"attn_qkv", "attn_gate", "ssm_out",
+	"attn_qkv", "attn_gate", "attn_qkv_gate", "ssm_out",
+	"ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp",
 }
 
 // loraSlotAlign keeps every matrix of the pool 256-byte aligned.
@@ -42,7 +44,7 @@ const loraSlotAlign = 64
 // returns the pool size in floats and the widest projection output (which sizes the delta
 // scratch). Projections that do not exist in the checkpoint (shared-KV layers still have K/V
 // tensors in the file; the delta-net layers have no attn_q) simply get no slot.
-func planLoRA(ext formats.LayerWeightExtractor, layouts []gkvcache.TransformerWeightsLayout, rank int, targets []string, minLayer int) (poolFloats uint64, maxOut int, err error) {
+func planLoRA(ext formats.LayerWeightExtractor, cfg formats.ModelConfig, layouts []gkvcache.TransformerWeightsLayout, rank int, targets []string, minLayer int) (poolFloats uint64, maxOut int, err error) {
 	if rank <= 0 {
 		return 0, 0, nil
 	}
@@ -61,11 +63,10 @@ func planLoRA(ext formats.LayerWeightExtractor, layouts []gkvcache.TransformerWe
 			if !roleTargeted(role, targets) {
 				continue
 			}
-			ti, ok := ext.GetTensorInfo(fmt.Sprintf("blk.%d.%s.weight", i, role))
-			if !ok || len(ti.Dims) != 2 {
+			in, out, ok := adaptedShape(ext, cfg, i, role)
+			if !ok {
 				continue
 			}
-			in, out := int(ti.Dims[0]), int(ti.Dims[1])
 			slots[role] = gkvcache.LoRASlot{AOff: alloc(rank * in), BOff: alloc(out * rank), In: in, Out: out}
 			if out > maxOut {
 				maxOut = out
@@ -78,6 +79,51 @@ func planLoRA(ext formats.LayerWeightExtractor, layouts []gkvcache.TransformerWe
 		return 0, 0, fmt.Errorf("lora: none of the %d layers has an adaptable projection tensor (blk.N.attn_q.weight, ...)", len(layouts))
 	}
 	return poolFloats, maxOut, nil
+}
+
+// qwen4AdaptedTensors are the LoRARoles of Qwen 4 by the names of its checkpoint.
+var qwen4AdaptedTensors = map[string]string{
+	"attn_q": "self_attn.q_proj.weight", "attn_k": "self_attn.k_proj.weight", "attn_v": "self_attn.v_proj.weight", "attn_output": "self_attn.o_proj.weight",
+	"attn_qkv": "linear_attn.in_proj_qkv.weight", "attn_gate": "linear_attn.in_proj_z.weight", "ssm_out": "linear_attn.out_proj.weight",
+	"ffn_gate_shexp": "mlp.shared_expert.gate_proj.weight", "ffn_up_shexp": "mlp.shared_expert.up_proj.weight", "ffn_down_shexp": "mlp.shared_expert.down_proj.weight",
+}
+
+// adaptedShape is the input and output width of a projection of layer l, ok=false when the layer has none of that role.
+func adaptedShape(ext formats.LayerWeightExtractor, cfg formats.ModelConfig, l int, role string) (in, out int, ok bool) {
+	name := fmt.Sprintf("blk.%d.%s.weight", l, role)
+	if cfg.Qwen4 != nil {
+		name = qwen4LayerName(l, qwen4AdaptedTensors[role])
+	}
+	t, ok := ext.GetTensorInfo(name)
+	if !ok || len(t.Dims) != 2 {
+		return 0, 0, false
+	}
+	if cfg.Qwen4 != nil { // [out, in], as Hugging Face counts
+		return int(t.Dims[1]), int(t.Dims[0]), true
+	}
+	return int(t.Dims[0]), int(t.Dims[1]), true
+}
+
+// inStoredOrder brings an adapter's A [rank, in] and B [out, rank] into the order the projection's weight is packed in: Qwen 4 stores its value
+// heads reordered (qwen4Layout.go). The arguments are not changed.
+func inStoredOrder(cfg formats.ModelConfig, role string, rank int, a, b []float32) (storedA, storedB []float32) {
+	nk, hd := int(cfg.SSMGroupCount), int(cfg.SSMStateSize)
+	if cfg.Qwen4 == nil || nk == 0 || cfg.SSMTimeStepRank == cfg.SSMGroupCount {
+		return a, b
+	}
+	rep := int(cfg.SSMTimeStepRank) / nk
+	switch role {
+	case "attn_qkv":
+		b = slices.Clone(b)
+		qwen4PermuteHeadRows(b, rank, hd, 2*nk*hd, nk, rep)
+	case "attn_gate":
+		b = slices.Clone(b)
+		qwen4PermuteHeadRows(b, rank, hd, 0, nk, rep)
+	case "ssm_out":
+		a = slices.Clone(a)
+		qwen4PermuteHeadCols(a, rank, nk*rep*hd, hd, nk, rep)
+	}
+	return a, b
 }
 
 // loraInstalled remembers which B regions hold non-zero data, so the next install clears them.
@@ -136,6 +182,7 @@ func (mr *ModelRunner) SetAdapter(f *adapter.File, id string) error {
 		slot gkvcache.LoRASlot
 		a, b []float32
 	}
+	cfg := mr.Extractor.GetModelConfig()
 	var installs []install
 	for _, p := range pairs {
 		layer, role, ok := parseLoRABase(p.Base)
@@ -149,7 +196,8 @@ func (mr *ModelRunner) SetAdapter(f *adapter.File, id string) error {
 		if p.A.Shape[1] != slot.In || p.B.Shape[0] != slot.Out {
 			return fmt.Errorf("lora: %s is [%d in, %d out] in the adapter but [%d in, %d out] in the model", p.Base, p.A.Shape[1], p.B.Shape[0], slot.In, slot.Out)
 		}
-		installs = append(installs, install{slot, p.A.Data, p.B.Data})
+		a, b := inStoredOrder(cfg, role, mr.loraRank, p.A.Data, p.B.Data)
+		installs = append(installs, install{slot, a, b})
 	}
 	if len(installs) == 0 {
 		return fmt.Errorf("lora: adapter %q contains no tensors", id)

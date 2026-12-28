@@ -4,13 +4,18 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
+	gmocks "github.com/siherrmann/gpuer/backend/mocks"
 	"github.com/siherrmann/modelrunner/core/formats"
 	fmocks "github.com/siherrmann/modelrunner/core/formats/mocks"
 	"github.com/siherrmann/modelrunner/core/media/text"
@@ -277,4 +282,222 @@ func attnTestText(t *testing.T) string {
 	src, err := os.ReadFile(filepath.Join("..", "..", "..", "README.md"))
 	require.NoError(t, err)
 	return string(src)
+}
+
+// cpuDriver is the driver of the CPU platform.
+func cpuDriver(t *testing.T) backend.GPUDriver {
+	t.Helper()
+	g, err := gpuer.New(gpuer.PLATFORM_CPU)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = g.Close() })
+	return g.Driver
+}
+
+// pinningDriver is a device with memory of its own: host memory for it is pinned by the driver, and err fails that. The memory is d's.
+func pinningDriver(t *testing.T, d backend.GPUDriver, err error) (backend.GPUDriver, *gmocks.MockPinnedAllocator) {
+	t.Helper()
+	pinned := gmocks.NewMockPinnedAllocator(t)
+	pinned.EXPECT().AllocPinned(mock.Anything).RunAndReturn(func(n int64) ([]byte, backend.DevicePtr, error) {
+		if err != nil {
+			return nil, nil, err
+		}
+		p, err := d.Alloc(n)
+		require.NoError(t, err)
+		return p.(interface{ Bytes() []byte }).Bytes()[:n], p, nil
+	}).Maybe()
+	pinned.EXPECT().FreePinned(mock.Anything).Return(nil).Maybe()
+	return struct {
+		backend.GPUDriver
+		backend.PinnedAllocator
+	}{d, pinned}, pinned
+}
+
+// writeTinyGemma4GGUF writes a random-weight Gemma 4 E checkpoint of twelve layers -- two rounds of five sliding-window ones and a global one, per-layer
+// embeddings and all norms -- with the head widths of the real models.
+func writeTinyGemma4GGUF(t *testing.T, seed int64) string {
+	t.Helper()
+	const layers, emb, ffn, ple, vocab = 12, 64, 128, 32, 8
+	meta := map[string]any{
+		"general.architecture": "gemma4", "gemma4.context_length": uint32(512), "gemma4.embedding_length": uint32(emb), "gemma4.block_count": uint32(layers),
+		"gemma4.attention.head_count": uint32(1), "gemma4.attention.head_count_kv": uint32(1), "gemma4.attention.key_length": uint32(512),
+		"gemma4.attention.key_length_swa": uint32(256), "gemma4.attention.sliding_window": uint32(64),
+		"gemma4.feed_forward_length": uint32(ffn), "gemma4.embedding_length_per_layer_input": uint32(ple), "gemma4.attention.layer_norm_rms_epsilon": float32(1e-6),
+		"tokenizer.ggml.tokens": []string{"<unk>", "<s>", "</s>", "a", "b", "c", "d", "e"}, "tokenizer.ggml.scores": make([]float32, vocab), "tokenizer.ggml.model": "gemma",
+		"general.alignment": uint64(32),
+	}
+	rng := rand.New(rand.NewSource(seed))
+	var tensors []ncTensor
+	add := func(name string, scale, offset float64, dims ...uint64) {
+		n := uint64(1)
+		for _, d := range dims {
+			n *= d
+		}
+		b := make([]byte, n*4)
+		for i := range n {
+			binary.LittleEndian.PutUint32(b[i*4:], math.Float32bits(float32(rng.NormFloat64()*scale+offset)))
+		}
+		tensors = append(tensors, ncTensor{name, dims, 0, b})
+	}
+	add("token_embd.weight", 0.15, 0, emb, vocab)
+	add("output_norm.weight", 0.1, 1, emb)
+	add("per_layer_token_embd.weight", 0.15, 0, ple*layers, vocab)
+	add("per_layer_model_proj.weight", 0.15, 0, emb, ple*layers)
+	add("per_layer_proj_norm.weight", 0.1, 1, ple)
+	for l := range layers {
+		p, hd := fmt.Sprintf("blk.%d.", l), uint64(256)
+		if l%6 == 5 {
+			hd = 512
+		}
+		for _, norm := range []string{"attn_norm", "post_attention_norm", "ffn_norm", "post_ffw_norm", "post_norm"} {
+			add(p+norm+".weight", 0.1, 1, emb)
+		}
+		add(p+"attn_q_norm.weight", 0.1, 1, hd)
+		add(p+"attn_k_norm.weight", 0.1, 1, hd)
+		add(p+"attn_q.weight", 0.1, 0, emb, hd)
+		add(p+"attn_k.weight", 0.1, 0, emb, hd)
+		add(p+"attn_v.weight", 0.1, 0, emb, hd)
+		add(p+"attn_output.weight", 0.1, 0, hd, emb)
+		add(p+"ffn_gate.weight", 0.15, 0, emb, ffn)
+		add(p+"ffn_up.weight", 0.15, 0, emb, ffn)
+		add(p+"ffn_down.weight", 0.15, 0, ffn, emb)
+		add(p+"inp_gate.weight", 0.15, 0, emb, ple)
+		add(p+"proj.weight", 0.15, 0, ple, emb)
+	}
+	path := filepath.Join(t.TempDir(), "tiny-gemma4.gguf")
+	require.NoError(t, os.WriteFile(path, createTestGGUF(t, meta, tensors), 0o644))
+	return path
+}
+
+// expertConfig is a model of a dense and two routed layers with experts experts of ff rows of hidden values.
+func expertConfig(experts, hidden, ff int) formats.ModelConfig {
+	return formats.ModelConfig{BlockCount: 3, EmbeddingDim: uint32(hidden), RoutedExperts: uint32(experts), RoutedExpertsUsed: 2, RoutedExpertFF: uint32(ff),
+		LayerIsMoE: []bool{false, true, true}}
+}
+
+// expertTensor is a stack of experts matrices of rows x width in a format of expertEncoders, or fp32 (typ 0). Every matrix has values of its own.
+func expertTensor(t *testing.T, name string, typ uint32, width, rows, experts int) formats.TensorInfo {
+	t.Helper()
+	values := make([]float32, width*rows*experts)
+	for i := range values {
+		values[i] = float32((i*7+i/(width*rows)*13+len(name))%64)/32 - 1
+	}
+	data := sliceAsBytes(values)
+	if typ != 0 {
+		elems, bytes, ok := backend.MoEBlock(expertQuants[typ])
+		require.True(t, ok)
+		data = make([]byte, len(values)/elems*bytes)
+		require.NoError(t, encodeWeights(values, typ, data))
+	}
+	return formats.TensorInfo{Name: name, Type: typ, Dims: []uint64{uint64(width), uint64(rows), uint64(experts)}, Data: data, SizeInBytes: uint64(len(data))}
+}
+
+// stackedExperts is a checkpoint in memory for expertConfig with a stack per matrix, gate and up of type gateUp.
+func stackedExperts(t *testing.T, cfg formats.ModelConfig, gateUp, down uint32) formats.LayerWeightExtractor {
+	t.Helper()
+	tensors := map[string]formats.TensorInfo{}
+	E, H, F := int(cfg.RoutedExperts), int(cfg.EmbeddingDim), int(cfg.RoutedExpertFF)
+	for l, routed := range cfg.LayerIsMoE {
+		if !routed {
+			continue
+		}
+		for role, c := range map[string]struct {
+			typ         uint32
+			width, rows int
+		}{"gate": {gateUp, H, F}, "up": {gateUp, H, F}, "down": {down, F, H}} {
+			name := fmt.Sprintf("blk.%d.ffn_%s_exps.weight", l, role)
+			tensors[name] = expertTensor(t, name, c.typ, c.width, c.rows, E)
+		}
+	}
+	return extractorMock(t, cfg, tensors)
+}
+
+// testExpertStore loads experts with room for memory, converted by quant.
+func testExpertStore(t *testing.T, driver backend.GPUDriver, ex formats.LayerWeightExtractor, cfg formats.ModelConfig, memory expertMemory, options ExpertOptions, quant weightQuant) *expertStore {
+	t.Helper()
+	s, err := newExpertStore(driver, ex, cfg, expertLoad{Options: options, Quant: quant, Memory: memory})
+	require.NoError(t, err)
+	t.Cleanup(s.close)
+	return s
+}
+
+// splitStore is a store of 8 experts per layer with 3 in VRAM, 3 in host memory and 2 in the file.
+func splitStore(t *testing.T) *expertStore {
+	t.Helper()
+	cfg := expertConfig(8, 32, 32)
+	unit := int64(3 * 32 * 20)
+	s := testExpertStore(t, cpuDriver(t), stackedExperts(t, cfg, 3, 3), cfg, expertMemory{vram: 3 * 2 * unit, host: 4*2*unit + 2*unit}, ExpertOptions{}, quantOf(t, "native"))
+	require.Equal(t, 3, s.places[1].hot)
+	require.Equal(t, 3, s.places[1].warm)
+	return s
+}
+
+// wantUnit is the unit of an expert as the source of s stores it, converted to the formats that s keeps.
+func wantUnit(t *testing.T, s *expertStore, source expertSource, l, e int) []byte {
+	t.Helper()
+	var unit []byte
+	for i, p := range s.stored[l].parts {
+		stored := make([]byte, p.size)
+		require.NoError(t, source.load(0, l, i, e, stored))
+		_, size := s.geometry[l].matrices(p.first, p.count)
+		kept := make([]byte, size)
+		require.NoError(t, convertWeights(p.typ, stored, s.geometry[l].typeOf(p.first), kept, s.stored[l].values(p)))
+		unit = append(unit, kept...)
+	}
+	return unit
+}
+
+// tableUnit reads the unit that the device's table names for an expert, as the kernels do. ok is false without an address.
+func tableUnit(t *testing.T, s *expertStore, l, e int) (unit []byte, ok bool) {
+	t.Helper()
+	table := make([]uint64, s.layers*s.experts)
+	require.NoError(t, s.driver.MemcpyD2H(sliceAsBytes(table), s.table))
+	at := table[l*s.experts+e]
+	if at == 0 {
+		return nil, false
+	}
+	return unsafe.Slice(*(**byte)(unsafe.Pointer(&at)), s.geometry[l].unitBytes()), true
+}
+
+// useExperts counts n uses of experts of a layer on the device, as the router does.
+func useExperts(t *testing.T, s *expertStore, layer int, n uint32, experts ...int) {
+	t.Helper()
+	counts := make([]uint32, s.layers*s.experts)
+	require.NoError(t, s.driver.MemcpyD2H(sliceAsBytes(counts), s.usage))
+	for _, e := range experts {
+		counts[layer*s.experts+e] += n
+	}
+	require.NoError(t, s.driver.MemcpyH2D(s.usage, sliceAsBytes(counts)))
+}
+
+// failingSource is a source whose single experts cannot be read, failingBatch one whose layers cannot.
+type (
+	failingSource struct{ expertSource }
+	failingBatch  struct{ expertSource }
+)
+
+func (failingSource) load(_, _, _, _ int, _ []byte) error { return errors.New("boom") }
+
+func (failingBatch) batch(_, _, _, _ int, _ *[]byte) ([]byte, error) { return nil, errors.New("boom") }
+
+// benchExperts is a checkpoint of Q8_0 experts that are all zero.
+type benchExperts struct{ cfg formats.ModelConfig }
+
+func (c benchExperts) GetModelConfig() formats.ModelConfig              { return c.cfg }
+func (benchExperts) ExtractLayerWeights(int) (map[string][]byte, error) { return nil, nil }
+func (benchExperts) GetNonLayerWeights() (map[string][]byte, error)     { return nil, nil }
+func (c benchExperts) GetTensorInfo(name string) (formats.TensorInfo, bool) {
+	if !strings.HasSuffix(name, "_exps.weight") || strings.Contains(name, "gate_up") {
+		return formats.TensorInfo{}, false
+	}
+	E, H, F := uint64(c.cfg.RoutedExperts), uint64(c.cfg.EmbeddingDim), uint64(c.cfg.RoutedExpertFF)
+	n := E * H * F / 32 * 34
+	return formats.TensorInfo{Name: name, Type: 8, Dims: []uint64{H, F, E}, Data: make([]byte, n), SizeInBytes: n}, true
+}
+
+// quantOf is parseWeightQuant of a known name.
+func quantOf(t testing.TB, name string) weightQuant {
+	t.Helper()
+	q, err := parseWeightQuant(name)
+	require.NoError(t, err)
+	return q
 }

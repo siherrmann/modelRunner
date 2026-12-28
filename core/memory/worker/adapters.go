@@ -19,7 +19,7 @@ import (
 type AdapterRegistry struct {
 	Root string
 	// PrincipalRoot returns the directory that holds a principal's adapters (default <Root>/principals/<hash>). The Brain points it into the
-	// principal's state directory (scope.Manager.PrincipalDir) so that deleting the principal deletes its adapters.
+	// principal's state directory (scope.Manager.PrincipalDir) so that deleting the principal deletes its adapters. "" refuses the principal.
 	PrincipalRoot func(pid string) string
 }
 
@@ -35,7 +35,11 @@ func (r *AdapterRegistry) RoleDir(role string) (string, error) {
 	}
 	if pid, ok := adapter.RolePrincipal(role); ok {
 		if r.PrincipalRoot != nil {
-			return filepath.Join(r.PrincipalRoot(pid), "adapters", "principal"), nil
+			root := r.PrincipalRoot(pid)
+			if root == "" {
+				return "", fmt.Errorf("adapters: principal %q has no state directory", pid)
+			}
+			return filepath.Join(root, "adapters", "principal"), nil
 		}
 		return filepath.Join(r.Root, "principals", unsafeName.ReplaceAllString(Hash16(pid), "_"), "adapters", "principal"), nil
 	}

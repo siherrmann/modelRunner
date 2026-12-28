@@ -3,7 +3,9 @@ package store
 import (
 	"fmt"
 	"math/rand"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -129,4 +131,23 @@ func TestTitleBookRandomized(t *testing.T) {
 	if f := t2.files[gm.File("titles.jsonl")]; len(f.runs) >= len(want)/4 {
 		t.Fatalf("%d runs for %d blocks: the index is not compact", len(f.runs), len(want))
 	}
+}
+
+func TestTitleFile_read(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "titles.jsonl")
+	long := strings.Repeat("x", 20000)
+	require.NoError(t, os.WriteFile(path, []byte(fmt.Sprintf("{\"r\":1,\"t\":%q}\n{\"r\":2,\"t\":\"two\"}\n{\"r\":3,\"t\":%q}", long, long)), 0o644))
+	f := &titleFile{path: path}
+	f.scan()
+	t.Run("lines longer than the read buffer", func(t *testing.T) {
+		for i, want := range []string{long, "two", long} {
+			r, ok := f.read(uint64(i + 1))
+			require.True(t, ok, "ref %d", i+1)
+			require.Equal(t, want, r.Title)
+		}
+	})
+	t.Run("an unknown ref", func(t *testing.T) {
+		_, ok := f.read(4)
+		require.False(t, ok)
+	})
 }

@@ -79,6 +79,10 @@ func TestSafetensorsExtractor_GetModelConfig(t *testing.T) {
 		assert.Equal(t, uint32(64), cfg.EmbeddingDim)
 		assert.Equal(t, uint32(3), cfg.BlockCount)
 	})
+	t.Run("Qwen2.5-VL has the architecture name of its GGUF", func(t *testing.T) {
+		ext := extractorWithConfig(t, `{"model_type":"qwen2_5_vl","hidden_size":64,"num_hidden_layers":3}`, llamaTensors())
+		assert.Equal(t, "qwen2vl", ext.GetModelConfig().Architecture)
+	})
 }
 
 func TestSafetensorsExtractor_GetMappedTensors(t *testing.T) {

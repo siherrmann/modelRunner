@@ -1,6 +1,7 @@
 package vlm
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/siherrmann/gpuer"
@@ -11,7 +12,6 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
 	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
-	"github.com/siherrmann/modelrunner/model"
 )
 
 func TestNewGemma4VisionEncoder(t *testing.T) {
@@ -134,16 +134,18 @@ func TestGemma4VisionEncoder_EncodeRaw(t *testing.T) {
 		stream, err := base.Gpuer.Driver.CreateStream()
 		require.NoError(t, err)
 		defer base.Gpuer.Driver.DestroyStream(stream)
-		adapter, err := NewGemma4MultimodalAdapter(base.Gpuer.Driver, base.Gpuer.Engine, stream, provider, model.PresetGemma4E4B())
+		spec, err := Gemma4VisionSpecFromConfigJSON(filepath.Join(filepath.Dir(GEMMA_4_VISION_CHECKPOINT_PATH), "config.json"))
 		require.NoError(t, err)
-		defer adapter.Close()
+		enc, err := NewGemma4VisionEncoder(base.Gpuer.Driver, base.Gpuer.Engine, stream, provider, spec)
+		require.NoError(t, err)
+		defer enc.Close()
 		img, err := mediaimage.LoadImage(imgPath)
 		require.NoError(t, err)
-		p, xp, yp, gH, gW := gemma4Patchify(img, adapter.Encoder.PatchSize, adapter.Encoder.MaxSoftTokens, adapter.Encoder.PoolingKernelSize)
-		gctx := adapter.Encoder.gpuCtx(stream)
-		dRaw, numTokens, err := adapter.Encoder.EncodeRaw(gctx, p, xp, yp, gH, gW)
+		p, xp, yp, gH, gW := gemma4Patchify(img, enc.PatchSize, enc.MaxSoftTokens, enc.PoolingKernelSize)
+		gctx := enc.gpuCtx(stream)
+		dRaw, numTokens, err := enc.EncodeRaw(gctx, p, xp, yp, gH, gW)
 		require.NoError(t, err)
-		dProjected, err := adapter.Encoder.Project(gctx, dRaw, numTokens)
+		dProjected, err := enc.Project(gctx, dRaw, numTokens)
 		require.NoError(t, err)
 		base.Gpuer.Driver.Free(dProjected)
 	})

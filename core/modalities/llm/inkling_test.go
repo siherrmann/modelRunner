@@ -54,14 +54,14 @@ const (
 // reference in this file stays the exact oracle for whatever shape is set.
 var (
 	ikBlock  = 2
-	ikLayers = 6
+	ikLayers = 10
 	ikStart  = 2
-	ikEnd    = 4
+	ikEnd    = 6
 	ikE      = 8
 	ikTopK   = 2
 )
 
-var ikSWA = []bool{true, false, true, false, true, false}
+var ikSWA = []bool{true, false, true, false, true, false, true, false, true, false}
 
 // ikPasses is the loop-core pass count of the toy checkpoint. It is a var, not a const, because at two passes only
 // pass 1 is ever a "later" pass and it reads the prelude's own bank; the real checkpoints run three, where pass 2 is

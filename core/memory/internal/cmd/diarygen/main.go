@@ -40,8 +40,13 @@ func main() {
 		}
 		w.Flush()
 		f.Close()
-		qb, _ := json.MarshalIndent(c.Questions, "", " ")
-		os.WriteFile(filepath.Join(*out, "questions.json"), qb, 0o644)
+		qb, err := json.MarshalIndent(c.Questions, "", " ")
+		if err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(*out, "questions.json"), qb, 0o644); err != nil {
+			panic(err)
+		}
 		fmt.Printf("%d entries, %d questions -> %s\n", len(c.Entries), len(c.Questions), *out)
 	case "score":
 		f, err := os.Open(*ans)

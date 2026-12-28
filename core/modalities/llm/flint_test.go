@@ -34,14 +34,14 @@ const (
 	tfExpI    = 32
 	tfSharedI = 32
 	tfDenseI  = 64
-	tfLayers  = 4
+	tfLayers  = 8
 	tfVocab   = 32
 )
 
 var (
-	tfWindow = 6                                // sliding window of the toy checkpoint (a var: tree-verification tests need >= 64)
-	tfRoPE   = []bool{false, true, true, false} // false = NoPE layer
-	tfSWA    = []bool{false, true, true, false}
+	tfWindow = 6                                                          // sliding window of the toy checkpoint (a var: tree-verification tests need >= 64)
+	tfRoPE   = []bool{false, true, true, false, false, true, true, false} // false = NoPE layer
+	tfSWA    = []bool{false, true, true, false, false, true, true, false}
 )
 
 type tfQ4 struct {
@@ -262,6 +262,7 @@ func writeTinyFlintGGUF(t *testing.T, seed int64) (string, *tfModel) {
 		"tokenizer.ggml.model":                    "llama",
 		"tokenizer.ggml.eos_token_id":             uint32(100),
 		"tokenizer.ggml.bos_token_id":             uint32(0),
+		"tokenizer.ggml.add_bos_token":            false,
 		"tokenizer.ggml.eog_token_ids":            []uint32{100},
 		"general.alignment":                       uint64(32),
 	}
@@ -486,6 +487,15 @@ func tfSupportedPlatforms(t *testing.T) []gpuer.Platform {
 	return []gpuer.Platform{gpuer.PLATFORM_CPU}
 }
 
+// tfExpertPlaces puts the experts of the tiny checkpoint (16 per layer) to every combination of places.
+var tfExpertPlaces = map[string]ExpertOptions{
+	"by_the_rule": {},
+	"hot":         {VRAMBytes: 1 << 30},
+	"hot_warm":    {VRAMBytes: 60 << 10},
+	"cold":        {VRAMBytes: -1, HostBytes: 130 << 10},
+	"all_places":  {VRAMBytes: 60 << 10, HostBytes: 100 << 10},
+}
+
 // TestFlintTinyMatchesReference: the engine's greedy continuation equals the float64 reference on every platform.
 func TestFlintTinyMatchesReference(t *testing.T) {
 	path, model := writeTinyFlintGGUF(t, 5)
@@ -497,10 +507,9 @@ func TestFlintTinyMatchesReference(t *testing.T) {
 	}
 	for _, plat := range tfSupportedPlatforms(t) {
 		for _, kv := range []string{"fp32", "q8_0"} {
-			for _, slots := range []int{-1, 0, 7} { // -1: sized from free memory
-				t.Run(fmt.Sprintf("%s/kv_%s/cacheslots_%d", plat, kv, slots), func(t *testing.T) {
-					setForTest(t, &moeCacheSlots, slots)
-					mr := loadMultiLayer(t, path, RunnerOptions{Platform: plat, KVQuant: kv, KVBudgetBytes: 64 << 20})
+			for name, options := range tfExpertPlaces {
+				t.Run(fmt.Sprintf("%s/kv_%s/experts_%s", plat, kv, name), func(t *testing.T) {
+					mr := loadMultiLayer(t, path, RunnerOptions{Platform: plat, KVQuant: kv, KVBudgetBytes: 64 << 20, WeightQuant: "native", Experts: options})
 					got := tfRun(t, mr, prompts, newTokens)
 					t.Logf("want %q got %q", want, got)
 					for i := range want {
@@ -537,30 +546,6 @@ func TestFlintTinyBatchedRows(t *testing.T) {
 				require.Equal(t, want, got)
 			})
 		}
-	}
-}
-
-// TestFlintTinyVRAMResidentLayers: layers beyond the pinned-memory budget are parked in VRAM and keep answering
-// exactly (a pinned budget of 0 puts every routed layer there; the next one keeps a mix).
-func TestFlintTinyVRAMResidentLayers(t *testing.T) {
-	// Pinned host memory and the VRAM tier it spills into are ROCm's; a unified-memory backend keeps every
-	// routed layer in a plain driver allocation, so this assertion has nothing to describe there.
-	if gpuer.DetectPlatform() != gpuer.PLATFORM_RO_CM {
-		t.Skipf("pinned-memory behaviour is specific to ROCm; this host's GPU is %v", gpuer.DetectPlatform())
-	}
-	path, model := writeTinyFlintGGUF(t, 5)
-	prompts := tfPrompts()
-	const newTokens = 12
-	for _, pin := range []int64{0, 2 << 10} { // 0 bytes; ~2 KB < one tiny layer (16 experts x 3.8 KB)
-		t.Run(fmt.Sprintf("pin_bytes_%d", pin), func(t *testing.T) {
-			setForTest(t, &moePinBytes, pin)
-			mr := loadMultiLayer(t, path, RunnerOptions{Platform: gpuer.PLATFORM_RO_CM, KVQuant: "fp32", KVBudgetBytes: 64 << 20})
-			require.Equal(t, countTrue(mr.experts.isMoE), countTrue(mr.experts.vram), "every routed layer is over the budget")
-			got := tfRun(t, mr, prompts, newTokens)
-			for i, p := range prompts {
-				require.Equal(t, tfDecode(model.greedy(p, newTokens)), got[i])
-			}
-		})
 	}
 }
 

@@ -69,14 +69,12 @@ func layoutsIsSWA(layouts []gkvcache.TransformerWeightsLayout) []bool {
 	return out
 }
 
-// UseMRoPE / MRoPESections: set by the batched runner around an
-// image-bearing request's PREFILL graph build ONLY (never the decode or
-// speculative-verify builds -- see modalities/llm/batched.go and
-// blocks.LayerConfig.UseMRoPE's doc comment for why decode never needs
-// this). BuildLlamaBatchedKernel reads these into each layer's
-// LayerConfig.UseMRoPE/MRoPESections; Gemma-4 and Qwen3.5 have no M-RoPE
-// architecture today, so their builders never read these.
+// UseMRoPE makes the graph build in progress rotate by three-axis positions. The batched runner sets it around the prefill programs of a request with
+// an image, never around a decode program: a generated token has the same position on every axis. The LLaMA stack passes it on in
+// blocks.LayerConfig, the Qwen 3.5 and Qwen 4 stacks through leadingRoPE. Gemma 4 has no such positions.
 var UseMRoPE bool
+
+// MRoPESections are the frequencies of the T and the H axis while UseMRoPE is set.
 var MRoPESections [2]int
 
 // TODO: add comment
@@ -198,8 +196,9 @@ func BuildSingleGemma4ELayerKernel(
 	return blocks.BuildTransformerLayer(b, mem, layout, layerBase, layerIdx, cfg)
 }
 
-// TODO: add comment
-func BuildGemma4ELayered(
+// Gemma4EStack is the stack of the Gemma 4 models with per-layer embeddings (E2B, E4B), which are prepared once before the first layer.
+// pinned holds the pinned-row splits of streamed layers (nil = none).
+func Gemma4EStack(
 	mem gengine.ActivationMemoryPlan,
 	numLayers int,
 	hiddenDim, defaultInterDim, defaultNHeads, defaultNKVHeads, defaultHeadDim, pleDim int,
@@ -209,26 +208,19 @@ func BuildGemma4ELayered(
 	layerLogicalOffsets []uint64,
 	fallbackQuant gprogram.VMQuantType,
 	batchSize int,
-	tokenEmbdQuant, pleQuant gprogram.VMQuantType,
-	// tail
-	finalNormOff, lmHeadOff, tokenEmbdOff uint64, headVocab int,
-	headQuant gprogram.VMQuantType, finalSoftcap float32, normType uint32,
-	// pinnedByLayer[l] (when present) routes cold layer l's FFN decode GEMVs through
-	// the pinned-split path against the pinned-row store.
-	pinnedByLayer map[int]blocks.FFNPinnedSplit,
+	pleQuant gprogram.VMQuantType,
 	kvSlots KVSlots,
-) (gengine.LayeredPrograms, error) {
-	var buildPre func(*gprogram.ProgramBuilder) *gprogram.ProgramBuilder
-	if pleDim > 0 && numLayers > 0 {
-		buildPre = func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
+	pinned map[int]blocks.FFNPinnedSplit,
+) Stack {
+	var pre func(*gprogram.ProgramBuilder) *gprogram.ProgramBuilder
+	if pleDim > 0 {
+		pre = func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
 			projScale := float32(1.0 / math.Sqrt(float64(hiddenDim)))
-			b.PLEUpdateWithScale(mem.HiddenIn, mem.PLEScratch, mem.TokenIds, numLayers, pleDim, hiddenDim, projScale, pleQuant)
-			return b
+			return b.PLEUpdateWithScale(mem.HiddenIn, mem.PLEScratch, mem.TokenIds, numLayers, pleDim, hiddenDim, projScale, pleQuant)
 		}
 	}
-
 	isSWA := layoutsIsSWA(layouts)
-	buildLayer := func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
+	return Stack{NumLayers: numLayers, Pre: pre, Layer: func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
 		interDim := defaultInterDim
 		if l < len(layerInterDims) && layerInterDims[l] > 0 {
 			interDim = int(layerInterDims[l])
@@ -248,83 +240,9 @@ func BuildGemma4ELayered(
 			headDim = int(layerHeadDims[l])
 		}
 		layerBase := LayerBase(residentLayers, layerLogicalOffsets, l)
-		var ffnPinned *blocks.FFNPinnedSplit
-		if hs, ok := pinnedByLayer[l]; ok {
-			hsCopy := hs
-			ffnPinned = &hsCopy
-		}
 		return BuildGemma4EBlock(b, mem, l, layouts[l], layerBase,
-			hiddenDim, interDim, nHeads, nKVHeads, headDim, pleDim, fallbackQuant, numLayers, batchSize, ffnPinned, defaultHeadDim, kvSlots, isSWA)
-	}
-
-	return BuildLayered(numLayers, buildPre, buildLayer, nil)
-}
-
-// TODO: add comment
-func BuildGemma4EKernel(
-	b *gprogram.ProgramBuilder,
-	mem gengine.ActivationMemoryPlan,
-	numLayers int,
-	hiddenDim, defaultInterDim, defaultNHeads, defaultNKVHeads, defaultHeadDim, pleDim int,
-	layerInterDims []uint32,
-	layerHeadCounts []uint32,
-	layerKVHeadCounts []uint32,
-	layerHeadDims []uint32,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-	fallbackQuant gprogram.VMQuantType,
-	batchSize int,
-	kvSlots KVSlots,
-	opts ...any,
-) *gprogram.ProgramBuilder {
-
-	if pleDim > 0 && numLayers > 0 {
-		projScale := float32(1.0 / math.Sqrt(float64(hiddenDim)))
-		pleQuant := gprogram.QUANT_FP_32
-		if len(opts) >= 5 {
-			if q, ok := opts[4].(gprogram.VMQuantType); ok {
-				pleQuant = q
-			}
-		} else if len(opts) >= 4 {
-			if q, ok := opts[3].(gprogram.VMQuantType); ok {
-				pleQuant = q
-			}
-		}
-		b.PLEUpdateWithScale(mem.HiddenIn, mem.PLEScratch, mem.TokenIds, numLayers, pleDim, hiddenDim, projScale, pleQuant)
-	}
-
-	isSWA := layoutsIsSWA(layouts)
-	for layerIdx := 0; layerIdx < layersToBuild(numLayers); layerIdx++ {
-		interDim := defaultInterDim
-		if layerIdx < len(layerInterDims) && layerInterDims[layerIdx] > 0 {
-			interDim = int(layerInterDims[layerIdx])
-		}
-		nHeads := defaultNHeads
-		if layerIdx < len(layerHeadCounts) && layerHeadCounts[layerIdx] > 0 {
-			nHeads = int(layerHeadCounts[layerIdx])
-		}
-		nKVHeads := defaultNKVHeads
-		if layerIdx < len(layerKVHeadCounts) && layerKVHeadCounts[layerIdx] > 0 {
-			nKVHeads = int(layerKVHeadCounts[layerIdx])
-		}
-		headDim := defaultHeadDim
-		if layerIdx < len(layouts) && layouts[layerIdx].HeadDim > 0 {
-			headDim = int(layouts[layerIdx].HeadDim)
-		} else if layerIdx < len(layerHeadDims) && layerHeadDims[layerIdx] > 0 {
-			headDim = int(layerHeadDims[layerIdx])
-		}
-
-		layerBase := LayerBase(residentLayers, layerLogicalOffsets, layerIdx)
-
-		b = BuildGemma4EBlock(
-			b, mem, layerIdx,
-			layouts[layerIdx], layerBase,
-			hiddenDim, interDim, nHeads, nKVHeads, headDim, pleDim,
-			fallbackQuant, numLayers, batchSize, nil, defaultHeadDim, kvSlots, isSWA,
-		)
-	}
-	return b
+			hiddenDim, interDim, nHeads, nKVHeads, headDim, pleDim, fallbackQuant, numLayers, batchSize, pinnedSplit(pinned, l), defaultHeadDim, kvSlots, isSWA)
+	}}
 }
 
 // TODO: add comment

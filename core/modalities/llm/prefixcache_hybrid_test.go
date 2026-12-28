@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,7 +54,12 @@ func newDeltaPools(t *testing.T) *deltaPools {
 	t.Cleanup(func() { g.Driver.Free(p.state); g.Driver.Free(p.hist) })
 	require.NoError(t, g.Driver.MemcpyH2D(p.state, sliceAsBytes(p.stateHost)))
 	require.NoError(t, g.Driver.MemcpyH2D(p.hist, sliceAsBytes(p.histHost)))
-	p.io = newQwenRecurrentIO(ctx, p.state, p.hist, stateOff, histOff, deltaPerS, deltaPerH)
+	p.io = &recurrentRegionIO{ctx: ctx, state: p.state, hist: p.hist}
+	for _, l := range []int{2, 5} {
+		p.io.sites = append(p.io.sites,
+			stateSite{off: stateOff[l], per: deltaPerS, what: fmt.Sprintf("DeltaNet state of layer %d", l)},
+			stateSite{hist: true, off: histOff[l], per: deltaPerH, what: fmt.Sprintf("DeltaNet history of layer %d", l)})
+	}
 	return p
 }
 
@@ -68,36 +74,6 @@ func (p *deltaPools) read(t *testing.T) (state, hist []float32) {
 	return state, hist
 }
 
-func Test_newQwenRecurrentIO(t *testing.T) {
-	t.Run("one state and one history site per linear layer, layers ascending", func(t *testing.T) {
-		p := newDeltaPools(t)
-		require.Len(t, p.io.sites, 4)
-		assert.Contains(t, p.io.sites[0].what, "layer 2")
-		assert.Contains(t, p.io.sites[2].what, "layer 5")
-		assert.Equal(t, uint64(deltaPerS), p.io.sites[0].per)
-		assert.Equal(t, uint64(deltaPerH), p.io.sites[1].per)
-	})
-	t.Run("no layers means an empty checkpoint", func(t *testing.T) {
-		io := newQwenRecurrentIO(backend.DriverContext{}, nil, nil, nil, nil, 4, 2)
-		assert.Empty(t, io.sites)
-		assert.Zero(t, io.blobBytes())
-	})
-}
-
-func Test_newInklingRecurrentIO(t *testing.T) {
-	t.Run("four sites per layer visit, the output pair in the history pool", func(t *testing.T) {
-		p := newDeltaPools(t)
-		io := newInklingRecurrentIO(p.ctx, p.state, p.hist, [][4]uint64{{0, 8, 0, 4}, {16, 24, 8, 12}}, 8, 4)
-		require.Len(t, io.sites, 8)
-		assert.Equal(t, p.state.Uintptr(), io.sites[0].pool.Uintptr())
-		assert.Equal(t, p.state.Uintptr(), io.sites[1].pool.Uintptr())
-		assert.Equal(t, p.hist.Uintptr(), io.sites[2].pool.Uintptr())
-		assert.Equal(t, uint64(8), io.sites[0].per)
-		assert.Equal(t, uint64(4), io.sites[3].per)
-		assert.Equal(t, (4*8+4*4)*4, io.blobBytes())
-	})
-}
-
 func Test_recurrentRegionIO_blobBytes(t *testing.T) {
 	p := newDeltaPools(t)
 	assert.Equal(t, 2*(deltaPerS+deltaPerH)*4, p.io.blobBytes())
@@ -106,12 +82,12 @@ func Test_recurrentRegionIO_blobBytes(t *testing.T) {
 func Test_recurrentRegionIO_at(t *testing.T) {
 	p := newDeltaPools(t)
 	t.Run("addresses one region of one site", func(t *testing.T) {
-		ptr := p.io.at(stateSite{pool: p.state, off: 12, per: deltaPerS}, 2)
+		ptr := p.io.at(stateSite{off: 12, per: deltaPerS}, 2)
 		assert.Equal(t, int64(deltaPerS*4), ptr.Size())
 		assert.Equal(t, p.state.Uintptr()+uintptr((12+2*deltaPerS)*4), ptr.Uintptr())
 	})
 	t.Run("region zero starts at the site offset", func(t *testing.T) {
-		ptr := p.io.at(stateSite{pool: p.hist, off: 6, per: deltaPerH}, 0)
+		ptr := p.io.at(stateSite{hist: true, off: 6, per: deltaPerH}, 0)
 		assert.Equal(t, p.hist.Uintptr()+6*4, ptr.Uintptr())
 		assert.Equal(t, int64(deltaPerH*4), ptr.Size())
 	})

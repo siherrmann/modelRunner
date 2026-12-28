@@ -65,10 +65,6 @@ func OpenModelInfo(path string) (*ModelInfo, error) {
 			end = rest
 		}
 	}
-	addBOS, hasBOS := r.GetMetadataBool("tokenizer.ggml.add_bos_token")
-	if !hasBOS {
-		addBOS = true
-	}
 	suffix := ""
 	if tmpl.Name() == "flint" {
 		// Flint has no end-of-turn tag (the turn ends with the EOS token) and reasons inside <think> before it answers; the Brain runs it with the
@@ -82,7 +78,7 @@ func OpenModelInfo(path string) (*ModelInfo, error) {
 			end = toks[ids[0]] // the text of the EOS token (Decode skips special tokens)
 		}
 	}
-	return &ModelInfo{Path: path, Arch: arch, Tmpl: tmpl, EndTag: end, Suffix: suffix, FP: fp, AddBOS: addBOS}, nil
+	return &ModelInfo{Path: path, Arch: arch, Tmpl: tmpl, EndTag: end, Suffix: suffix, FP: fp, AddBOS: r.AddsBOS()}, nil
 }
 
 // Render is the prompt of a single user message up to where the answer starts.

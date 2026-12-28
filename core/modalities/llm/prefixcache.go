@@ -119,7 +119,7 @@ func (e *kvCacheEntry) reusable(prompt []int32, hybrid bool, ringSlack int) int 
 	if hybrid {
 		best := 0
 		for _, c := range e.ckpts {
-			if c.pos <= n && c.pos > best {
+			if c.pos <= n && c.pos > best && (ringSlack == 0 || len(e.toks)-c.pos <= ringSlack) {
 				best = c.pos
 			}
 		}
@@ -426,6 +426,9 @@ const MAX_TAIL_TOKENS = 256
 //   - the end of the prompt's MESSAGES: its length minus the tail length the
 //     previous call showed (its prompt length minus where this one departed).
 //
+// As long as the tail is not known (a new conversation), MAX_TAIL_TOKENS stands in for it, so that already the second prompt of a
+// conversation resumes and not only the third.
+//
 // Positions are ascending, strictly inside (from+MIN_CHECKPOINT_SPAN, len-1),
 // and skip any that already have a checkpoint. endToo is false once the
 // messages-end position is known, since it then supersedes the prompt end.
@@ -456,6 +459,9 @@ func (c *prefixCache) checkpointStops(r int, prompt []int32, from int) (stops []
 			add(len(prompt) - tail)
 			endToo = false
 		}
+	}
+	if endToo {
+		add(len(prompt) - MAX_TAIL_TOKENS)
 	}
 	sort.Ints(stops)
 	return stops, endToo

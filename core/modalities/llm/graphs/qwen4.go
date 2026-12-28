@@ -41,10 +41,9 @@ type Qwen4Config struct {
 	NumVHeads, NumKHeads, DeltaHeadDim   int
 	NumExperts, TopK, ExpertInter        int
 	SharedInter                          int
-	ExpertMatBytes                       uint32
-	// ExpertQuant is the format of the routed expert units: QUANT_Q_4_1 (gate, up and down back to back) or
-	// QUANT_MOE_TIER (a header naming each projection's format, backend.MoETierUnit).
-	ExpertQuant gprogram.VMQuantType
+	// Experts is the format of the routed expert units per layer; with QUANT_MOE_TIER a header in each unit names the formats of its
+	// matrices (backend.MoETierUnit).
+	Experts []blocks.ExpertFormat
 	// ExpertRotation is non-nil when the routed experts are stored Hadamard-folded (the ternary GGUF): their gate/up
 	// input and their down input are rotated first, the router still reads the plain rows.
 	ExpertRotation *blocks.ActivationRotation
@@ -73,20 +72,26 @@ func (c Qwen4Config) groupStride() int { return max(int(c.KVSlots)/max(c.Indexer
 // L+l (L the layer count) is l's index layer, one head of IndexerHeadDim floats per position. Its K plane holds the
 // raw index key of every position, its V plane, at the last position of every complete group, the group's key.
 func Qwen4KVSpec(c Qwen4Config, slots KVSlots, batch int) kvlayout.Spec {
-	L := len(c.LayerIsLinearAttn)
-	spec := kvSpec(slots, batch, 2*L, c.NKVHeads, c.HeadDim)
-	spec.HasKV = func(l int) bool { return !c.LayerIsLinearAttn[l%L] }
+	return indexedKVSpec(c.LayerIsLinearAttn, slots, batch, c.NKVHeads, c.HeadDim, c.IndexerHeadDim)
+}
+
+// indexedKVSpec is the KV pool of a hybrid whose attention has an index: attention layer l keeps its K/V region, layer L+l one head of
+// indexDim floats per position.
+func indexedKVSpec(isLinear []bool, slots KVSlots, batch, nKVHeads, headDim, indexDim int) kvlayout.Spec {
+	L := len(isLinear)
+	spec := kvSpec(slots, batch, 2*L, nKVHeads, headDim)
+	spec.HasKV = func(l int) bool { return !isLinear[l%L] }
 	spec.KVHeadsFor = func(l int) int {
 		if l >= L {
 			return 1
 		}
-		return c.NKVHeads
+		return nKVHeads
 	}
 	spec.HeadDimFor = func(l int) int {
 		if l >= L {
-			return c.IndexerHeadDim
+			return indexDim
 		}
-		return c.HeadDim
+		return headDim
 	}
 	return spec
 }
@@ -284,9 +289,17 @@ func (qb *qwen4Builder) w(w qwen4Layer, role string) uint64 {
 	return o
 }
 
-// gemm emits one projection of role (GEMV for a single row).
+// qwen4Adapted names the projections that can carry an adapter as it does (llm.LoRARoles).
+var qwen4Adapted = map[string]string{
+	"attn_q": "attn_q", "attn_k": "attn_k", "attn_v": "attn_v", "attn_output": "attn_output",
+	"ssm_qkv": "attn_qkv", "ssm_z": "attn_gate", "ssm_out": "ssm_out",
+	"shexp_gate": "ffn_gate_shexp", "shexp_up": "ffn_up_shexp", "shexp_down": "ffn_down_shexp",
+}
+
+// gemm emits one projection of role (GEMV for a single row) and its adapter branch.
 func (qb *qwen4Builder) gemm(b *gprogram.ProgramBuilder, w qwen4Layer, role string, in, out uint64, k, n int) *gprogram.ProgramBuilder {
-	return inklingGEMM(b, in, qb.w(w, role), out, qb.rows, k, n, w.quant(role))
+	b = inklingGEMM(b, in, qb.w(w, role), out, qb.rows, k, n, w.quant(role))
+	return blocks.AddLoRA(b, qb.mem, w.layout, qwen4Adapted[role], in, out, qb.rows)
 }
 
 // mixIn emits the gated residual of prefix p (attn_hc, mlp_hc or out_hc): s.Mixed = the block input, and with inject
@@ -337,9 +350,7 @@ func (qb *qwen4Builder) attention(b *gprogram.ProgramBuilder, w qwen4Layer, l in
 	b = qb.gemm(b, w, "attn_k", s.Mixed, s.K, H, nkv*hd)
 	b = qb.gemm(b, w, "attn_v", s.Mixed, s.V, H, nkv*hd)
 	b = b.QKVNorm(s.Q, s.K, 0, qb.w(w, "attn_q_norm"), qb.w(w, "attn_k_norm"), rows*nh, rows*nkv, hd, c.RMSNormEPS, 0)
-	b = b.RoPEAdvanced(s.Q, s.K, nh, nkv, hd, gprogram.RoPEConfig{
-		Mode: gprogram.RO_PE_NEO_X, RotaryDim: c.RotaryDim, ThetaBase: c.RopeTheta, BatchedDecode: true,
-	})
+	b = b.RoPEAdvanced(s.Q, s.K, nh, nkv, hd, leadingRoPE(c.RotaryDim, c.RopeTheta, rows))
 	b = blocks.RotateForQuantizedKV(b, s.Q, rows, nh, hd)
 	b = blocks.RotateForQuantizedKV(b, s.K, rows, nkv, hd)
 	b = blocks.RotateForQuantizedKV(b, s.V, rows, nkv, hd)
@@ -347,6 +358,8 @@ func (qb *qwen4Builder) attention(b *gprogram.ProgramBuilder, w qwen4Layer, l in
 	b = qb.indexer(b, w, l)
 	scale := float32(1 / math.Sqrt(float64(hd)))
 	b = b.FlashAttentionQSA(s.Q, kOff, vOff, s.Attn, s.Partials, rows, nh, nkv, hd, scale, s.Scores, s.Sel, c.groupStride(), c.IndexerCompress)
+	// The measurement tap weighs every key, also those of groups the indexer leaves out.
+	b = blocks.AttnMassTap(b, s.Q, kOff, rows, nh, nkv, hd, scale, 0, 0, 0, false, false, 0)
 	b = blocks.RotateForQuantizedKV(b, s.Attn, rows, nh, hd)
 	b = b.Sigmoid(s.Gate, s.Gate, rows*nh*hd)
 	b = b.ElementwiseMul(s.Attn, s.Gate, s.Attn, rows*nh*hd)
@@ -364,11 +377,9 @@ func (qb *qwen4Builder) indexer(b *gprogram.ProgramBuilder, w qwen4Layer, l int)
 	b = qb.gemm(b, w, "idx_q", s.Mixed, s.IQ, H, ih*ihd)
 	b = qb.gemm(b, w, "idx_k", s.Mixed, s.IK, H, ihd)
 	b = b.RMSNormGrouped(s.IQ, qb.w(w, "idx_q_norm"), s.IQ, rows*ih, 1, ihd, c.RMSNormEPS, 0)
-	b = b.RoPEAdvanced(s.IQ, s.IK, ih, 0, ihd, gprogram.RoPEConfig{
-		Mode: gprogram.RO_PE_NEO_X, RotaryDim: c.RotaryDim, ThetaBase: c.RopeTheta, BatchedDecode: true,
-	})
+	b = b.RoPEAdvanced(s.IQ, s.IK, ih, 0, ihd, leadingRoPE(c.RotaryDim, c.RopeTheta, rows))
 	b = b.KVStoreBatchedDecode(s.IK, s.IK, kOff, vOff, 1, ihd, 0, false)
-	b = b.QSAGroupKey(kOff, vOff, qb.w(w, "idx_k_norm"), rows, G, ihd, c.RotaryDim, c.RMSNormEPS, c.RopeTheta, 0)
+	b = b.QSAGroupKey(kOff, vOff, qb.w(w, "idx_k_norm"), rows, G, ihd, c.RMSNormEPS, 0, leadingRoPE(c.RotaryDim, c.RopeTheta, rows))
 	b = b.QSAScore(s.IQ, vOff, s.Scores, rows, ih, ihd, G, c.groupStride(), float32(1/math.Sqrt(float64(ihd))))
 	return b.QSASelect(s.Scores, s.Sel, rows, G, c.groupStride(), c.IndexerBudget/G)
 }
@@ -398,7 +409,7 @@ func (qb *qwen4Builder) deltaNet(b *gprogram.ProgramBuilder, w qwen4Layer, l int
 
 // moe emits the routed experts and the gated shared expert of layer l: s.Mixed in, s.Y out.
 func (qb *qwen4Builder) moe(b *gprogram.ProgramBuilder, w qwen4Layer, l int) *gprogram.ProgramBuilder {
-	c, s, m, rows := qb.c, qb.s, qb.mem, qb.rows
+	c, s, m, rows, experts := qb.c, qb.s, qb.mem, qb.rows, qb.c.Experts[l]
 	H := c.HiddenDim
 	b = b.MoERouteFromHidden(s.Mixed, qb.w(w, "ffn_gate_inp"), m.MoELogits, m.MoEScratch, rows, c.NumExperts, H, c.TopK, gprogram.MOE_ROUTE_RENORM, 1, l)
 	x := s.Mixed
@@ -406,9 +417,9 @@ func (qb *qwen4Builder) moe(b *gprogram.ProgramBuilder, w qwen4Layer, l int) *gp
 		x = s.XRot
 		b = c.ExpertRotation.ForwardTo(b, s.Mixed, x, rows, H)
 	}
-	b = b.MoEGateUp(x, m.MoEAct, m.MoEScratch, rows, H, c.ExpertInter, c.TopK, c.ExpertMatBytes, l, c.NumExperts, c.ExpertQuant)
+	b = b.MoEGateUp(x, m.MoEAct, m.MoEScratch, rows, H, c.ExpertInter, c.TopK, experts.MatBytes, l, c.NumExperts, experts.GateUp)
 	b = c.ExpertRotation.Forward(b, m.MoEAct, rows*c.TopK, c.ExpertInter)
-	b = b.MoEDown(m.MoEAct, m.MoEY, m.MoEScratch, rows, c.ExpertInter, H, c.TopK, c.ExpertMatBytes, l, c.NumExperts, c.ExpertQuant)
+	b = b.MoEDown(m.MoEAct, m.MoEY, m.MoEScratch, rows, c.ExpertInter, H, c.TopK, experts.MatBytes, l, c.NumExperts, experts.Down)
 	b = b.MoECombine(m.MoEY, 0, s.Zero, s.Y, m.MoEScratch, rows, H, c.TopK, false)
 	if c.SharedInter <= 0 {
 		return b
@@ -421,30 +432,27 @@ func (qb *qwen4Builder) moe(b *gprogram.ProgramBuilder, w qwen4Layer, l int) *gp
 	return b.SigmoidGatedAdd(s.SY, s.SGate, s.Y, rows, 1, H, 1)
 }
 
-// qwen4Stack is the forward pass as pieces: the prologue (the embedded rows into every stream), one function per
-// layer, and the epilogue (the final mixer, leaving the row the LM head reads in mem.HiddenIn).
-func qwen4Stack(
+// Qwen4Stack is the forward pass: the embedded rows into every stream, the layers, and the final mixer, which leaves the row the LM
+// head reads in mem.HiddenIn.
+func Qwen4Stack(
 	mem gengine.ActivationMemoryPlan,
 	c Qwen4Config,
 	layouts []gkvcache.TransformerWeightsLayout,
 	residentLayers []backend.DevicePtr,
 	layerLogicalOffsets []uint64,
-) (pre, tail func(*gprogram.ProgramBuilder) *gprogram.ProgramBuilder, steps []func(*gprogram.ProgramBuilder) *gprogram.ProgramBuilder, errp *error, err error) {
+) (Stack, error) {
 	numLayers := len(c.LayerIsLinearAttn)
-	if c.ExpertQuant != gprogram.QUANT_Q_4_1 && c.ExpertQuant != gprogram.QUANT_MOE_TIER {
-		return nil, nil, nil, nil, fmt.Errorf("qwen4: expert format %d is neither q4_1 nor the tiered units", c.ExpertQuant)
-	}
-	if c.Streams < 1 || c.LowRank < 1 || c.NumExperts < 1 || c.TopK < 1 || c.ExpertMatBytes == 0 || numLayers == 0 {
-		return nil, nil, nil, nil, fmt.Errorf("qwen4: incomplete architecture config %+v", c)
+	if c.Streams < 1 || c.LowRank < 1 || c.NumExperts < 1 || c.TopK < 1 || numLayers == 0 {
+		return Stack{}, fmt.Errorf("qwen4: incomplete architecture config %+v", c)
 	}
 	if len(c.PLELayers) > 0 && c.ConvDim() != c.Streams*c.HiddenDim {
-		return nil, nil, nil, nil, fmt.Errorf("qwen4: the PLE convolution (%d channels) and the DeltaNet one (%d) differ, their histories cannot share one stride", c.Streams*c.HiddenDim, c.ConvDim())
+		return Stack{}, fmt.Errorf("qwen4: the PLE convolution (%d channels) and the DeltaNet one (%d) differ, their histories cannot share one stride", c.Streams*c.HiddenDim, c.ConvDim())
 	}
-	if len(layouts) < numLayers {
-		return nil, nil, nil, nil, fmt.Errorf("qwen4: %d layer layouts for %d layers", len(layouts), numLayers)
+	if len(layouts) < numLayers || len(c.Experts) < numLayers {
+		return Stack{}, fmt.Errorf("qwen4: %d layer layouts and %d expert formats for %d layers", len(layouts), len(c.Experts), numLayers)
 	}
 	if c.IndexerHeads < 1 || c.IndexerHeadDim < 1 || c.IndexerCompress < 1 || c.IndexerBudget < c.IndexerCompress {
-		return nil, nil, nil, nil, fmt.Errorf("qwen4: incomplete QSA indexer config %+v", c)
+		return Stack{}, fmt.Errorf("qwen4: incomplete QSA indexer config %+v", c)
 	}
 	kv := kvlayout.Build(Qwen4KVSpec(c, c.KVSlots, c.poolBatch()))
 	kvOff, kvTotal := kv.KOffsetMap, kv.TotalKFloats
@@ -456,7 +464,7 @@ func qwen4Stack(
 		return qwen4Layer{base: LayerBase(residentLayers, layerLogicalOffsets, l), layout: layouts[l], fb: c.FallbackQuant}
 	}
 
-	pre = func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
+	pre := func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
 		// Zeros derived from the (finite) embedded rows every dispatch, so no host zeroing has to track which shape last
 		// used the pool: the MoE combine adds onto them, and with zero logits the gated add copies the row into every
 		// stream (2 * sigmoid(0) = 1, exactly).
@@ -466,75 +474,24 @@ func qwen4Stack(
 		}
 		return b.SigmoidGatedAdd(s.Hidden, s.Zero, s.Hyper, rows, c.Streams, H, 2)
 	}
-	tail = func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
+	tail := func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
 		b = qb.mixIn(b, layer(0), "out_hc", false)
 		return b.Scale(s.Mixed, s.Hidden, rows*H, 1)
 	}
-	for l := 0; l < numLayers; l++ {
-		l := l
-		steps = append(steps, func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
-			w := layer(l)
-			if c.HasPLE(l) {
-				b = qb.ple(b, w, l)
-			}
-			b = qb.mixIn(b, w, "attn_hc", true)
-			if c.LayerIsLinearAttn[l] {
-				b = qb.deltaNet(b, w, l)
-			} else {
-				b = qb.attention(b, w, l)
-			}
-			b = qb.inject(b)
-			b = qb.mixIn(b, w, "mlp_hc", true)
-			b = qb.moe(b, w, l)
-			return qb.inject(b)
-		})
-	}
-	return pre, tail, steps, &qb.err, nil
-}
-
-// BuildQwen4BatchedKernel builds the whole Qwen4 forward pass of one dispatch into b.
-func BuildQwen4BatchedKernel(
-	b *gprogram.ProgramBuilder,
-	mem gengine.ActivationMemoryPlan,
-	c Qwen4Config,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-) (*gprogram.ProgramBuilder, error) {
-	pre, tail, steps, errp, err := qwen4Stack(mem, c, layouts, residentLayers, layerLogicalOffsets)
-	if err != nil {
-		return b, err
-	}
-	b = pre(b)
-	if n := layersToBuild(len(steps)); n < len(steps) {
-		steps = steps[:n]
-	}
-	for _, step := range steps {
-		b = step(b)
-		if *errp != nil {
-			return b, *errp
+	return Stack{NumLayers: numLayers, Pre: pre, Tail: tail, Err: func() error { return qb.err }, Layer: func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
+		w := layer(l)
+		if c.HasPLE(l) {
+			b = qb.ple(b, w, l)
 		}
-	}
-	return tail(b), *errp
-}
-
-// BuildQwen4LayeredKernel builds one program per layer, what a streamed model replays.
-func BuildQwen4LayeredKernel(
-	mem gengine.ActivationMemoryPlan,
-	c Qwen4Config,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-) (gengine.LayeredPrograms, error) {
-	pre, tail, steps, errp, err := qwen4Stack(mem, c, layouts, residentLayers, layerLogicalOffsets)
-	if err != nil {
-		return gengine.LayeredPrograms{}, err
-	}
-	lp, err := BuildLayered(len(steps), pre, func(b *gprogram.ProgramBuilder, i int) *gprogram.ProgramBuilder {
-		return steps[i](b)
-	}, tail)
-	if err != nil {
-		return lp, err
-	}
-	return lp, *errp
+		b = qb.mixIn(b, w, "attn_hc", true)
+		if c.LayerIsLinearAttn[l] {
+			b = qb.deltaNet(b, w, l)
+		} else {
+			b = qb.attention(b, w, l)
+		}
+		b = qb.inject(b)
+		b = qb.mixIn(b, w, "mlp_hc", true)
+		b = qb.moe(b, w, l)
+		return qb.inject(b)
+	}}, nil
 }

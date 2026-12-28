@@ -138,19 +138,3 @@ func TestUnwrapWeight(t *testing.T) {
 	_, qt = UnwrapWeight(&fw)
 	assert.Equal(t, backend.QUANT_Q_8_0, qt)
 }
-
-func TestSliceThirds(t *testing.T) {
-	data := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
-	parts, shape, ok := SliceThirds(data, []uint64{4, 3}, false)
-	require.True(t, ok)
-	assert.Equal(t, []uint64{4, 1}, shape, "GGUF order: rows last")
-	assert.Equal(t, []byte{4, 5, 6, 7}, parts[1])
-	parts, shape, ok = SliceThirds(data, []uint64{3, 4}, true)
-	require.True(t, ok)
-	assert.Equal(t, []uint64{1, 4}, shape, "row-major order: rows first")
-	assert.Equal(t, []byte{8, 9, 10, 11}, parts[2])
-	_, _, ok = SliceThirds(data, []uint64{4, 4}, false)
-	assert.False(t, ok, "rows not divisible by three")
-	_, _, ok = SliceThirds(data[:10], []uint64{4, 3}, false)
-	assert.False(t, ok)
-}

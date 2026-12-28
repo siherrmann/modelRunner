@@ -1,6 +1,10 @@
 package graphs
 
 import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
 	gengine "github.com/siherrmann/gpuer/core/engine"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	gprogram "github.com/siherrmann/gpuer/core/engine/program"
@@ -132,7 +136,6 @@ func gemma4EMem() gengine.ActivationMemoryPlan {
 		PostAttnNorm: 11264,
 		HiddenOut:    12288,
 		AttnScores:   13312,
-		AttnProbs:    14336,
 	}
 }
 
@@ -161,4 +164,23 @@ func pinnedSplitOps(layered gengine.LayeredPrograms) []int {
 		}
 	}
 	return n
+}
+
+// emitStack appends the whole pass of s to a new program.
+func emitStack(t *testing.T, s Stack) *gprogram.ProgramBuilder {
+	t.Helper()
+	b, err := s.Emit(gprogram.NewProgramBuilder())
+	require.NoError(t, err)
+	return b
+}
+
+// emitter appends ops to a program, as the builders of this package do.
+type emitter = func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder
+
+// emittedOps are the ops that emit appends to an empty program.
+func emittedOps(t *testing.T, emit emitter) []gprogram.VMMicroOp {
+	t.Helper()
+	prog, err := emit(gprogram.NewProgramBuilder()).Build()
+	require.NoError(t, err)
+	return prog.Ops()
 }

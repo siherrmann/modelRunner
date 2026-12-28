@@ -94,6 +94,7 @@ func TestChatMLTemplate_Name(t *testing.T) {
 }
 
 func TestChatMLTemplate_Format(t *testing.T) {
+	runFormat(t, ChatMLTemplate{System: "Be kind."}, []formatCase{{"a default system turn", "Hi", "<|im_start|>system\nBe kind.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n"}})
 	runFormat(t, ChatMLTemplate{}, []formatCase{
 		{"plain prompt", "Hello", "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"},
 		{"already formatted prompt", "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n", "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n"},
@@ -108,6 +109,10 @@ func TestChatMLTemplate_FormatMessages(t *testing.T) {
 		{"no messages", nil, "<|im_start|>assistant\n"},
 		{"model role becomes assistant", []ChatMessage{{Role: "model", Content: "a"}}, "<|im_start|>assistant\na<|im_end|>\n<|im_start|>assistant\n"},
 		{"unknown role becomes user", []ChatMessage{{Role: "tool", Content: "a"}}, "<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\n"},
+	})
+	runMessages(t, ChatMLTemplate{System: "d"}, []messagesCase{
+		{"the default system turn", []ChatMessage{{Role: "user", Content: "a"}}, "<|im_start|>system\nd<|im_end|>\n<|im_start|>user\na<|im_end|>\n<|im_start|>assistant\n"},
+		{"the conversation has its own system turn", []ChatMessage{{Role: "System", Content: "s"}}, "<|im_start|>system\ns<|im_end|>\n<|im_start|>assistant\n"},
 	})
 }
 
@@ -204,6 +209,9 @@ func TestDetectTemplate(t *testing.T) {
 		{"Gemma without tokens defaults to gemma2", "gemma", nil, "gemma2"},
 		{"Qwen with im_start", "qwen2", map[string]int32{"<|im_start|>": 151644}, "chatml"},
 		{"LLaMA 3 with header id", "llama", map[string]int32{"<|start_header_id|>": 128006}, "llama3"},
+		{"Qwen 4", "qwen4", map[string]int32{"<|im_start|>": 248045}, "qwen4"},
+		{"Mistral 5 Nano", "nemochonk", nil, "nemochonk"},
+		{"SmolVLM", "llama", map[string]int32{"<|im_start|>": 1, "<end_of_utterance>": 2}, "smolvlm"},
 		{"ChatML wins over llama3", "x", map[string]int32{"<|im_start|>": 1, "<|start_header_id|>": 2}, "chatml"},
 		{"token id zero counts as present", "x", map[string]int32{"<|im_start|>": 0}, "chatml"},
 		{"Unknown arch without tokens", "custom", nil, "raw"},
@@ -215,6 +223,11 @@ func TestDetectTemplate(t *testing.T) {
 		})
 	}
 
+	t.Run("Qwen2.5-VL has a default system turn", func(t *testing.T) {
+		for _, arch := range []string{"qwen2vl", "qwen2_5_vl"} {
+			assert.Equal(t, ChatMLTemplate{System: "You are a helpful assistant."}, DetectTemplate(arch, mockLookup(map[string]int32{"<|im_start|>": 1})))
+		}
+	})
 	t.Run("nil lookup", func(t *testing.T) {
 		assert.Equal(t, "raw", DetectTemplate("llama", nil).Name())
 		assert.Equal(t, "gemma2", DetectTemplate("gemma2", nil).Name())

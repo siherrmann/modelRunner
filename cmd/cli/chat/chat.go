@@ -5,6 +5,7 @@ package chat
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -20,6 +21,8 @@ import (
 const help = `/help          this help
 /history       the turns so far
 /system [TEXT] show or set the system prompt
+/image PATH    an image for the next turn (more than one is fine)
+/audio PATH    an audio clip for the next turn
 /clear         forget the turns so far
 /quit, /exit   end the chat (as does the end of the input)
 `
@@ -52,6 +55,9 @@ type session struct {
 	// system prompt, the user and the sampling.
 	in      model.CompletionSet
 	history []model.Message
+	// images and audio are the media /image and /audio attached to the next turn.
+	images []string
+	audio  string
 }
 
 // command runs line as a chat command when it is one (it starts with "/");
@@ -77,6 +83,8 @@ func (s *session) command(line string) (handled, quit bool) {
 			s.in.System = arg
 		}
 		fmt.Fprintf(s.c.Err, "system prompt: %q\n", s.in.System)
+	case "/image", "/audio":
+		s.attach(name, arg)
 	case "/help":
 		fmt.Fprint(s.c.Err, help)
 	default:
@@ -85,11 +93,28 @@ func (s *session) command(line string) (handled, quit bool) {
 	return true, false
 }
 
-// turn answers prompt and keeps both in the history. With a user the memory
+// attach keeps the file at path for the next turn: an image, or its audio clip.
+func (s *session) attach(command, path string) {
+	if path == "" {
+		fmt.Fprintf(s.c.Err, "%s needs the path of a file\n", command)
+		return
+	}
+	if command == "/audio" {
+		s.audio = path
+	} else {
+		s.images = append(s.images, path)
+	}
+	fmt.Fprintf(s.c.Err, "%s goes with the next turn\n", path)
+}
+
+// turn answers prompt with the attached media and keeps all of it in the
+// history. A file the model cannot read is reported and the turn forgotten. With a user the memory
 // holds the conversation, so the history is not sent along.
 func (s *session) turn(ctx context.Context, prompt string) error {
 	in := s.in
-	item := model.Completion{Prompt: prompt}
+	item := model.Completion{Prompt: prompt, Images: s.images, Audio: s.audio}
+	hasMedia := len(s.images) > 0 || s.audio != ""
+	s.images, s.audio = nil, ""
 	if in.User == "" {
 		item.History = s.history
 	}
@@ -99,6 +124,10 @@ func (s *session) turn(ctx context.Context, prompt string) error {
 		emit = func(tok model.Token) { fmt.Fprint(s.c.Out, tok.Text) }
 	}
 	out, err := s.api.CreateCompletion(ctx, &in, emit)
+	if hasMedia && errors.Is(err, model.ErrInvalid) {
+		fmt.Fprintln(s.c.Err, err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -106,7 +135,7 @@ func (s *session) turn(ctx context.Context, prompt string) error {
 		fmt.Fprintln(s.c.Out)
 	}
 	answer := strings.TrimSpace(out.Items[0].Text)
-	s.history = append(s.history, model.Message{Role: model.ROLE_USER, Content: prompt}, model.Message{Role: model.ROLE_ASSISTANT, Content: answer})
+	s.history = append(s.history, model.Message{Role: model.ROLE_USER, Content: prompt, Images: item.Images, Audio: item.Audio}, model.Message{Role: model.ROLE_ASSISTANT, Content: answer})
 	return nil
 }
 
@@ -121,7 +150,8 @@ func Resource(c *cli.CLI) []cli.Command {
 		Verb:  cli.Chat,
 		Short: "Chat with a language model, one turn per line",
 		Long: "Loads a language model and answers every line of standard input as a turn of one conversation, streamed " +
-			"with -o table; the end of the input ends the chat. Lines starting with / are commands (/help lists them). " +
+			"with -o table; the end of the input ends the chat. Lines starting with / are commands (/help lists them); /image and /audio " +
+			"attach a file to the next turn. " +
 			"--user chats on the endless memory of that user (needs --memory-dir): the memory keeps the conversation " +
 			"across runs. With -o json the conversation is printed once at the end.",
 		Example: cli.Self + " chat --model ./gemma-4-E4B-it-Q4_K_M.gguf\n" +

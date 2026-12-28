@@ -5,7 +5,6 @@ import (
 	"math"
 	"strings"
 
-	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
@@ -13,7 +12,8 @@ import (
 )
 
 // Layer blobs of the Qwen4 MoE family (formats.Qwen4Config), read from the Hugging Face checkpoint. Every tensor is an
-// Extra role of the layer layout. The projections are requantized to Q8_0 (Q4_K when that weight quant is asked for);
+// Extra role of the layer layout. The projections are computed from what is stored and kept as Q8_0 or what
+// weightQuant.go makes of that;
 // norms, the router, the per-stream gate projections and the DeltaNet scalars stay fp32. A few tensors are stored
 // transformed so the graph needs no extra op:
 //
@@ -25,25 +25,15 @@ import (
 //   - A_log is stored as -exp(A_log), with dt_bias and the gated norm right behind it (the OP_GATED_DELTA_RULE layout);
 //   - the dilated PLE convolution is stored as a plain causal convolution whose taps between the dilated ones are zero.
 //
-// The routed experts live in the expert store (experts_qwen4.go), the PLE n-gram table stays in the checkpoint
+// The routed experts live in the expert store (expertsSource.go), the PLE n-gram table stays in the checkpoint
 // (qwen4PLE.go). Layer 0 also carries the final stream mixer.
-
-// qwen4Store is how one tensor of a Qwen4 layer blob is stored.
-type qwen4Store int
-
-const (
-	qwen4F32 qwen4Store = iota // fp32
-	qwen4Q8                    // Q8_0 GEMM weight
-	qwen4Q4K                   // Q4_K GEMM weight
-)
 
 // qwen4Entry is one tensor of a layer blob: its role, its size in values and how to read it (already transformed).
 type qwen4Entry struct {
-	role  string
-	n     int
-	k     int // input width of a GEMM weight (0 for vectors)
-	store qwen4Store
-	load  func() ([]float32, error)
+	role string
+	n    int
+	deviceWeight
+	load func() ([]float32, error)
 }
 
 // qwen4Prefix is the tensor name prefix of the text model.
@@ -166,19 +156,8 @@ func qwen4Scaled(load func() ([]float32, error), s float32) func() ([]float32, e
 	}
 }
 
-// qwen4GEMMStore picks the format of a GEMM weight of k inputs: Q4_K when asked for and the shape allows it, else Q8_0.
-func qwen4GEMMStore(quantType string, n, k int) qwen4Store {
-	switch strings.ToLower(quantType) {
-	case "q4_k", "q4_k_m", "q4_k_s":
-		if k%256 == 0 && n%256 == 0 {
-			return qwen4Q4K
-		}
-	}
-	return qwen4Q8
-}
-
 // qwen4LayerPlan lists the tensors of layer l in blob order.
-func qwen4LayerPlan(ex formats.LayerWeightExtractor, l int, cfg formats.ModelConfig, quantType string) ([]qwen4Entry, error) {
+func qwen4LayerPlan(ex formats.LayerWeightExtractor, l int, cfg formats.ModelConfig, quant weightQuant) ([]qwen4Entry, error) {
 	q := cfg.Qwen4
 	if q == nil {
 		return nil, fmt.Errorf("qwen4: layer %d: the model config carries no Qwen4 section", l)
@@ -192,20 +171,20 @@ func qwen4LayerPlan(ex formats.LayerWeightExtractor, l int, cfg formats.ModelCon
 		return func() ([]float32, error) { return qwen4Read(ex, name, n) }
 	}
 	vec := func(role, name string, n int) {
-		out = append(out, qwen4Entry{role: role, n: n, store: qwen4F32, load: read(name, n)})
+		out = append(out, qwen4Entry{role: role, n: n, deviceWeight: newDeviceWeight(0, n), load: read(name, n)})
 	}
-	f32mat := func(role string, n, k int, load func() ([]float32, error)) {
-		out = append(out, qwen4Entry{role: role, n: n, k: k, store: qwen4F32, load: load})
+	f32mat := func(role string, n int, load func() ([]float32, error)) {
+		out = append(out, qwen4Entry{role: role, n: n, deviceWeight: newDeviceWeight(0, n), load: load})
 	}
 	gemm := func(role string, n, k int, load func() ([]float32, error)) {
-		out = append(out, qwen4Entry{role: role, n: n, k: k, store: qwen4GEMMStore(quantType, n, k), load: load})
+		out = append(out, qwen4Entry{role: role, n: n, deviceWeight: quant.values(n, k), load: load})
 	}
 	mixer := func(prefix, role string, inject bool) {
 		vec(role+"_norm", prefix+".hc_norm.weight", HS)
 		gemm(role+"_down", q.HCLowRank*HS, HS, qwen4Scaled(read(prefix+".input_mix_weight_down.weight", q.HCLowRank*HS), quarter))
 		gemm(role+"_up", HS*q.HCLowRank, q.HCLowRank, read(prefix+".input_mix_weight_up.weight", HS*q.HCLowRank))
 		if inject {
-			f32mat(role+"_inject", S*HS, HS, qwen4Scaled(read(prefix+".block_inject_weight.weight", S*HS), quarter))
+			f32mat(role+"_inject", S*HS, qwen4Scaled(read(prefix+".block_inject_weight.weight", S*HS), quarter))
 		}
 	}
 	name := func(s string) string { return qwen4LayerName(l, s) }
@@ -220,7 +199,7 @@ func qwen4LayerPlan(ex formats.LayerWeightExtractor, l int, cfg formats.ModelCon
 		vec("ple_norm_key", name("ple.norm_key.weight"), HS)
 		vec("ple_norm_query", name("ple.norm_query.weight"), HS)
 		vec("ple_norm_conv", name("ple.norm_conv.weight"), HS)
-		f32mat("ple_conv", HS*taps, 0, func() ([]float32, error) {
+		f32mat("ple_conv", HS*taps, func() ([]float32, error) {
 			w, err := qwen4Read(ex, name("ple.conv1d.weight"), HS*q.PLEConvKernel)
 			if err != nil {
 				return nil, err
@@ -246,18 +225,18 @@ func qwen4LayerPlan(ex formats.LayerWeightExtractor, l int, cfg formats.ModelCon
 		}
 		gemm("ssm_qkv", convDim*H, H, permRows(read(name("linear_attn.in_proj_qkv.weight"), convDim*H), H, hd, 2*keyDim))
 		gemm("ssm_z", valDim*H, H, permRows(read(name("linear_attn.in_proj_z.weight"), valDim*H), H, hd, 0))
-		f32mat("ssm_beta", nv*H, H, permRows(read(name("linear_attn.in_proj_b.weight"), nv*H), H, 1, 0))
-		f32mat("ssm_alpha", nv*H, H, permRows(read(name("linear_attn.in_proj_a.weight"), nv*H), H, 1, 0))
+		f32mat("ssm_beta", nv*H, permRows(read(name("linear_attn.in_proj_b.weight"), nv*H), H, 1, 0))
+		f32mat("ssm_alpha", nv*H, permRows(read(name("linear_attn.in_proj_a.weight"), nv*H), H, 1, 0))
 		k := int(cfg.SSMConvKernel)
 		conv := permRows(read(name("linear_attn.conv1d.weight"), convDim*k), k, hd, 2*keyDim)
-		f32mat("ssm_conv", convDim*taps, 0, func() ([]float32, error) {
+		f32mat("ssm_conv", convDim*taps, func() ([]float32, error) {
 			w, err := conv()
 			if err != nil {
 				return nil, err
 			}
 			return qwen4SpreadTaps(w, convDim, k, 1, taps), nil
 		})
-		f32mat("ssm_a_dt_norm", 2*nv+hd, 0, func() ([]float32, error) {
+		f32mat("ssm_a_dt_norm", 2*nv+hd, func() ([]float32, error) {
 			a, err := qwen4Read(ex, name("linear_attn.A_log"), nv)
 			if err != nil {
 				return nil, err
@@ -306,12 +285,12 @@ func qwen4LayerPlan(ex formats.LayerWeightExtractor, l int, cfg formats.ModelCon
 
 	mixer(name("mlp_hyper_connection"), "mlp_hc", true)
 	E, sff := int(cfg.RoutedExperts), int(cfg.SharedExpertFF)
-	f32mat("ffn_gate_inp", E*H, H, read(name("mlp.gate.weight"), E*H))
+	f32mat("ffn_gate_inp", E*H, read(name("mlp.gate.weight"), E*H))
 	if sff > 0 {
 		gemm("shexp_gate", sff*H, H, read(name("mlp.shared_expert.gate_proj.weight"), sff*H))
 		gemm("shexp_up", sff*H, H, read(name("mlp.shared_expert.up_proj.weight"), sff*H))
 		gemm("shexp_down", H*sff, sff, read(name("mlp.shared_expert.down_proj.weight"), H*sff))
-		f32mat("shexp_gate_inp", H, H, read(name("mlp.shared_expert_gate.weight"), H))
+		f32mat("shexp_gate_inp", H, read(name("mlp.shared_expert_gate.weight"), H))
 	}
 	if l == 0 {
 		mixer(qwen4Prefix+"hyper_connection_mixer", "out_hc", false)
@@ -333,66 +312,33 @@ func qwen4Slice(load func() ([]float32, error), lo, hi int) func() ([]float32, e
 	}
 }
 
-// qwen4EntryBytes is the blob size of one entry.
-func qwen4EntryBytes(e qwen4Entry) int64 {
-	switch e.store {
-	case qwen4Q8:
-		return formats.Q8_0BytesForElemCount(e.n)
-	case qwen4Q4K:
-		return formats.Q4_KBytesForElemCount(e.n)
-	}
-	return int64(e.n) * 4
-}
-
-// qwen4EntryQuant is the backend format of one entry.
-func qwen4EntryQuant(e qwen4Entry) backend.QuantType {
-	switch e.store {
-	case qwen4Q8:
-		return backend.QUANT_Q_8_0
-	case qwen4Q4K:
-		return backend.QUANT_Q_4_K
-	}
-	return backend.QUANT_FP_32
-}
-
-// qwen4Offsets places the entries of a plan (inklingAlign-aligned, like the Inkling blobs) and returns the total size.
+// qwen4Offsets places the entries of a plan (blobAlign-aligned) and returns the total size.
 func qwen4Offsets(plan []qwen4Entry) ([]int64, int64) {
 	offs := make([]int64, len(plan))
 	var cur int64
 	for i, e := range plan {
 		offs[i] = cur
-		cur += (qwen4EntryBytes(e) + inklingAlign - 1) / inklingAlign * inklingAlign
+		cur += alignBlob(e.bytes)
 	}
 	return offs, cur
 }
 
 // computeQwen4LayerLayout is computeLayerLayout for the Qwen4 family: every tensor is an Extra role.
-func computeQwen4LayerLayout(ex formats.LayerWeightExtractor, l int, cfg formats.ModelConfig, quantType string) (gkvcache.TransformerWeightsLayout, error) {
-	plan, err := qwen4LayerPlan(ex, l, cfg, quantType)
+func computeQwen4LayerLayout(ex formats.LayerWeightExtractor, l int, cfg formats.ModelConfig, quant weightQuant) (gkvcache.TransformerWeightsLayout, error) {
+	plan, err := qwen4LayerPlan(ex, l, cfg, quant)
 	if err != nil {
 		return gkvcache.TransformerWeightsLayout{}, err
 	}
 	offs, total := qwen4Offsets(plan)
 	linear := l < len(cfg.LayerIsLinearAttn) && cfg.LayerIsLinearAttn[l]
-	lay := gkvcache.TransformerWeightsLayout{
-		HiddenDim: int(cfg.EmbeddingDim), NumHeads: int(cfg.HeadCount), NumKVHeads: int(cfg.KVHeadCount), HeadDim: int(cfg.HeadDim),
-		IntermediateDim:    int(cfg.RoutedExpertFF),
-		InputRMSNormOffset: -1, WqOffset: -1, WqBiasOffset: -1, WkOffset: -1, WkBiasOffset: -1, WvOffset: -1, WvBiasOffset: -1, WoOffset: -1,
-		PostRMSNormOffset: -1, PostAttnRMSNormOffset: -1, FFNRMSNormOffset: -1, PostFFWRMSNormOffset: -1, PostLayerNormOffset: -1, PostNormOffset: -1,
-		WgateOffset: -1, WupOffset: -1, WdownOffset: -1, InpGateOffset: -1, ProjOffset: -1, WqNormOffset: -1, WkNormOffset: -1,
-		RouterOffset: -1, SinksOffset: -1, SSMConv1DOffset: -1, SSMQKVOffset: -1, SSMGateOffset: -1, SSMAlphaOffset: -1, SSMBetaOffset: -1,
-		SSMAOffset: -1, SSMDtBiasOffset: -1, SSMNormOffset: -1, SSMOutOffset: -1,
-		TotalBytes: total, LayerOutputScale: 1, RMSNormEPS: cfg.RMSNormEPS, NormType: 0, RefKVLayer: l,
-		RoPETheta: cfg.RopeTheta, IsLinearAttn: linear, NumVHeads: int(cfg.SSMTimeStepRank), NumKHeads: int(cfg.SSMGroupCount),
-		SSMStateSize: int(cfg.SSMStateSize),
-		IsMoE:        true, NumExperts: int(cfg.RoutedExperts), ExpertsUsed: int(cfg.RoutedExpertsUsed), RouterQuant: backend.QUANT_FP_32,
-		Extra: map[string]gkvcache.ExtraTensor{},
-	}
+	lay := newRoleLayout(cfg, l, total)
+	lay.RoPETheta, lay.IsLinearAttn, lay.IsMoE = cfg.RopeTheta, linear, true
+	lay.NumVHeads, lay.NumKHeads, lay.SSMStateSize = int(cfg.SSMTimeStepRank), int(cfg.SSMGroupCount), int(cfg.SSMStateSize)
 	if l < len(cfg.LayerRotaryDims) {
 		lay.RotaryDim = int(cfg.LayerRotaryDims[l])
 	}
 	for i, e := range plan {
-		lay.Extra[e.role] = gkvcache.ExtraTensor{Offset: offs[i], Quant: qwen4EntryQuant(e)}
+		lay.Extra[e.role] = gkvcache.ExtraTensor{Offset: offs[i], Quant: e.quant}
 		if e.role == "ffn_gate_inp" {
 			lay.RouterOffset = offs[i]
 		}
@@ -401,8 +347,8 @@ func computeQwen4LayerLayout(ex formats.LayerWeightExtractor, l int, cfg formats
 }
 
 // packQwen4LayerData builds the layer blob of computeQwen4LayerLayout.
-func packQwen4LayerData(ex formats.LayerWeightExtractor, l int, cfg formats.ModelConfig, layout gkvcache.TransformerWeightsLayout, quantType string) ([]byte, error) {
-	plan, err := qwen4LayerPlan(ex, l, cfg, quantType)
+func packQwen4LayerData(ex formats.LayerWeightExtractor, l int, cfg formats.ModelConfig, layout gkvcache.TransformerWeightsLayout, quant weightQuant) ([]byte, error) {
+	plan, err := qwen4LayerPlan(ex, l, cfg, quant)
 	if err != nil {
 		return nil, err
 	}
@@ -419,17 +365,7 @@ func packQwen4LayerData(ex formats.LayerWeightExtractor, l int, cfg formats.Mode
 		if len(v) != e.n {
 			return nil, fmt.Errorf("qwen4: layer %d %s: %d values, want %d", l, e.role, len(v), e.n)
 		}
-		dst := buf[offs[i] : offs[i]+qwen4EntryBytes(e)]
-		raw := formats.Float32SliceToBytes(v)
-		switch e.store {
-		case qwen4F32:
-			copy(dst, raw)
-		case qwen4Q8:
-			err = formats.QuantizeF32ToQ8_0Bytes(raw, dst)
-		case qwen4Q4K:
-			err = formats.QuantizeF32ToQ4_KBytes(raw, dst)
-		}
-		if err != nil {
+		if err := encodeWeights(v, e.typ, buf[offs[i]:][:e.bytes]); err != nil {
 			return nil, fmt.Errorf("qwen4: layer %d %s: %w", l, e.role, err)
 		}
 	}

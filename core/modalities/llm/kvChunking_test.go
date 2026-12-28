@@ -116,17 +116,15 @@ func newCPUCtx(t *testing.T) (*gpuer.Gpuer, backend.DriverContext) {
 func TestChunkedPool_Ensure(t *testing.T) {
 	t.Run("no regions is an error", func(t *testing.T) {
 		_, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
+		p := chunkedPool{name: "test", mem: deviceKVMemory{}}
 		_, err := p.ensure(ctx, nil)
 		assert.Error(t, err)
 	})
 
 	t.Run("allocates the planned chunks and returns matching bases", func(t *testing.T) {
 		_, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
-		defer p.release(ctx.Driver)
+		p := chunkedPool{name: "test", mem: deviceKVMemory{}}
+		defer p.release()
 
 		regions := []int64{1024, 2048, 4096}
 		chunks, err := p.ensure(ctx, regions)
@@ -142,9 +140,8 @@ func TestChunkedPool_Ensure(t *testing.T) {
 
 	t.Run("same plan on a second call reuses the existing buffers", func(t *testing.T) {
 		_, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
-		defer p.release(ctx.Driver)
+		p := chunkedPool{name: "test", mem: deviceKVMemory{}}
+		defer p.release()
 
 		regions := []int64{1024, 2048}
 		first, err := p.ensure(ctx, regions)
@@ -161,9 +158,8 @@ func TestChunkedPool_Ensure(t *testing.T) {
 
 	t.Run("a changed plan frees the old buffers and allocates new ones", func(t *testing.T) {
 		_, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
-		defer p.release(ctx.Driver)
+		p := chunkedPool{name: "test", mem: deviceKVMemory{}}
+		defer p.release()
 
 		first, err := p.ensure(ctx, []int64{1024})
 		require.NoError(t, err)
@@ -181,9 +177,8 @@ func TestChunkedPool_Ensure(t *testing.T) {
 
 	t.Run("chunk contents are zeroed", func(t *testing.T) {
 		g, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
-		defer p.release(ctx.Driver)
+		p := chunkedPool{name: "test", mem: deviceKVMemory{}}
+		defer p.release()
 
 		chunks, err := p.ensure(ctx, []int64{256})
 		require.NoError(t, err)
@@ -200,14 +195,13 @@ func TestChunkedPool_Ensure(t *testing.T) {
 func TestChunkedPool_Release(t *testing.T) {
 	t.Run("frees buffers and resets state", func(t *testing.T) {
 		_, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
+		p := chunkedPool{name: "test", mem: deviceKVMemory{}}
 
 		_, err := p.ensure(ctx, []int64{1024, 2048})
 		require.NoError(t, err)
 		require.NotEmpty(t, p.buffers)
 
-		p.release(ctx.Driver)
+		p.release()
 		assert.Nil(t, p.buffers)
 		assert.Nil(t, p.bases)
 		assert.Nil(t, p.sizes)
@@ -215,32 +209,18 @@ func TestChunkedPool_Release(t *testing.T) {
 
 	t.Run("is a no-op on a zero-value pool", func(t *testing.T) {
 		var p chunkedPool
-		p.release(nil)
+		p.release()
 		assert.Nil(t, p.buffers)
 	})
 
 	t.Run("is idempotent", func(t *testing.T) {
 		_, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
+		p := chunkedPool{name: "test", mem: deviceKVMemory{}}
 		_, err := p.ensure(ctx, []int64{512})
 		require.NoError(t, err)
 
-		p.release(ctx.Driver)
-		p.release(ctx.Driver)
+		p.release()
+		p.release()
 		assert.Nil(t, p.buffers)
-	})
-
-	t.Run("nil driver skips freeing but still clears state", func(t *testing.T) {
-		_, ctx := newCPUCtx(t)
-		var p chunkedPool
-		p.name = "test"
-		_, err := p.ensure(ctx, []int64{512})
-		require.NoError(t, err)
-
-		p.release(nil)
-		assert.Nil(t, p.buffers)
-		assert.Nil(t, p.bases)
-		assert.Nil(t, p.sizes)
 	})
 }

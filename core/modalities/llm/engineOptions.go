@@ -20,17 +20,24 @@ type RunnerOptions struct {
 	Verbose        bool
 	OffloadStorage core.OffloadStorage
 	PinnedRatio    float64
-	// WeightQuant: empty means the checkpoint's own (native) quantization, kept as
-	// stored; "q4_k" opts an unquantized checkpoint into on-load quantization.
+	// WeightQuant is the format of all weights, routed experts included (weightQuant.go). Empty keeps every weight as the checkpoint stores it; only
+	// experts move to smaller formats if they do not fit into the memory the GPU can read, which "native" forbids. "q8_0", "q6_k", "q4_1" or "q4_k"
+	// converts every weight that gets smaller by it: less memory and more speed for less accuracy.
 	// KVQuant is the KV-cache format: "q8_0" (the default when empty), "q4_0"/"q4_1",
 	// or "fp32". See resolveKVQuantMode for fallbacks.
 	WeightQuant string
 	KVQuant     string
-	QoS         backend.GPUQoS
+	// Experts is where the routed experts of a mixture-of-experts model are kept.
+	Experts ExpertOptions
+	QoS     backend.GPUQoS
 
 	// BlockDiffusion is how a block-diffusion checkpoint (formats.ModelConfig.BlockDiffusion) is decoded; it is
 	// required for one and an error for any other checkpoint.
 	BlockDiffusion BlockDiffusionOptions
+
+	// DraftHeadPath is a GGUF file with the multi-token-prediction head of the model. The head is loaded as one more layer and drafts for
+	// speculative decoding (mtp.go). "auto" takes the file "mtp-<file name of the model>" next to the model if there is one and its head can run.
+	DraftHeadPath string
 
 	// ContextLength is the requested per-sequence context ceiling in tokens.
 	// 0 means auto. An explicit value that the checkpoint or the KV budget
@@ -53,10 +60,8 @@ type RunnerOptions struct {
 	LoRAMinLayer int
 	// KVBudgetBytes caps the KV cache pool. 0 derives one from GPULimitMB.
 	KVBudgetBytes int64
-	// KVOffloadDisk backs the KV cache with an mmap'd scratch file instead of
-	// device memory, so context length is bounded by disk rather than by the
-	// KV budget. Capacity, not speed.
-	KVOffloadDisk bool
+	// KVOffload is where the KV cache lives: device memory (default), host memory or a mapped file. A place the device cannot use fails the load.
+	KVOffload core.KVOffload
 	// KVCacheSeqs > 0 turns on prefix caching: the KV pool is split into this many
 	// fixed regions (sequences) and each remembers the tokens it holds, so a call
 	// whose prompt extends an earlier one prefills only the new tokens (see

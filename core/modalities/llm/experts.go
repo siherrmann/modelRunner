@@ -1,249 +1,315 @@
 package llm
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"sort"
+	"strings"
 	"unsafe"
 
 	"github.com/siherrmann/gpuer/backend"
+	gprogram "github.com/siherrmann/gpuer/core/engine/program"
+
 	"github.com/siherrmann/modelrunner/core/formats"
+	"github.com/siherrmann/modelrunner/core/graph/blocks"
 )
 
-// expertStore holds the routed experts of a mixture-of-experts model (Recursive Flint: 47 layers x 256 experts,
-// ~23 GB of Q4_1) outside the per-layer weight blobs. The compiled programs reach an expert through a table of
-// 64-bit device addresses, one per (layer, expert) "unit" = gate|up|down matrices back to back, so where a unit
-// lives is a property of the table, not of any kernel:
+// expertStore holds the routed experts of a mixture-of-experts model outside the per-layer weight blobs (Recursive Flint: 47 layers x 256 experts, ~23 GB
+// of Q4_1; Qwen 4: 40 x 256, 31 GB of FP8). It is the only one for all of them: how a checkpoint stores its experts is the business of an expertSource
+// (expertsSource.go), in which weight format they are kept that of expertFormats (expertsFormat.go). The compiled programs reach an expert through a
+// table of 64-bit device addresses, one per (layer, expert) "unit" = gate|up|down matrices back to back, so where a unit lives is a property of the
+// table, not of any kernel. A layer is a weight layer: a model that passes one several times finds the same row of the table every time.
 //
-//   - host: every unit is kept in pinned host memory that the GPU reads in place over PCIe (zero copy), the
-//     whole model fits in system RAM and nothing has to be streamed per layer;
-//   - resident: units promoted into the VRAM slot pool (expertCache) are read at memory bandwidth instead.
+// Every expert has one of three places: VRAM, pinned host memory that the GPU reads in place over PCIe (expertsLayer.go), or, if both are full, the
+// checkpoint file and the system's page cache (expertsCold.go). Each layer has the same number of experts in each; which ones follows their use
+// (expertsResidency.go). With enough VRAM all of them are there and no host memory is taken. Where device memory is host memory, that is the only place
+// besides the file.
 //
-// Which experts a token touches is decided on the device by the router (OP_MOE_ROUTE), which also counts uses per
-// (layer, expert) into the usage buffer; the host policy only ever reads those counters and rewrites table entries
-// between decode chunks, never inside a step.
+// Which experts a token touches is decided on the device by the router (OP_MOE_ROUTE), which also counts uses per (layer, expert) into the usage
+// buffer. The host reads those counters and rewrites table entries between decode steps; inside a step it only does so for cold experts.
 type expertStore struct {
 	driver    backend.GPUDriver
 	layers    int
 	experts   int
-	matBytes  int64
-	unitBytes int64
+	topK      int              // experts per token
+	visits    int              // how many routed layers a token passes
+	geometry  []expertGeometry // per layer, zero for dense layers
+	stored    []expertLayout   // per layer: how the checkpoint has them; geometry has the types they are kept in
+	unitBytes int64            // the largest unit of any layer
 	isMoE     []bool
-
-	hostBufs [][]byte            // per layer: experts*unitBytes, nil for dense layers
-	hostPtrs []backend.DevicePtr // per layer: device-visible address of hostBufs[l]
-	hostOnly []backend.DevicePtr // CPU / unified-memory platforms: driver allocations that are their own host memory
-	vram     []bool              // per layer: the whole layer is permanently resident in VRAM (it did not fit the pinned-memory budget)
+	places    []*expertLayer // nil for dense layers
+	stage     *expertStage   // where the GPU reads cold experts, nil if there are none
+	source    expertSource   // the checkpoint, nil after the fill if no expert is cold
 
 	table       backend.DevicePtr // uint64[layers*experts]
 	tableShadow []uint64
 	usage       backend.DevicePtr // uint32[layers*experts]
-
-	pinned      bool
-	hostSize    int64
-	pinnedAlloc []bool // per layer: hostBufs[l] is driver-owned pinned memory (backend.PinnedAllocator), freed by close
-	cache       *expertCache
-
-	// inkling: the checkpoint stores each layer's experts as one fused gate|up tensor (ffn_gate_up_exps, [E][2*FF][H]) and
-	// a down tensor ([E][H][FF]) in any ggml format; the store requantizes them to the Q4_1 units the expert kernels read
-	// (see experts_inkling.go). hidden / expertFF are H and FF.
-	inkling          bool
-	hidden, expertFF int
-	// qwen4: the checkpoint stores every expert's gate, up and down as tensors of their own (experts_qwen4.go).
-	qwen4 bool
-	// tier: the units are backend.MoETierUnit (a header naming each projection's ternary format), copied as the
-	// ternary GGUF stores them (experts_qwen4.go); unitBytes is then the largest unit, matBytes the largest matrix.
-	tier qwen4TierSource
+	residency   *expertResidency
 }
 
-// expertUnitGeometry derives the per-expert matrix size from the first routed layer's tensors.
-func expertUnitGeometry(ex formats.LayerWeightExtractor, cfg formats.ModelConfig) (matBytes int64, err error) {
-	if cfg.Inkling != nil {
-		return inklingExpertGeometry(ex, cfg)
-	}
-	if _, tier := ex.(qwen4TierSource); cfg.Qwen4 != nil && tier {
-		m, _, err := qwen4TierGeometry(cfg)
-		return m, err
-	}
-	if cfg.Qwen4 != nil {
-		return qwen4ExpertGeometry(ex, cfg)
-	}
-	for l := 0; l < int(cfg.BlockCount); l++ {
-		if l >= len(cfg.LayerIsMoE) || !cfg.LayerIsMoE[l] {
-			continue
-		}
-		gate, ok1 := ex.GetTensorInfo(fmt.Sprintf("blk.%d.ffn_gate_exps.weight", l))
-		up, ok2 := ex.GetTensorInfo(fmt.Sprintf("blk.%d.ffn_up_exps.weight", l))
-		down, ok3 := ex.GetTensorInfo(fmt.Sprintf("blk.%d.ffn_down_exps.weight", l))
-		if !ok1 || !ok2 || !ok3 {
-			return 0, fmt.Errorf("layer %d: routed expert tensors (ffn_{gate,up,down}_exps.weight) are missing", l)
-		}
-		for _, t := range []formats.TensorInfo{gate, up, down} {
-			if t.Type != 3 {
-				return 0, fmt.Errorf("layer %d: expert tensor %s has ggml type %d; only Q4_1 (3) experts are supported", l, t.Name, t.Type)
-			}
-		}
-		E := int64(cfg.RoutedExperts)
-		if int64(len(gate.Data))%E != 0 || len(gate.Data) != len(up.Data) || len(gate.Data) != len(down.Data) {
-			return 0, fmt.Errorf("layer %d: expert tensors disagree in size (gate %d up %d down %d, %d experts)", l, len(gate.Data), len(up.Data), len(down.Data), E)
-		}
-		return int64(len(gate.Data)) / E, nil
-	}
-	return 0, fmt.Errorf("no routed layer found")
+// ExpertOptions says how the routed experts of a mixture-of-experts model are kept. The zero value is right for almost everyone.
+type ExpertOptions struct {
+	// VRAMBytes and HostBytes are what the experts may take of VRAM and of host memory that the GPU reads. 0 leaves it to the free memory, a negative
+	// number is none.
+	VRAMBytes, HostBytes int64
+	// CacheDir is where the units of a large model are kept for the next load, empty for the user's cache directory.
+	CacheDir string
+	// CacheMinBytes is the size from which on that is done, 0 for 1 GB.
+	CacheMinBytes int64
 }
 
-// newExpertStore repacks every routed layer of the checkpoint into unit-contiguous host memory, registers it with
-// the driver for zero-copy GPU reads and builds the pointer table. release is called periodically with the layers
-// done so far so the caller can drop the checkpoint's page cache while copying.
-func newExpertStore(driver backend.GPUDriver, ex formats.LayerWeightExtractor, cfg formats.ModelConfig, verbose bool, release func()) (*expertStore, error) {
-	matBytes, err := expertUnitGeometry(ex, cfg)
-	if err != nil {
-		return nil, err
-	}
-	unitBytes := 3 * matBytes
-	tier, _ := ex.(qwen4TierSource)
-	if cfg.Qwen4 == nil {
-		tier = nil
-	}
-	if tier != nil {
-		_, unitBytes, _ = qwen4TierGeometry(cfg)
-	}
+// expertMemory is how many bytes the experts may take in VRAM and in host memory.
+type expertMemory struct{ vram, host int64 }
+
+// expertLoad is what newExpertStore needs besides the checkpoint's contents.
+type expertLoad struct {
+	Options    ExpertOptions
+	Quant      weightQuant
+	Memory     expertMemory // see expertBudget
+	Checkpoint string       // path of the checkpoint's file or directory, "" if it has none
+	Verbose    bool
+	Release    func() // called now and then so that the caller can drop the checkpoint's page cache, may be nil
+}
+
+// newExpertStore brings the experts of every routed layer of the checkpoint to their places and builds the pointer table. Cold experts are read from
+// ex during the generation: what it reads from has to stay open until the store is closed.
+func newExpertStore(driver backend.GPUDriver, ex formats.LayerWeightExtractor, cfg formats.ModelConfig, load expertLoad) (*expertStore, error) {
 	s := &expertStore{
-		driver: driver, layers: int(cfg.BlockCount), experts: int(cfg.RoutedExperts), tier: tier,
-		matBytes: matBytes, unitBytes: unitBytes,
-		isMoE:   make([]bool, cfg.BlockCount),
-		inkling: cfg.Inkling != nil, qwen4: cfg.Qwen4 != nil, hidden: int(cfg.EmbeddingDim), expertFF: int(cfg.RoutedExpertFF),
+		driver: driver, layers: int(cfg.BlockCount), experts: int(cfg.RoutedExperts), topK: int(cfg.RoutedExpertsUsed),
+		isMoE: make([]bool, cfg.BlockCount), places: make([]*expertLayer, cfg.BlockCount),
 	}
 	copy(s.isMoE, cfg.LayerIsMoE)
-	s.hostBufs = make([][]byte, s.layers)
-	s.hostPtrs = make([]backend.DevicePtr, s.layers)
-	s.hostOnly = make([]backend.DevicePtr, s.layers)
-	s.vram = make([]bool, s.layers)
-	s.pinnedAlloc = make([]bool, s.layers)
-
-	_, canPin := driver.(backend.AsyncCopier)
-	_, hasHostPtr := driver.(interface {
-		HostDevicePtr(b []byte) (backend.DevicePtr, bool)
-	})
-	_, hasPinnedAlloc := driver.(backend.PinnedAllocator)
-	s.pinned = (canPin && hasHostPtr) || hasPinnedAlloc
-	layerBytes := int64(s.experts) * s.unitBytes
-
-	// The Windows HIP runtime stops accepting pinned host memory at roughly 36.5%% of physical RAM (22.5 GiB of 61.6 GiB; past
-	// that the next copy fails with code 719 and the process aborts), so pin only up to 32%% (re-measured 2026-10-24 with hipHostMalloc: 21.1 GiB of 61.6 GiB ran, 21.56 GiB aborted) and keep the remaining
-	// layers resident in VRAM instead.
-	pinBudget := int64(1) << 62
-	if s.pinned {
-		if ram := totalPhysicalBytes(); ram > 0 {
-			pinBudget = int64(float64(ram) * 0.32)
-		}
-		if moePinBytes >= 0 {
-			pinBudget = moePinBytes
+	for _, l := range cfg.Visits() {
+		if s.isMoE[l] {
+			s.visits++
 		}
 	}
-
-	// Allocate one host buffer per routed layer and fill them from the checkpoint (or the repacked cache file),
-	// see experts_load.go.
-	if err := s.allocAndFill(ex, layerBytes, pinBudget, verbose, release); err != nil {
+	if err := s.load(ex, cfg, load); err != nil {
 		s.close()
 		return nil, err
-	}
-
-	// Pointer table (all entries point at the host copy) and the usage counters.
-	s.tableShadow = make([]uint64, s.layers*s.experts)
-	for l := 0; l < s.layers; l++ {
-		if !s.isMoE[l] {
-			continue
-		}
-		base := uint64(expertUnitAddress(s.hostPtrs[l]))
-		for e := 0; e < s.experts; e++ {
-			s.tableShadow[l*s.experts+e] = base + uint64(e)*uint64(s.unitBytes)
-		}
-	}
-	// The expert kernels reach a unit only by dereferencing its table entry, so these slabs are an argument to no
-	// kernel and are resident on no encoder unless the driver is told about them (backend.AddressableResidency).
-	s.declareResident()
-	s.table, err = driver.Alloc(int64(len(s.tableShadow)) * 8)
-	if err != nil {
-		return nil, fmt.Errorf("expert store: table: %w", err)
-	}
-	if err := driver.MemcpyH2D(s.table, unsafe.Slice((*byte)(unsafe.Pointer(&s.tableShadow[0])), len(s.tableShadow)*8)); err != nil {
-		return nil, fmt.Errorf("expert store: table upload: %w", err)
-	}
-	s.usage, err = driver.Alloc(int64(s.layers*s.experts) * 4)
-	if err != nil {
-		return nil, fmt.Errorf("expert store: usage: %w", err)
-	}
-	if err := driver.MemcpyH2D(s.usage, make([]byte, s.layers*s.experts*4)); err != nil {
-		return nil, fmt.Errorf("expert store: usage clear: %w", err)
-	}
-	if verbose {
-		mode := "host memory"
-		if s.pinned {
-			mode = "pinned host memory, read in place by the GPU"
-		}
-		fmt.Fprintf(os.Stderr, "[moe] expert store: %d routed layers x %d experts, %d KB per expert, %.1f GB in %s\n",
-			countTrue(s.isMoE), s.experts, s.unitBytes>>10, float64(s.hostSize)/(1<<30), mode)
 	}
 	return s, nil
 }
 
-// expertUnitAddress is the address the expert kernels dereference for a layer's unit slab. CUDA and ROCm device
-// pointers are plain addresses in the GPU's own space, so RawPointer is already right there. Metal buffers are not:
-// RawPointer is the CPU virtual address of the shared allocation, while a shader dereferencing a 64-bit table entry
-// needs the buffer's gpuAddress, which is a different number. Writing the CPU address into the table makes every
-// expert read land somewhere unmapped, and the GPU returns zeros instead of faulting -- which is why a model whose
-// FFN is entirely routed still produced fluent-looking logits of a single token.
-func expertUnitAddress(p backend.DevicePtr) uintptr {
-	if g, ok := p.(interface{ GPUAddress() uintptr }); ok {
-		if a := g.GPUAddress(); a != 0 {
-			return a
+// load is the work of newExpertStore.
+func (s *expertStore) load(ex formats.LayerWeightExtractor, cfg formats.ModelConfig, load expertLoad) error {
+	caps := backend.MoECapsOf(s.driver)
+	switch {
+	case s.visits == 0 || s.experts == 0 || s.topK == 0:
+		return errors.New("expert store: the model has no routed layer")
+	case s.experts > caps.MaxExperts:
+		return fmt.Errorf("expert store: %d experts per layer, the kernels of %s take %d", s.experts, s.driver.Name(), caps.MaxExperts)
+	}
+	var err error
+	if s.source, err = newExpertSource(ex, cfg); err != nil {
+		return err
+	}
+	kernels := newExpertFormats(caps)
+	if s.geometry, s.stored, err = kernels.units(s.source, s.isMoE); err != nil {
+		return fmt.Errorf("expert store: %w", err)
+	}
+	if !caps.Gateless && slices.ContainsFunc(s.geometry, func(g expertGeometry) bool { return g.gateless }) {
+		return fmt.Errorf("expert store: %s has no kernels for experts without a gate", s.driver.Name())
+	}
+	s.geometry = kernels.convert(s.geometry, load.Quant)
+	if load.Memory.vram > 0 && !load.Quant.native { // a device with memory of its own
+		s.geometry = kernels.fitInSteps(s.geometry, s.experts, load.Memory.host+load.Memory.vram-splitBytes(s.geometry))
+	}
+	for _, g := range s.geometry {
+		s.unitBytes = max(s.unitBytes, g.unitBytes())
+	}
+	if load.Verbose {
+		s.printFormats()
+	}
+
+	split, err := splitExperts(s.geometry, s.experts, load.Memory)
+	if err != nil {
+		return err
+	}
+	if split.cold > 0 {
+		if s.stage, err = newExpertStage(s.driver, s.unitBytes, split.cold); err != nil {
+			return err
 		}
 	}
-	return p.RawPointer()
+	for l, routed := range s.isMoE {
+		if !routed {
+			continue
+		}
+		if s.places[l], err = newExpertLayer(s.driver, s.geometry[l].unitBytes(), s.experts, split.hot, split.warm); err != nil {
+			return fmt.Errorf("expert store: layer %d: %w", l, err)
+		}
+	}
+	if err := s.fill(load); err != nil {
+		return err
+	}
+	if s.stage == nil {
+		s.source.close()
+		s.source = nil
+	}
+	if r, ok := s.driver.(backend.AddressableResidency); ok { // only the table names these buffers, no kernel argument does
+		r.AddResidentBuffers(s.buffers())
+	}
+	if err := s.newTable(); err != nil {
+		return err
+	}
+	s.residency = newExpertResidency(s)
+	if load.Verbose {
+		gb := func(perLayer int) float64 {
+			return float64(int64(perLayer*countTrue(s.isMoE))*s.meanUnitBytes()) / (1 << 30)
+		}
+		fmt.Fprintf(os.Stderr, "[moe] expert store: %d routed layers x %d experts, up to %d KB per expert; of each layer %d in VRAM (%.1f GB), %d in host memory (%.1f GB), %d in the file (%.1f GB)\n",
+			countTrue(s.isMoE), s.experts, s.unitBytes>>10, split.hot, gb(split.hot), split.warm, gb(split.warm), split.cold, gb(split.cold))
+	}
+	return nil
 }
 
-// unitBuffers lists the allocations the table entries address, for the compiled program's residency list
-// (gengine.VMBuffers.MoEUnits). Pinned host ranges are not driver allocations and need no declaring.
-func (s *expertStore) unitBuffers() []backend.DevicePtr {
+// newTable allocates the pointer table and the usage counters.
+func (s *expertStore) newTable() (err error) {
+	s.tableShadow = make([]uint64, s.layers*s.experts)
+	for l, y := range s.places {
+		if y == nil {
+			continue
+		}
+		for e, place := range y.place {
+			if place != coldExpert {
+				s.tableShadow[l*s.experts+e] = y.address(place)
+			}
+		}
+	}
+	if s.table, err = s.driver.Alloc(int64(len(s.tableShadow)) * 8); err != nil {
+		return fmt.Errorf("expert store: table: %w", err)
+	}
+	if err := s.uploadTable(); err != nil {
+		return err
+	}
+	if s.usage, err = s.driver.Alloc(int64(s.layers*s.experts) * 4); err != nil {
+		return fmt.Errorf("expert store: usage: %w", err)
+	}
+	if err := s.driver.MemcpyH2D(s.usage, make([]byte, s.layers*s.experts*4)); err != nil {
+		return fmt.Errorf("expert store: usage clear: %w", err)
+	}
+	return nil
+}
+
+// layerBytes is the size of layer l's units.
+func (s *expertStore) layerBytes(l int) int64 { return int64(s.experts) * s.geometry[l].unitBytes() }
+
+// meanUnitBytes is the size of a unit averaged over the routed layers.
+func (s *expertStore) meanUnitBytes() int64 {
+	var sum int64
+	for _, g := range s.geometry {
+		sum += g.unitBytes()
+	}
+	return sum / int64(countTrue(s.isMoE))
+}
+
+// formats lists the weight formats of all layers for the graph builders, nil for a model without routed experts.
+func (s *expertStore) formats() []blocks.ExpertFormat {
 	if s == nil {
 		return nil
 	}
-	seen := map[uintptr]bool{}
-	var out []backend.DevicePtr
-	add := func(p backend.DevicePtr) {
-		if p == nil || p.Uintptr() == 0 || seen[p.Uintptr()] {
-			return
-		}
-		seen[p.Uintptr()] = true
-		out = append(out, p)
-	}
-	for l := 0; l < s.layers; l++ {
-		if s.isMoE[l] {
-			add(s.hostPtrs[l])
-		}
-	}
-	if s.cache != nil {
-		for _, p := range s.cache.slotBuffers() {
-			add(p)
-		}
+	out := make([]blocks.ExpertFormat, len(s.geometry))
+	for l, g := range s.geometry {
+		out[l] = g.ExpertFormat
 	}
 	return out
 }
 
-// declareResident tells the driver about every buffer the table addresses, and is called again whenever a table
-// entry starts pointing somewhere new (the VRAM slot pool). Idempotent.
-func (s *expertStore) declareResident() {
-	if r, ok := s.driver.(backend.AddressableResidency); ok {
-		r.AddResidentBuffers(s.unitBuffers())
-	}
+// tiered reports whether the experts are tier units (backend.MoETierUnit).
+func (s *expertStore) tiered() bool {
+	return s != nil && slices.ContainsFunc(s.geometry, func(g expertGeometry) bool { return g.GateUp == gprogram.QUANT_MOE_TIER })
 }
 
-// undeclareResident drops them again; it must run before the buffers are freed, so no later encoder names a dead
-// buffer.
-func (s *expertStore) undeclareResident() {
-	if r, ok := s.driver.(backend.AddressableResidency); ok {
-		r.RemoveResidentBuffers(s.unitBuffers())
+// buffers are the allocations that table entries point into.
+func (s *expertStore) buffers() (out []backend.DevicePtr) {
+	for _, y := range s.places {
+		if y != nil {
+			out = append(out, y.buffers()...)
+		}
 	}
+	if s.stage != nil {
+		out = append(out, s.stage.host.device)
+	}
+	return out
+}
+
+// splitBytes is what sharing out the experts can cost: per layer one free place in host memory and less than one unit of unused VRAM.
+func splitBytes(geometry []expertGeometry) (n int64) {
+	for _, g := range geometry {
+		n += 2 * g.unitBytes()
+	}
+	return n
+}
+
+// expertSplit is how many experts of each layer have a place in VRAM and in host memory, and how many stay in the file.
+type expertSplit struct{ hot, warm, cold int }
+
+// splitExperts shares out the experts: as many as fit go to VRAM, all of them if possible, the others to host memory. What does not fit there either
+// is cold. Then the host memory also needs room for all cold experts of a layer at once.
+func splitExperts(geometry []expertGeometry, experts int, memory expertMemory) (expertSplit, error) {
+	var perPlace, unit int64 // one unit of every layer, the largest unit
+	for _, g := range geometry {
+		perPlace += g.unitBytes()
+		unit = max(unit, g.unitBytes())
+	}
+	s := expertSplit{hot: int(min(int64(experts), memory.vram/perPlace))}
+	need := func(warm int) int64 {
+		return int64(hostPlaces(s.hot, warm))*perPlace + int64(experts-s.hot-warm)*unit
+	}
+	for s.warm = experts - s.hot; s.warm >= 0; s.warm-- {
+		if need(s.warm) <= memory.host {
+			s.cold = experts - s.hot - s.warm
+			return s, nil
+		}
+	}
+	return expertSplit{}, fmt.Errorf("the experts do not fit: %.1f GB of VRAM and %.1f GB of host memory are free for them, %.1f GB are missing",
+		float64(memory.vram)/(1<<30), float64(memory.host)/(1<<30), float64(need(0)-memory.host)/(1<<30))
+}
+
+// swap exchanges two experts of layer l, see expertLayer.swap; uploadTable makes the change known to the programs.
+func (s *expertStore) swap(l, out, in int) error {
+	y := s.places[l]
+	if err := y.swap(s.driver, out, in); err != nil {
+		return fmt.Errorf("expert store: layer %d: %w", l, err)
+	}
+	for _, e := range []int{out, in} {
+		s.tableShadow[l*s.experts+e] = y.address(y.place[e])
+	}
+	return nil
+}
+
+// uploadTable brings the pointer table to the device.
+func (s *expertStore) uploadTable() error {
+	if err := s.driver.MemcpyH2D(s.table, unsafe.Slice((*byte)(unsafe.Pointer(&s.tableShadow[0])), len(s.tableShadow)*8)); err != nil {
+		return fmt.Errorf("expert store: table upload: %w", err)
+	}
+	return nil
+}
+
+// printFormats tells in which formats the experts are kept.
+func (s *expertStore) printFormats() {
+	count := map[string]int{}
+	for l, g := range s.geometry {
+		if !s.isMoE[l] {
+			continue
+		}
+		for i, matrix := range []string{"gate/up ", "down "} {
+			stored, kept := s.stored[l].typeOf(2*i), g.typeOf(2*i)
+			name := weightFormatNames[stored]
+			if kept != stored {
+				name += " -> " + weightFormatNames[kept]
+			}
+			count[matrix+name]++
+		}
+	}
+	names := make([]string, 0, len(count))
+	for name, n := range count {
+		names = append(names, fmt.Sprintf("%s (%d layers)", name, n))
+	}
+	sort.Strings(names)
+	fmt.Fprintf(os.Stderr, "[moe] expert weights: %s\n", strings.Join(names, ", "))
 }
 
 func countTrue(v []bool) (n int) {
@@ -255,23 +321,20 @@ func countTrue(v []bool) (n int) {
 	return
 }
 
-// close releases the table/usage buffers, the VRAM cache and the pinned host ranges (driver-owned allocations are freed
-// here; ranges of a driver without PinnedAllocator stay registered until the driver closes). Idempotent.
+// close releases the experts, the table and the counters. Idempotent, and nothing to do for a model without experts.
 func (s *expertStore) close() {
 	if s == nil {
 		return
 	}
-	s.undeclareResident()
-	s.cache.close()
-	for _, p := range s.hostOnly {
-		if p != nil {
-			_ = s.driver.Free(p)
-		}
+	if r, ok := s.driver.(backend.AddressableResidency); ok {
+		r.RemoveResidentBuffers(s.buffers()) // before they are freed, so that no later encoder names a dead buffer
 	}
-	for l, v := range s.vram {
-		if v && s.hostPtrs[l] != nil {
-			_ = s.driver.Free(s.hostPtrs[l])
-		}
+	for _, y := range s.places {
+		y.close(s.driver)
+	}
+	s.stage.close()
+	if s.source != nil {
+		s.source.close()
 	}
 	if s.table != nil {
 		_ = s.driver.Free(s.table)
@@ -279,58 +342,54 @@ func (s *expertStore) close() {
 	if s.usage != nil {
 		_ = s.driver.Free(s.usage)
 	}
-	if pa, ok := s.driver.(backend.PinnedAllocator); ok {
-		for l, own := range s.pinnedAlloc {
-			if own && s.hostBufs[l] != nil {
-				_ = pa.FreePinned(s.hostBufs[l])
-				s.hostBufs[l], s.hostPtrs[l], s.pinnedAlloc[l] = nil, nil, false
-			}
-		}
-	}
-	s.hostOnly, s.table, s.usage = nil, nil, nil
+	s.places, s.table, s.usage, s.stage, s.source = nil, nil, nil, nil, nil
 }
 
-// moeCacheSlots, when not negative, fixes the VRAM expert cache at that many slots instead of sizing it from free memory,
-// and moePinBytes, when not negative, replaces the pinned host memory budget of the routed layers. Production leaves both
-// at -1; they are variables so the tests can reach the cache and the VRAM-resident layers of a tiny checkpoint.
-var (
-	moeCacheSlots       = -1
-	moePinBytes   int64 = -1
-)
+// expertWorkspaceBytes is what has to stay free in VRAM next to the weights and the KV cache: the activations of a 2048-row prefill tile
+// (routedTileBytes), graph workspace, and what the desktop and other programs hold. Windows does not refuse memory beyond that, it moves
+// allocations into system memory: with 1.6 GB left free the activations went there, and prefill ran at half its speed.
+const expertWorkspaceBytes = 1950 << 20
 
-// autoCache sizes the VRAM expert cache from what is free after the dense weights are resident, keeping `reserve`
-// bytes for the KV pool, activations and graph workspace of a generation. It is best effort: any failure leaves the
-// store host-only, which is slower but correct.
-func (s *expertStore) autoCache(verbose bool, gpuLimitMB int) {
-	if s == nil || s.cache != nil {
-		return
+// expertBudget is the memory the experts may take. In VRAM it is what is free now, less what this model still allocates (reserved: its KV cache, dense
+// layers that move into VRAM later) and the workspace of a generation; gpuLimitMB > 0 is a budget for the whole model, its dense layers in VRAM
+// (resident) included. A device that does not report its memory has none of its own. In host memory it is pinnable, what the GPU may still be given.
+func expertBudget(driver backend.GPUDriver, options ExpertOptions, gpuLimitMB int, resident, reserved, pinnable int64) expertMemory {
+	m := expertMemory{host: pinnable}
+	if mi, ok := driver.(backend.MemoryInfoer); ok {
+		free, _ := mi.FreeMemory()
+		m.vram = free - reserved - expertWorkspaceBytes
 	}
-	var bytes int64
-	if moeCacheSlots >= 0 {
-		bytes = int64(moeCacheSlots) * s.unitBytes
-	} else if mi, ok := s.driver.(backend.MemoryInfoer); ok {
-		free, total := mi.FreeMemory()
-		reserve := int64(2800) << 20 // KV pool (<= 1 GB at the default budget), activations, graph workspace + headroom for other apps
-		if r := total / 6; r > reserve {
-			reserve = r
-		}
-		bytes = free - reserve
+	if options.VRAMBytes != 0 {
+		m.vram = options.VRAMBytes
 	}
 	if gpuLimitMB > 0 {
-		// --gpu-limit-mb is a budget for the whole model: the dense weights, KV pool and workspace come first
-		if capBytes := (int64(gpuLimitMB) << 20) - (3 << 30); capBytes < bytes {
-			bytes = capBytes
+		m.vram = min(m.vram, int64(gpuLimitMB)<<20-resident-reserved-expertWorkspaceBytes)
+	}
+	if options.HostBytes != 0 {
+		m.host = options.HostBytes
+	}
+	const most = 1 << 61 // unlimited, and the sum of both does not overflow
+	return expertMemory{vram: min(most, max(0, m.vram)), host: min(most, max(0, m.host))}
+}
+
+// routedTileBytes is what a prefill tile of 2048 rows needs in VRAM for its activations, with room to spare.
+const routedTileBytes = 1200 << 20
+
+// routedTile is the largest prefill tile of a routed model in rows, and the rows whose work costs as much as a tile does whatever its size. Every tile
+// streams all experts it touches once, over PCIe when they are not in VRAM, so big tiles win (Flint, 7.4k prompt: 385 tok/s at 512 rows, 528 at
+// 1024, 648 at 2048). They are taken when their activations fit into the free VRAM, the pool of an earlier tile included.
+//
+// Inkling 2 and Qwen 4 stay at 512 rows whatever the memory allows. Measured on Metal with Inkling 2 Mini at 2000 tokens: 48.7 tok/s at 128 rows, 53.9
+// at 512, 44.0 at 1088. The experts want a wide tile, but the cost of the attention grows with rows x key range, and past 512 rows that wins.
+func (mr *ModelRunner) routedTile() (maxRows, fixedRows int) {
+	cfg := mr.Extractor.GetModelConfig()
+	if cfg.Inkling != nil || cfg.Qwen4 != nil {
+		return 512, 384
+	}
+	if mi, ok := mr.Gpuer.Driver.(backend.MemoryInfoer); ok {
+		if free, _ := mi.FreeMemory(); free+int64(mr.actPoolSize) <= routedTileBytes {
+			return 512, 384
 		}
 	}
-	if bytes <= 0 {
-		return
-	}
-	if err := s.newExpertCache(bytes); err != nil {
-		fmt.Fprintf(os.Stderr, "[moe] no VRAM expert cache: %v\n", err)
-		return
-	}
-	if (verbose) && s.cache != nil {
-		fmt.Fprintf(os.Stderr, "[moe] VRAM expert cache: %d slots (%.1f GB), %.0f%% of the routed experts\n", s.cache.slots,
-			float64(int64(s.cache.slots)*s.unitBytes)/(1<<30), 100*float64(s.cache.slots)/float64(countTrue(s.isMoE)*s.experts))
-	}
+	return 2048, 1536
 }

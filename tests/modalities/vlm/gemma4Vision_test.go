@@ -14,12 +14,16 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/modelrunner/core"
+	"github.com/siherrmann/modelrunner/core/media/audio"
+	"github.com/siherrmann/modelrunner/core/media/image"
+	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
 	"github.com/siherrmann/modelrunner/core/modalities/vlm"
 )
@@ -45,12 +49,10 @@ func requireFiles(t *testing.T, paths ...string) {
 	}
 }
 
-func TestGemma4Runner_CreateCompletion(t *testing.T) {
+func TestGiveSenses_gemma4(t *testing.T) {
 	t.Run("an image", func(t *testing.T) {
-		describe := func(t *testing.T, r *vlm.Gemma4Runner) {
-			out, err := r.CreateCompletion(context.Background(), mountainImage, "", "Describe this image in one sentence.", 32, nil, nil)
-			require.NoError(t, err)
-			t.Logf("answer: %q", out)
+		describe := func(t *testing.T, r *llm.ModelRunner) {
+			out, _ := ask(t, r, mountainImage, "", "Describe this image in one sentence.", 32)
 			low := strings.ToLower(out)
 			assert.True(t, strings.Contains(low, "mountain") || strings.Contains(low, "peak") || strings.Contains(low, "valley"),
 				"answer should describe the mountain scene: %q", out)
@@ -58,63 +60,47 @@ func TestGemma4Runner_CreateCompletion(t *testing.T) {
 
 		t.Run("gguf plus mmproj", func(t *testing.T) {
 			requireFiles(t, gemma4GGUF, gemma4MMProj, mountainImage)
-			r, err := vlm.NewGemma4RunnerWithMMProj(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}, gemma4GGUF, gemma4MMProj)
-			require.NoError(t, err)
-			defer r.Close()
+			r := sensing(t, gemma4GGUF, gemma4MMProj, llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false})
 			describe(t, r)
 		})
 
 		t.Run("safetensors checkpoint", func(t *testing.T) {
 			requireFiles(t, gemma4Safetensors, mountainImage)
-			r, err := vlm.NewGemma4Runner(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}, gemma4Safetensors)
-			require.NoError(t, err)
-			defer r.Close()
+			r := sensing(t, gemma4Safetensors, "", llm.RunnerOptions{WeightQuant: "q4_k", Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false})
 			describe(t, r)
 		})
 	})
 
 	t.Run("an audio clip", func(t *testing.T) {
-		transcribe := func(t *testing.T, r *vlm.Gemma4Runner) {
-			out, err := r.CreateCompletion(context.Background(), "", speechClip, "Transcribe this audio.", 24, nil, nil)
-			require.NoError(t, err)
-			t.Logf("transcript: %q", out)
+		transcribe := func(t *testing.T, r *llm.ModelRunner) {
+			out, _ := ask(t, r, "", speechClip, "Transcribe this audio.", 24)
 			low := strings.ToLower(out)
 			assert.Contains(t, low, "happening in our world", "transcript should start with the clip's first sentence: %q", out)
 		}
 
 		t.Run("gguf plus mmproj", func(t *testing.T) {
 			requireFiles(t, gemma4GGUF, gemma4MMProj, speechClip)
-			r, err := vlm.NewGemma4RunnerWithMMProj(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}, gemma4GGUF, gemma4MMProj)
-			require.NoError(t, err)
-			defer r.Close()
+			r := sensing(t, gemma4GGUF, gemma4MMProj, llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false})
 			transcribe(t, r)
 		})
 
 		t.Run("safetensors checkpoint", func(t *testing.T) {
 			requireFiles(t, gemma4Safetensors, speechClip)
-			r, err := vlm.NewGemma4Runner(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}, gemma4Safetensors)
-			require.NoError(t, err)
-			defer r.Close()
+			r := sensing(t, gemma4Safetensors, "", llm.RunnerOptions{WeightQuant: "q4_k", Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false})
 			transcribe(t, r)
 		})
 	})
 
 	t.Run("an mp3 clip", func(t *testing.T) {
 		requireFiles(t, gemma4GGUF, gemma4MMProj, speechMP3)
-		r, err := vlm.NewGemma4RunnerWithMMProj(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}, gemma4GGUF, gemma4MMProj)
-		require.NoError(t, err)
-		defer r.Close()
-		out, err := r.CreateCompletion(context.Background(), "", speechMP3, "Transcribe this audio.", 24, nil, nil)
-		require.NoError(t, err)
-		t.Logf("mp3 transcript: %q", out)
+		r := sensing(t, gemma4GGUF, gemma4MMProj, llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false})
+		out, _ := ask(t, r, "", speechMP3, "Transcribe this audio.", 24)
 		assert.Contains(t, strings.ToLower(out), "happening in our world", "mp3 transcript should start with the clip's first sentence: %q", out)
 	})
 
 	t.Run("an image and an audio clip together", func(t *testing.T) {
 		requireFiles(t, gemma4GGUF, gemma4MMProj, mountainImage, speechClip)
-		r, err := vlm.NewGemma4RunnerWithMMProj(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false}, gemma4GGUF, gemma4MMProj)
-		require.NoError(t, err)
-		defer r.Close()
+		r := sensing(t, gemma4GGUF, gemma4MMProj, llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: false})
 
 		// image block first, audio block second, then the instruction (~1000 media
 		// tokens). Each case names what the answer must cover; the order of the
@@ -133,9 +119,7 @@ func TestGemma4Runner_CreateCompletion(t *testing.T) {
 		}
 		for _, c := range cases {
 			t.Run(c.prompt, func(t *testing.T) {
-				out, err := r.CreateCompletion(context.Background(), mountainImage, speechClip, c.prompt, 320, nil, nil)
-				require.NoError(t, err)
-				t.Logf("answer: %q", out)
+				out, _ := ask(t, r, mountainImage, speechClip, c.prompt, 320)
 				require.NotEmpty(t, strings.TrimSpace(out), "an empty answer means the turn ended immediately")
 				low := strings.ToLower(out)
 				for _, any := range c.covers {
@@ -148,4 +132,43 @@ func TestGemma4Runner_CreateCompletion(t *testing.T) {
 			})
 		}
 	})
+}
+
+// sensing loads the model at path with its towers: those of tower, or with ""
+// those that lie next to it.
+func sensing(t *testing.T, path, tower string, o llm.RunnerOptions) *llm.ModelRunner {
+	t.Helper()
+	r, err := llm.NewModelRunner(path, o)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+	if tower == "" {
+		require.NoError(t, vlm.GiveSenses(r, path))
+	} else {
+		require.NoError(t, vlm.GiveSensesFrom(r, tower))
+	}
+	return r
+}
+
+// ask is what r greedily answers to prompt about an image and an audio clip
+// ("" for none).
+func ask(t *testing.T, r *llm.ModelRunner, img, clip, prompt string, maxTokens int) (string, llm.BatchedStats) {
+	t.Helper()
+	row := llm.Row{Prompt: prompt}
+	if img != "" {
+		f, err := image.OpenFile(img)
+		require.NoError(t, err)
+		row.Images = []*image.File{f}
+	}
+	if clip != "" {
+		c, err := audio.OpenClip(clip)
+		require.NoError(t, err)
+		row.Audio = []*audio.Clip{c}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var st llm.BatchedStats
+	out, _, err := r.CreateCompletion(ctx, []llm.Row{row}, llm.CompletionOptions{MaxTokens: maxTokens, Config: text.SamplingConfig{RepetitionPenalty: 1}}, nil, &st)
+	require.NoError(t, err)
+	t.Logf("answer: %q", out[0])
+	return out[0], st
 }

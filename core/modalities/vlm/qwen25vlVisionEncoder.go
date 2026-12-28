@@ -9,6 +9,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/graph/prog"
+	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
 )
 
 // visionRopeTheta is Qwen2.5-VL's vision rotary embedding's own theta
@@ -308,4 +309,39 @@ func (v *Qwen25VLVisionEncoder) Close() {
 		return
 	}
 	v.progs.Release()
+}
+
+// Encode runs the tower on a preprocessed image: the patches go through it in window order, the rows come back in the order of the image. The
+// caller frees them.
+func (v *Qwen25VLVisionEncoder) Encode(img *mediaimage.PatchedImage) (backend.DevicePtr, error) {
+	window, err := ComputeVisionWindowIndex(img.GridT, img.GridH, img.GridW, img.MergeSize, v.Config.WindowSize, v.Config.PatchSize)
+	if err != nil {
+		return nil, fmt.Errorf("window index: %w", err)
+	}
+	pos, err := ComputeVisionPatchPositions(img.GridT, img.GridH, img.GridW, img.MergeSize)
+	if err != nil {
+		return nil, fmt.Errorf("patch positions: %w", err)
+	}
+	unit := img.MergeSize * img.MergeSize
+	patches, err := ReorderPatchRowsByWindow(img.Patches, img.PatchDim, window.Index, unit)
+	if err != nil {
+		return nil, fmt.Errorf("reordering patches: %w", err)
+	}
+	h, err := ReorderByWindowGroups(pos.HPos, window.Index, unit)
+	if err != nil {
+		return nil, fmt.Errorf("reordering H positions: %w", err)
+	}
+	w, err := ReorderByWindowGroups(pos.WPos, window.Index, unit)
+	if err != nil {
+		return nil, fmt.Errorf("reordering W positions: %w", err)
+	}
+	rows, err := v.Forward(VisionForwardInput{
+		Patches: patches, HPos: h, WPos: w, NumPatches: img.NumPatches(),
+		CuSeqlens: []int32{0, int32(img.NumPatches())}, CuWindowSeqlens: window.CuWindowSeqlens,
+		ReverseIndex: window.ReverseIndex, MergeUnit: unit,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("vision encoder: %w", err)
+	}
+	return rows, nil
 }

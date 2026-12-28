@@ -1,7 +1,7 @@
 package llm
 
-// Speculative decoding for a batch: the brain draft (speculate_brain.go) and Jacobi
-// (self-speculative) windows.
+// Speculative decoding for a batch: the brain draft (speculate_brain.go), the draft head
+// of the model (mtp.go) and Jacobi (self-speculative) windows.
 //
 // Every row of a batch drafts for itself. A round feeds each row its confirmed
 // last token followed by up to W guessed ones, as T = W+1 consecutive positions of
@@ -39,6 +39,9 @@ func (mr *ModelRunner) brainOn() bool { return mr.SpeculativeBrain && mr.brain !
 func (mr *ModelRunner) newProposer(prompt []int32) proposer {
 	if mr.brainOn() {
 		return newBrainProposer(mr.brain, prompt)
+	}
+	if mr.mtpOn() {
+		return &mtpProposer{}
 	}
 	return &jacobiProposer{solo: true}
 }
@@ -99,7 +102,7 @@ func (p *ngramProposer) observe(emitted []int32) { p.seq = append(p.seq, emitted
 
 // specInputs is what decides whether a call can speculate, and how widely.
 type specInputs struct {
-	Speculative bool // the brain draft or Jacobi decoding is switched on
+	Speculative bool // a draft of any kind is switched on
 	NativeOK    bool // the model has a batched graph
 	Streaming   bool // the model is streamed layer by layer and keeps its one-token programs
 	Grammar     bool // rows carry a grammar, which advances one token at a time
@@ -107,6 +110,7 @@ type specInputs struct {
 	PadRowSkip  bool // the driver leaves a padded position alone, which taking a guess back needs
 	Brain       bool // the brain draft is on and attached
 	DraftTokens int
+	Head        bool // the model's own draft head is on
 	Jacobi      bool
 	JacobiWin   int
 }
@@ -123,6 +127,9 @@ func specWindow(in specInputs) int {
 	}
 	if in.Brain && in.DraftTokens > 1 && in.DraftTokens > w {
 		w = in.DraftTokens
+	}
+	if in.Head {
+		w = mtpWindow
 	}
 	if w <= 1 {
 		return 0

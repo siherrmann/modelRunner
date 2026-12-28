@@ -3,12 +3,18 @@ package templates
 import (
 	"fmt"
 	"strings"
+
+	"github.com/siherrmann/modelrunner/core/media/audio"
+	"github.com/siherrmann/modelrunner/core/media/image"
 )
 
 // ChatMessage represents a single turn in a conversation.
 type ChatMessage struct {
 	Role    string // "system", "user", "assistant" or "model"
 	Content string
+	// Images and Audio are what the message shows and plays, see MarkMedia.
+	Images []*image.File
+	Audio  []*audio.Clip
 }
 
 // ChatTemplate defines the interface for formatting prompts according to model chat conventions.
@@ -83,8 +89,10 @@ func (t Gemma2Template) FormatMessages(messages []ChatMessage) string {
 	return sb.String()
 }
 
-// ChatMLTemplate formats prompts using the ChatML <|im_start|> tokens (e.g. Qwen, SmolVLM).
-type ChatMLTemplate struct{}
+// ChatMLTemplate formats prompts using the ChatML <|im_start|> tokens (e.g. Qwen, olmOCR).
+type ChatMLTemplate struct {
+	System string // the system turn of a conversation that has none; empty: there is no such turn
+}
 
 func (t ChatMLTemplate) Name() string { return "chatml" }
 
@@ -95,11 +103,14 @@ func (t ChatMLTemplate) Format(prompt string) string {
 	if strings.Contains(prompt, "<|im_start|>") {
 		return prompt
 	}
-	return fmt.Sprintf("<|im_start|>user\n%s<|im_end|>\n<|im_start|>assistant\n", prompt)
+	return t.FormatMessages([]ChatMessage{{Role: "user", Content: prompt}})
 }
 
 func (t ChatMLTemplate) FormatMessages(messages []ChatMessage) string {
 	var sb strings.Builder
+	if t.System != "" && (len(messages) == 0 || !strings.EqualFold(messages[0].Role, "system")) {
+		sb.WriteString("<|im_start|>system\n" + t.System + "<|im_end|>\n")
+	}
 	for _, msg := range messages {
 		role := strings.ToLower(msg.Role)
 		if role == "model" {
@@ -215,6 +226,22 @@ func DetectTemplate(arch string, lookup TokenLookup) ChatTemplate {
 
 	if strings.Contains(archLower, "inkling") {
 		return InklingTemplate{}
+	}
+
+	if archLower == "qwen4" {
+		return Qwen4Template{}
+	}
+
+	if archLower == "nemochonk" {
+		return NemoChonkTemplate{}
+	}
+
+	if lookup != nil && lookup.LookupToken("<end_of_utterance>") >= 0 {
+		return SmolVLMTemplate{}
+	}
+
+	if strings.HasPrefix(archLower, "qwen2vl") || strings.HasPrefix(archLower, "qwen2_5_vl") {
+		return ChatMLTemplate{System: "You are a helpful assistant."}
 	}
 
 	if lookup != nil && lookup.LookupToken("<|im_start|>") >= 0 {

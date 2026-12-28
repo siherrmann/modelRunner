@@ -121,9 +121,16 @@ func TestCLI_options(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, modelrunner.Options{
 			Platform: gpuer.PLATFORM_CPU, Offload: core.OFFLOAD_DISK, QoS: backend.QO_S_HIGH, GPULimitMB: 512,
-			KVOffloadDisk: true, ChunkStoreDir: "/c", ChunkStoreMaxBytes: 1 << 30, ChunkStoreHostBytes: 3 << 20,
+			KVOffload: core.KV_OFFLOAD_DISK, ChunkStoreDir: "/c", ChunkStoreMaxBytes: 1 << 30, ChunkStoreHostBytes: 3 << 20,
 			MemoryDir: "/m", Verbose: true,
 		}, o)
+	})
+	t.Run("the kv cache may live in host memory", func(t *testing.T) {
+		c, _, _ := testCLI(t)
+		c.Platform, c.Offload, c.QoS, c.KVOffload = "cpu", "ram", "default", "ram"
+		o, err := c.options()
+		require.NoError(t, err)
+		assert.Equal(t, core.KV_OFFLOAD_RAM, o.KVOffload)
 	})
 	for name, set := range map[string]func(c *CLI){
 		"an unknown platform":   func(c *CLI) { c.Platform = "tpu" },
@@ -268,8 +275,8 @@ func TestCompletionFlags(t *testing.T) {
 		var m model.Model
 		f := pflag.NewFlagSet("test", pflag.ContinueOnError)
 		CompletionFlags(f, &m)
-		require.NoError(t, f.Parse([]string{"--projector", "/p.gguf", "-w", "q4_k", "-k", "fp32", "--pinned-ratio", "0.25", "--context-length", "4096", "--block-size", "32", "--block-steps", "8"}))
-		assert.Equal(t, model.Model{Projector: "/p.gguf", WeightQuant: "q4_k", KVQuant: "fp32", PinnedRatio: 0.25, ContextLength: 4096, BlockSize: 32, BlockSteps: 8}, m)
+		require.NoError(t, f.Parse([]string{"--projector", "/p.gguf", "--draft-head", "/mtp.gguf", "-w", "q4_k", "-k", "fp32", "--pinned-ratio", "0.25", "--context-length", "4096", "--block-size", "32", "--block-steps", "8"}))
+		assert.Equal(t, model.Model{Projector: "/p.gguf", DraftHead: "/mtp.gguf", WeightQuant: "q4_k", KVQuant: "fp32", PinnedRatio: 0.25, ContextLength: 4096, BlockSize: 32, BlockSteps: 8}, m)
 	})
 }
 

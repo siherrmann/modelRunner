@@ -25,6 +25,12 @@ const (
 	FormatStore2 FormatID = "store/2"
 )
 
+// version is the number of a "store/<n>" format, 0 for any other id.
+func (f FormatID) version() int {
+	n, _ := strconv.Atoi(strings.TrimPrefix(string(f), "store/"))
+	return n
+}
+
 // FormatFile is the name of the format file in a memory directory; FormatMagic its first word.
 const (
 	FormatFile  = "FORMAT"
@@ -130,7 +136,7 @@ func FormatCheck(dir string, data []byte, parseErr error, legacyMarker string, w
 	}
 	if got.ID != want.ID {
 		hint := reingestHint
-		if got.ID > want.ID {
+		if got.ID.version() > want.ID.version() {
 			hint = "it was written by a newer build; use that build or create a new directory and re-ingest (brain.Endless.SyncAtoms)"
 		}
 		return &FormatError{Dir: dir, Found: string(got.ID) + " was written by another version of memory", Want: string(want.ID), Hint: hint}

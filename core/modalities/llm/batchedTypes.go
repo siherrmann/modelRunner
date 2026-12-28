@@ -3,9 +3,11 @@ package llm
 import (
 	"encoding/binary"
 	"hash/fnv"
+	"sync"
 	"time"
 
 	"github.com/siherrmann/gpuer/backend"
+	gengine "github.com/siherrmann/gpuer/core/engine"
 	"github.com/siherrmann/modelrunner/core/media/text"
 )
 
@@ -438,6 +440,16 @@ type RowVisual struct {
 	MRoPEPositionDelta              int32
 }
 
+// ropePosition is where the token at index i of the row sits on the T, H and W axis. The axes only differ inside an image; a decoded token and
+// every token of a text-only row has the same position on all three.
+func (v *RowVisual) ropePosition(i int) [3]int32 {
+	if i < len(v.MRoPETPos) {
+		return [3]int32{v.MRoPETPos[i], v.MRoPEHPos[i], v.MRoPEWPos[i]}
+	}
+	p := int32(i) + v.MRoPEPositionDelta
+	return [3]int32{p, p, p}
+}
+
 // usesMRoPE reports whether any row takes M-RoPE positions.
 func (e *BatchedExtras) usesMRoPE() bool {
 	if len(e.MRoPETPos) > 0 {
@@ -540,3 +552,22 @@ const denseTileFixedRows = 384
 // prompt, 35 repetitions each, spread < 1 %: 256-row tiles 1.50 s, 512-row tiles 1.258 s (-16 %). The cap was 256 for a while as a hedge against a sporadic all-NaN attention mass
 // (baseline/AttnEngine-report.md D); tile size is not a demonstrated trigger (baseline/Speed-report.md step 0: ~1800 measurements at 512 rows without a single event, one event seen earlier at 256).
 const denseTileMaxRows = 512
+
+// layerPrograms are the compiled layers of one dispatch shape.
+type layerPrograms struct {
+	pieces  []programPiece           // all layers in one program (see expertStore.splitRoutes)
+	layered *gengine.LayeredPrograms // instead of it: one program per layer application, for a model streamed layer by layer
+	layers  [][]programPiece         // the pieces of layered.Layers
+}
+
+// shiftPtr is p from a byte offset on; nil stays nil.
+func shiftPtr(p backend.DevicePtr, by int64) backend.DevicePtr {
+	if p == nil || by == 0 {
+		return p
+	}
+	return p.Offset(by, p.Size()-by)
+}
+
+// graphBuildMu guards the process-wide build flags of graphs and blocks (KVQuantizedBuild, UseMRoPE, the attention tap ...): models that answer at the same time build
+// their graphs one after another.
+var graphBuildMu sync.Mutex

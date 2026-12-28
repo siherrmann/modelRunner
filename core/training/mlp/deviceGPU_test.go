@@ -44,14 +44,15 @@ func TestNewGPUFrom(t *testing.T) {
 }
 
 func TestNewDevice(t *testing.T) {
-	d, err := NewDevice(gpuer.PLATFORM_CPU)
-	require.NoError(t, err)
-	assert.Equal(t, "cpu", d.Name())
-	_, err = NewDevice(gpuer.PLATFORM_RO_CM)
-	if err == nil {
-		t.Skip("a ROCm device is present")
-	}
-	assert.Error(t, err, "an explicitly requested missing GPU is an error, not a silent fallback")
+	t.Run("the CPU reference", func(t *testing.T) {
+		d, err := NewDevice(gpuer.PLATFORM_CPU)
+		require.NoError(t, err)
+		assert.Equal(t, "cpu", d.Name())
+	})
+	t.Run("a platform that is not there is an error, not a silent fallback", func(t *testing.T) {
+		_, err := NewDevice(gpuer.Platform(99)) // no real one: it would open the GPU of the machine
+		assert.Error(t, err)
+	})
 }
 
 func Test_gt(t *testing.T) {

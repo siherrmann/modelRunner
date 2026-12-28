@@ -406,6 +406,8 @@ func (e *SafetensorsExtractor) extractConfig() formats.ModelConfig {
 					cfg.Architecture = "deberta"
 				} else if isBertFamilyModelType(hf.ModelType, hf.Architectures) {
 					cfg.Architecture = "bert"
+				} else if hf.ModelType == "qwen2_5_vl" {
+					cfg.Architecture = "qwen2vl" // the name GGUF files give this family
 				}
 
 				cfg.BlockDiffusion = strings.HasPrefix(strings.ToLower(hf.ModelType), "a2d-")

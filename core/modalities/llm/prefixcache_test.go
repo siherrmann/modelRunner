@@ -270,9 +270,9 @@ func Test_prefixCache_checkpointStops(t *testing.T) {
 		assert.Equal(t, []int{480, len(next) - 20}, stops, "checkpoint where it departed, and where its messages end (length minus the 20-token tail)")
 		assert.False(t, endToo, "once the messages end is known the prompt end is not worth a checkpoint")
 
-		// A cold region knows nothing: only the prompt end.
+		// A cold region knows nothing: the prompt end, and a place before any tail it may have.
 		stops, endToo = newTestCache(2, true).checkpointStops(0, next, 0)
-		assert.Empty(t, stops)
+		assert.Equal(t, []int{len(next) - MAX_TAIL_TOKENS}, stops)
 		assert.True(t, endToo)
 
 		// Positions too close to where the call resumes are not worth one.

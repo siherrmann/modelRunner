@@ -1,12 +1,10 @@
 package tests
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,7 +12,6 @@ import (
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
-	"github.com/siherrmann/modelrunner/core/modalities/vlm"
 )
 
 // TestChunkStore_images checks that the chunk store keys an image prompt by the image: a repeated image comes from the
@@ -35,15 +32,9 @@ func TestChunkStore_images(t *testing.T) {
 
 	answer := func(t *testing.T, dir, image string) (string, llm.BatchedStats) {
 		t.Helper()
-		r, err := vlm.NewVisionLanguageRunner(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, KVCacheSeqs: 1, ChunkStoreDir: dir}, model, proj)
-		require.NoError(t, err)
-		defer r.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		var st llm.BatchedStats
-		out, err := r.CreateCompletion(ctx, image, prompt, 24, nil, &st)
-		require.NoError(t, err)
-		return out, st
+		r := sensing(t, model, proj, llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, KVCacheSeqs: 1, ChunkStoreDir: dir})
+		defer r.Close() // the store belongs to one runner at a time
+		return ask(t, r, image, "", prompt, 24)
 	}
 
 	dir := t.TempDir()

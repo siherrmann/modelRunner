@@ -79,7 +79,7 @@ func (e *Endless) IngestGlobal(ctx context.Context, docs []models.Document) (mod
 func (e *Endless) DeleteConversation(user string) error {
 	if e.user == user {
 		e.mu.Lock()
-		e.user, e.uctx = "", nil
+		e.user, e.uctx, e.acting = "", nil, nil
 		e.mu.Unlock()
 		e.stm.Reset()
 	}

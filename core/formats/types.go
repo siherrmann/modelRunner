@@ -1,5 +1,8 @@
 package formats
 
+// ArchNemoChonk is the architecture name of Mistral 5 Nano, as in its GGUFs.
+const ArchNemoChonk = "nemochonk"
+
 // ModelConfig contains the parsed model architecture and hyper-parameters.
 type ModelConfig struct {
 	Architecture                 string
@@ -56,6 +59,19 @@ type ModelConfig struct {
 	// checkpoint.
 	Qwen4 *Qwen4Config
 
+	// NemoChonk holds the architecture facts of Mistral 5 Nano (GGUF architecture "nemochonk"); nil for every other checkpoint.
+	NemoChonk *NemoChonk
+
+	// HyperStreams is the number of parallel residual streams of a token (<arch>.hyper_connection.count), 0 = one ordinary residual stream.
+	HyperStreams uint32
+
+	// Sparse attention over key blocks: beyond SparseTopK tokens of context, attention sees only the SparseTopK tokens (in blocks of SparseBlock)
+	// that an index of SparseHeads query heads of width SparseKeyDim picks. SparseBlock 0 = dense attention.
+	SparseHeads, SparseKeyDim, SparseTopK, SparseBlock uint32
+
+	// UnpaddedVocab is the number of rows of the LM head that are tokens, 0 = the checkpoint does not say.
+	UnpaddedVocab uint32
+
 	// Multi-token-prediction (MTP) accounting. Some checkpoints ship trailing
 	// blocks that are NOT part of the main forward pass: a "next-N" module
 	// that drafts future tokens from the final hidden state plus the next
@@ -76,8 +92,12 @@ type ModelConfig struct {
 	// head can still find its weights at blocks [BlockCount, TotalBlockCount).
 	// MTPPredictLayers is 0 for every checkpoint without an MTP module, which
 	// makes BlockCount == TotalBlockCount and this whole concern inert.
+	//
+	// An architecture whose draft head runs (NemoChonk) keeps the MTP blocks in BlockCount instead: they get weights, experts and K/V like
+	// every other block. DraftLayers counts them; they are the last ones, and neither Trunk nor Visits includes them.
 	MTPPredictLayers uint32
 	TotalBlockCount  uint32
+	DraftLayers      uint32
 
 	// BlockDiffusion marks a checkpoint converted from an autoregressive model into a masked diffusion model
 	// (dLLM's AR-to-diffusion "a2d-*" model types): the weights are the original architecture's, but attention
@@ -257,3 +277,9 @@ func (c *InklingConfig) Visits(numLayers int) []int {
 	}
 	return out
 }
+
+// Trunk is the number of blocks in front of the draft head.
+func (c ModelConfig) Trunk() int { return int(c.BlockCount - c.DraftLayers) }
+
+// Visits lists the blocks a token passes, in execution order: every block of the trunk once, or the order of a looped core.
+func (c ModelConfig) Visits() []int { return c.Inkling.Visits(c.Trunk()) }

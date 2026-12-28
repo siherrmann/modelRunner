@@ -59,17 +59,15 @@ func TestLlamaBatchedKVLayout(t *testing.T) {
 	})
 }
 
-func TestBuildLlamaBatchedKernel(t *testing.T) {
+func TestLlamaStack(t *testing.T) {
 	layouts := llamaTestLayouts(llamaLayers, llamaHeadDim)
 
 	t.Run("builds a non-empty program for several batch sizes", func(t *testing.T) {
 		for _, B := range []int{1, 2, 4} {
-			mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 4096, B)
-			res := BuildLlamaBatchedKernel(
-				gprogram.NewProgramBuilder(), mem, llamaLayers,
+			mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 0, B)
+			res := emitStack(t, LlamaStack(mem, llamaLayers,
 				llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS,
-			)
+				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil))
 			require.NotNil(t, res, "B=%d", B)
 			prog, err := res.Build()
 			require.NoError(t, err, "B=%d", B)
@@ -78,12 +76,10 @@ func TestBuildLlamaBatchedKernel(t *testing.T) {
 	})
 
 	t.Run("zero layers append nothing", func(t *testing.T) {
-		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 4096, 1)
-		res := BuildLlamaBatchedKernel(
-			gprogram.NewProgramBuilder(), mem, 0,
+		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 0, 1)
+		res := emitStack(t, LlamaStack(mem, 0,
 			llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-			llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS,
-		)
+			llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil))
 		require.NotNil(t, res)
 		prog, err := res.Build()
 		require.NoError(t, err)
@@ -91,40 +87,30 @@ func TestBuildLlamaBatchedKernel(t *testing.T) {
 	})
 
 	t.Run("program length grows linearly with the layer count", func(t *testing.T) {
-		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 4096, 1)
+		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 0, 1)
 		build := func(n int) int {
-			res := BuildLlamaBatchedKernel(
-				gprogram.NewProgramBuilder(), mem, n,
+			res := emitStack(t, LlamaStack(mem, n,
 				llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS,
-			)
+				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil))
 			prog, err := res.Build()
 			require.NoError(t, err)
 			return prog.Len()
 		}
 		assert.Equal(t, 2*build(1), build(2))
 	})
-}
-
-func TestBuildLlamaLayered(t *testing.T) {
-	layouts := llamaTestLayouts(llamaLayers, llamaHeadDim)
 
 	t.Run("layered split sums to the fused program for several batch sizes", func(t *testing.T) {
 		for _, B := range []int{1, 2, 4} {
-			mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 4096, B)
+			mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 0, B)
 
-			fused := BuildLlamaBatchedKernel(
-				gprogram.NewProgramBuilder(), mem, llamaLayers,
+			fused := emitStack(t, LlamaStack(mem, llamaLayers,
 				llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS,
-			)
+				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil))
 			fusedProg, ferr := fused.Build()
 			require.NoError(t, ferr, "B=%d", B)
 
-			layered, lerr := BuildLlamaLayered(
-				mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil,
-			)
+			layered, lerr := LlamaStack(mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
+				llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, B, DEFAULT_KV_SLOTS, nil).Layered()
 			require.NoError(t, lerr, "B=%d", B)
 
 			assert.Nil(t, layered.Pre, "B=%d: LLaMA-family has no PLE highway", B)
@@ -142,30 +128,23 @@ func TestBuildLlamaLayered(t *testing.T) {
 	})
 
 	t.Run("zero layers yield an empty non-nil Layers slice", func(t *testing.T) {
-		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 4096, 1)
-		layered, err := BuildLlamaLayered(
-			mem, 0, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-			llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil,
-		)
+		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 0, 1)
+		layered, err := LlamaStack(mem, 0, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
+			llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil).Layered()
 		require.NoError(t, err)
 		assert.NotNil(t, layered.Layers)
 		assert.Empty(t, layered.Layers)
 	})
 
 	t.Run("pinned rows route only their layer's FFN through the pinned split", func(t *testing.T) {
-		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 4096, 1)
-		layered, err := BuildLlamaLayered(
-			mem, 3, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-			llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, testPinned,
-		)
+		mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 0, 1)
+		layered, err := LlamaStack(mem, 3, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
+			llamaRopeBase, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, testPinned).Layered()
 		require.NoError(t, err)
 		assert.Equal(t, []int{0, 3, 0}, pinnedSplitOps(layered))
 	})
-}
 
-func Test_llamaLayerBuilder(t *testing.T) {
-	mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 4096, 1)
-	layouts := llamaTestLayouts(llamaLayers, llamaHeadDim)
+	mem := gengine.CreateActivationMemoryPlan(llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim, 0, 1)
 	buildLen := func(t *testing.T, fn func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder, l int) int {
 		t.Helper()
 		res := fn(gprogram.NewProgramBuilder(), l)
@@ -175,8 +154,8 @@ func Test_llamaLayerBuilder(t *testing.T) {
 		return prog.Len()
 	}
 	mk := func(ls []gkvcache.TransformerWeightsLayout) func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder {
-		return llamaLayerBuilder(mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-			llamaRopeBase, ls, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil)
+		return LlamaStack(mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
+			llamaRopeBase, ls, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil).Layer
 	}
 
 	t.Run("each layer index produces a non-empty program", func(t *testing.T) {
@@ -191,8 +170,8 @@ func Test_llamaLayerBuilder(t *testing.T) {
 		for i := range bare {
 			bare[i].RoPETheta = 0
 		}
-		fn := llamaLayerBuilder(mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, 0, 0,
-			0, bare, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil)
+		fn := LlamaStack(mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, 0, 0,
+			0, bare, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil).Layer
 		assert.Greater(t, buildLen(t, fn, 0), 0)
 	})
 
@@ -252,8 +231,8 @@ func Test_llamaLayerBuilder(t *testing.T) {
 
 	t.Run("layer bases come from the logical offsets", func(t *testing.T) {
 		offs := []uint64{0, 5000, 10000, 15000}
-		fn := llamaLayerBuilder(mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
-			llamaRopeBase, layouts, []backend.DevicePtr{}, offs, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil)
+		fn := LlamaStack(mem, llamaLayers, llamaHidden, llamaInter, llamaHeads, llamaKVHeads, llamaHeadDim,
+			llamaRopeBase, layouts, []backend.DevicePtr{}, offs, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, nil).Layer
 		assert.Greater(t, buildLen(t, fn, 2), 0)
 	})
 

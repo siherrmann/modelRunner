@@ -37,6 +37,9 @@ type Reader struct {
 	tensors       map[string]TensorInfo
 	tensorList    []TensorInfo
 	dataOffset    uint64 // start of the tensor data block
+
+	parts  []*Reader          // the further files of a split model
+	partOf map[string]*Reader // the file of every tensor that is in one of them
 }
 
 // binaryReader assists in safe binary parsing with bounds checks.
@@ -56,7 +59,7 @@ func (r *binaryReader) ReadByte() (byte, error) {
 }
 
 func (r *binaryReader) ReadBytes(n int) ([]byte, error) {
-	if r.offset+n > len(r.data) {
+	if n < 0 || n > len(r.data)-r.offset {
 		return nil, io.ErrUnexpectedEOF
 	}
 	res := r.data[r.offset : r.offset+n]
@@ -127,8 +130,21 @@ func ParseFile(filePath string) (*Reader, error) {
 	return ParseFileWithDirectDisk(filePath, false)
 }
 
-// TODO: add comment
+// ParseFileWithDirectDisk opens a GGUF file; for the first file of a split model it opens the others too and shows the tensors of all of them.
 func ParseFileWithDirectDisk(filePath string, directDisk bool) (*Reader, error) {
+	r, err := openFile(filePath, directDisk)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.openParts(directDisk); err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// openFile maps and parses a single file.
+func openFile(filePath string, directDisk bool) (*Reader, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file: %w", err)
@@ -182,12 +198,23 @@ func (r *Reader) ReleasePageCache() error {
 	if r == nil || len(r.data) == 0 {
 		return nil
 	}
+	for _, p := range r.parts {
+		if err := p.ReleasePageCache(); err != nil {
+			return err
+		}
+	}
 	return formats.AdviseDontNeed(r.data)
 }
 
 // TODO: add comment
 func (r *Reader) Close() error {
 	var errs []error
+	for _, p := range r.parts {
+		if err := p.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	r.parts = nil
 	if r.data != nil && r.file != nil {
 		if err := formats.MunmapFile(r.data); err != nil {
 			errs = append(errs, fmt.Errorf("failed to munmap: %w", err))
@@ -306,6 +333,10 @@ func (r *Reader) parseHeaders() error {
 			dims[j] = dim
 			numElements *= dim
 		}
+		// Some writers fill every shape up to four dimensions with ones, others leave them out.
+		for len(dims) > 1 && nDims == 4 && dims[len(dims)-1] == 1 {
+			dims = dims[:len(dims)-1]
+		}
 		tType, err := br.ReadUint32()
 		if err != nil {
 			return fmt.Errorf("failed to read tensor type for %q: %w", name, err)
@@ -343,7 +374,7 @@ func (r *Reader) parseHeaders() error {
 		start := r.dataOffset + t.Offset
 		end := start + t.SizeInBytes
 
-		if end > uint64(len(r.data)) {
+		if start < r.dataOffset || end < start || end > uint64(len(r.data)) {
 			return fmt.Errorf("tensor %q data out of bounds: range [%d, %d] exceeds total file/buffer size %d", t.Name, start, end, len(r.data))
 		}
 
@@ -390,13 +421,13 @@ func parseMetadataValue(br *binaryReader, valType uint32) (any, error) {
 		if length > 1000000 {
 			return nil, fmt.Errorf("array length too large: %d", length)
 		}
-		arr := make([]any, length)
+		var arr []any // grows as it is read: the length comes from the file
 		for i := uint64(0); i < length; i++ {
 			elem, err := parseMetadataValue(br, elemType)
 			if err != nil {
 				return nil, fmt.Errorf("failed to parse array element at %d: %w", i, err)
 			}
-			arr[i] = elem
+			arr = append(arr, elem)
 		}
 		return arr, nil
 	case 10:
@@ -803,6 +834,9 @@ func (r *Reader) GetMetadataBoolSlice(key string) ([]bool, bool) {
 // time -- 3-4x faster on a spinning disk). ok is false when the reader has no backing file (ParseBytes) or the
 // tensor does not exist; err reports a short or failed read.
 func (r *Reader) ReadTensorAt(name string, off int64, dst []byte) (ok bool, err error) {
+	if p := r.partOf[name]; p != nil {
+		return p.ReadTensorAt(name, off, dst)
+	}
 	t, found := r.tensors[name]
 	if !found || r.file == nil {
 		return false, nil
@@ -817,10 +851,11 @@ func (r *Reader) ReadTensorAt(name string, off int64, dst []byte) (ok bool, err 
 	return true, nil
 }
 
-// TensorFileOffset is the absolute file offset of a tensor's data, for ordering reads by disk position.
+// TensorFileOffset is the absolute offset of a tensor's data in the file at Path, for ordering reads by disk position. ok is false for a tensor of
+// another file of a split model.
 func (r *Reader) TensorFileOffset(name string) (int64, bool) {
 	t, ok := r.tensors[name]
-	if !ok {
+	if !ok || r.partOf[name] != nil {
 		return 0, false
 	}
 	return int64(r.dataOffset + t.Offset), true

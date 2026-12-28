@@ -1,6 +1,7 @@
 package text
 
 import (
+	"regexp"
 	"sort"
 	"testing"
 
@@ -795,24 +796,45 @@ func TestBPETokenizer_EosID(t *testing.T) {
 }
 
 func TestBPETokenizer_SetPreTokenizer(t *testing.T) {
-	t.Run("inkling2 takes the GPT-4o split and ignores merges", func(t *testing.T) {
-		tok := &BPETokenizer{}
-		assert.True(t, tok.SetPreTokenizer("inkling2"))
-		assert.NotNil(t, tok.splitFunc)
-		assert.True(t, tok.ignoreMerges)
-	})
-
-	t.Run("qwen4 splits digits one by one and ignores merges", func(t *testing.T) {
-		tok := &BPETokenizer{}
-		assert.True(t, tok.SetPreTokenizer("qwen4"))
-		assert.True(t, tok.ignoreMerges)
-		assert.Equal(t, []string{"The", " capital", " is", " ", "1", "2", "3", "!"}, tok.splitRegexp.FindAllString("The capital is 123!", -1))
-	})
+	for pre, want := range map[string]*regexp.Regexp{"gpt-4o": splitO200k, "inkling2": splitO200k, "qwen4": splitQwen35, "tekken-num3": splitTekken} {
+		t.Run(pre+" has its own split and ignores merges", func(t *testing.T) {
+			tok := newGPT2TestTokenizer(t)
+			assert.True(t, tok.SetPreTokenizer(pre))
+			assert.Same(t, want, tok.splitRegexp)
+			assert.True(t, tok.ignoreMerges)
+		})
+	}
 
 	t.Run("an unknown name keeps the default split", func(t *testing.T) {
-		tok := &BPETokenizer{}
+		tok := newGPT2TestTokenizer(t)
 		assert.False(t, tok.SetPreTokenizer("gpt2"))
-		assert.Nil(t, tok.splitFunc)
+		assert.Same(t, splitLlama3, tok.splitRegexp)
 		assert.False(t, tok.ignoreMerges)
+	})
+
+	t.Run("a word that is a token needs no merges", func(t *testing.T) {
+		tok := newGPT2TestTokenizer(t)
+		tok.InitMerges([]string{"h e"})
+		assert.Len(t, tok.encodeChunk("hello"), 4)
+		tok.SetPreTokenizer("inkling2")
+		assert.Equal(t, []int32{tok.LookupToken("hello")}, tok.encodeChunk("hello"))
+	})
+
+	t.Run("sentencepiece has none", func(t *testing.T) {
+		tok := newSPTestTokenizer(t, false)
+		assert.False(t, tok.SetPreTokenizer("inkling2"))
+		assert.Nil(t, tok.splitRegexp)
+	})
+}
+
+func TestBPETokenizer_SetTokenText(t *testing.T) {
+	t.Run("replaces the text of the token", func(t *testing.T) {
+		tok := newGPT2TestTokenizer(t)
+		he, ll := tok.LookupToken("he"), tok.LookupToken("ll")
+		tok.SetTokenText(he, "<think>")
+		tok.SetTokenText(ll, "")
+		got, err := tok.Decode([]int32{he, ll, he})
+		require.NoError(t, err)
+		assert.Equal(t, "<think><think>", got)
 	})
 }

@@ -6,7 +6,8 @@ import "time"
 const (
 	// SPECULATIVE_OFF decodes plainly and wins over every other strategy.
 	SPECULATIVE_OFF = "off"
-	// SPECULATIVE_AUTO decodes plainly; no drafter is switched on silently.
+	// SPECULATIVE_AUTO drafts with the model's own draft head (Model.DraftHead), a
+	// model without one decodes plainly. Exact under sampling too.
 	SPECULATIVE_AUTO = "auto"
 	// SPECULATIVE_BRAIN drafts from the endless memory of the user (with
 	// User set; plain decoding without one). Exact under sampling too.
@@ -56,8 +57,10 @@ type CompletionSet struct {
 //   - Prompt: the user turn; the chat template of the model wraps it.
 //   - History: the earlier turns of the conversation, oldest first; the chat
 //     template puts them between System and Prompt (language models only).
-//   - Images, Audio (vision-language models): an image file and an audio clip
-//     the prompt is about (one image at most).
+//   - Images, Audio : the image files and the audio
+//     clip the prompt is about, for a model with the towers to see and hear them.
+//     Without a prompt the model describes, reads or transcribes them, whatever
+//     its family is made for.
 //   - MaxTokens, Sampling: this item's own budget and sampling.
 //   - Text: the answer (filled by create).
 type Completion struct {
@@ -79,10 +82,13 @@ const (
 )
 
 // Message is one earlier turn of a conversation: who spoke (ROLE_USER,
-// ROLE_ASSISTANT) and what.
+// ROLE_ASSISTANT) and what, with the images and
+// the audio clip that came with it.
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string   `json:"role"`
+	Content string   `json:"content"`
+	Images  []string `json:"images,omitempty"`
+	Audio   string   `json:"audio,omitempty"`
 }
 
 // CompletionStats is what a CompletionSet cost.

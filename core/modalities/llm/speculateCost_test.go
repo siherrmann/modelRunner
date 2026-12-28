@@ -107,3 +107,11 @@ func TestGainBucket(t *testing.T) {
 	assert.Equal(t, gainMid, gainBucket(2))
 	assert.Equal(t, gainHigh, gainBucket(9))
 }
+
+func TestSpecLedger_knowsPlain(t *testing.T) {
+	t.Run("only of the row counts that were measured", func(t *testing.T) {
+		assert.False(t, newSpecLedger().knowsPlain(1))
+		assert.True(t, ledgerWithPlain().knowsPlain(1))
+		assert.False(t, ledgerWithPlain().knowsPlain(2))
+	})
+}

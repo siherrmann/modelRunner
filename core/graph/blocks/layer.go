@@ -65,13 +65,10 @@ type LayerConfig struct {
 	// projections are simply missing a constant, and the model emits fluent
 	// but wrong text.
 	HasQKVBias bool
-	// UseMRoPE: this PREFILL dispatch needs Qwen2-VL/Qwen2.5-VL's multimodal
-	// RoPE (an image is present in the prompt) instead of ordinary
-	// single-axis RoPE. Only meaningful for batchSize>1 (prefill); decode
-	// never sets this -- see gpuer's OpMRoPERotate doc comment for why a
-	// scalar position (already what decode uses) is exactly equivalent once
-	// past the image, so decode needs no new code path, only a correctly
-	// offset starting position (see modelrunner/modalities/vlm/mrope.go's
+	// UseMRoPE: this dispatch needs Qwen2-VL/Qwen2.5-VL's multimodal RoPE (an
+	// image is present in the prompt) instead of ordinary single-axis RoPE. A
+	// decoded token past the image has the same position on all three axes
+	// (see modelrunner/modalities/vlm/mrope.go's
 	// MRoPEPositions.NextDecodePosition).
 	//
 	// When set, BuildAttentionBlock emits an OpMRoPERotate (reading

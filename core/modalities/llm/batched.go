@@ -2,11 +2,12 @@ package llm
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	goruntime "runtime"
 	"sort"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -188,8 +189,7 @@ func (mr *ModelRunner) GenerateBatched(
 	}
 
 	cfg := mr.Extractor.GetModelConfig()
-	arch := strings.ToLower(cfg.Architecture)
-	gemma4E := (strings.Contains(arch, "gemma4") || strings.Contains(arch, "gemma-4")) && mr.pleEmbedder != nil
+	fam := mr.family()
 	streaming := mr.residencePlan.Streaming(int(cfg.BlockCount))
 
 	batchedWeightsOK := true
@@ -204,69 +204,13 @@ func (mr *ModelRunner) GenerateBatched(
 			batchedWeightsOK = false
 		}
 	}
-	gemma4A := !gemma4E && mr.pleEmbedder == nil &&
-		(strings.Contains(arch, "gemma4a") || strings.Contains(arch, "gemma-4-a") ||
-			((strings.Contains(arch, "gemma4") || strings.Contains(arch, "gemma-4")) && cfg.ExpertCount > 0))
-	qwen35Hybrid := !gemma4E && !gemma4A && mr.pleEmbedder == nil &&
-		(strings.Contains(arch, "qwen35") || strings.Contains(arch, "qwen3.5") || strings.Contains(arch, "qwen3_5")) &&
-		len(cfg.LayerIsLinearAttn) > 0
-	// qwen4: Qwen4 MoE (hyper-connection streams, Gated DeltaNet, routed experts, hashed n-gram PLE) -- its own graph
-	// builder (graphs/qwen4.go); shares the expert store with flint and keeps recurrent state like qwen35Hybrid.
-	qwen4 := cfg.Qwen4 != nil && mr.experts != nil && cfg.RoutedExperts > 0 && !gemma4E && !gemma4A && !qwen35Hybrid
-	llamaNative := !gemma4E && !gemma4A && !qwen35Hybrid && !qwen4 && mr.pleEmbedder == nil &&
-		(strings.Contains(arch, "llama") || strings.Contains(arch, "mistral") ||
-			strings.Contains(arch, "qwen") || strings.Contains(arch, "smol") ||
-			strings.Contains(arch, "phi") || strings.Contains(arch, "gemma"))
-	// flint: routed-expert stack (Recursive Flint) -- its own graph builder, expert store and activation regions.
-	// inkling: Inkling 2 (looped routed-expert stack with short-conv histories) -- its own graph builder; shares the
-	// expert store and MoE activation regions of flint and keeps per-sequence recurrent state like qwen35Hybrid.
-	inkling := cfg.Inkling != nil && mr.experts != nil && cfg.RoutedExperts > 0 && !gemma4E && !gemma4A && !qwen35Hybrid
-	flint := !gemma4E && !gemma4A && !qwen35Hybrid && !llamaNative && !inkling && !qwen4 && mr.experts != nil && cfg.RoutedExperts > 0
-	// moeStore: the routed experts live in mr.experts (flint, inkling and qwen4).
-	moeStore := flint || inkling || qwen4
-	// recurrent: the architecture carries state from one step to the next (DeltaNet state and
-	// convolution histories for the hybrid, the short-convolution histories for Inkling 2), which is what
-	// decides how a speculative round takes a rejected guess back and what a prefix-cache checkpoint holds.
-	recurrent := qwen35Hybrid || inkling || qwen4
-	// prefillMaxRows bounds the prefill tile (B*T rows). A routed-expert model pays a fixed price per tile (every expert it
-	// touches is read once, from PCIe when it is not cached), so it prefers fewer, larger tiles (measured: 256-row tiles 560
-	// tok/s, 512 rows 850, 960 rows 650 -- the expert kernels re-stage weights per 32-pair slab); everything else keeps
-	// the cost choice with the fixed per-tile price denseTileFixedRows (baseline/AttnEngine-report.md D: least-padding picked 64-row tiles for 6 % of prompt lengths, 3.8x slower).
+	recurrent, routed := fam.recurrent, fam.routed
+	// prefillMaxRows bounds the prefill tile (B*T rows). A dense model has the cost choice with the fixed per-tile price denseTileFixedRows, a
+	// routed one pays for every expert a tile touches (ModelRunner.routedTile).
 	prefillMaxRows, tileFixedRows := denseTileMaxRows, denseTileFixedRows
-	if moeStore {
-		prefillMaxRows, tileFixedRows = 512, 384
-		// Every tile streams all touched experts once (PCIe-bound), so big tiles win: measured on a 7.4k prompt 385 tok/s at 512 rows,
-		// 528 at 1024, 648 at 2048. A 2048-row tile needs ~0.9 GB of activations: only when that much VRAM is still free.
-		//
-		// That curve is Recursive Flint's. Inkling 2 is held narrower than its 2048 whatever the memory allows,
-		// but not as narrow as it once had to be. On Metal its prefill used to be flat across tile widths,
-		// because neither its attention nor its MoE had a prefill form that a wider tile fed -- driverCaps.go
-		// reports no FlashPrefillWMMA or MoEWMMA, so engine/compile emitted the DECODE kernels and each ran over
-		// the whole tile in ONE dispatch -- and a 1088-row tile faulted Metal's GPU watchdog outright on one
-		// moe_down_q4_1_kernel dispatch, with the replay already cut to one command per command buffer, which is
-		// the floor of the bound in platform/metal/icbSubmitBound.go.
-		//
-		// Both have since been given a prefill form: compileAttention.go's relBiasGrid sizes the attention
-		// dispatch by its work (2.8x on the dispatch) and quantization_moe_grouped.metal is a grouped GEMM over
-		// each expert's pair list (up to 4.4x on down). The fault is gone and width pays again -- measured on
-		// Inkling 2 Mini at 2000 tokens: 48.7 tok/s at 128 rows, 53.9 at 512, 44.0 at 1088, none of them
-		// faulting. 512 is the peak because the two costs pull opposite ways: the MoE wants a wide tile (0.172 ms
-		// per row at 128, 0.071 at 1088, since one pass over an expert's weights then serves more pairs) while
-		// the attention wants a narrow one (its cost grows with rows x key range). Past 512 the attention term
-		// wins and the total turns back down, so this is a measured peak and not a safety margin.
-		if inkling || qwen4 {
-			prefillMaxRows = 512
-		} else {
-			if mi, ok := mr.Gpuer.Driver.(backend.MemoryInfoer); !ok {
-				prefillMaxRows, tileFixedRows = 2048, 1536
-			} else if free, _ := mi.FreeMemory(); free+int64(mr.actPoolSize) > 1200<<20 {
-				// (the activation pool of an earlier, larger tile is cached in mr.actPool: it is already allocated, not free to be taken; judging by the
-				// free memory alone made every later call in a process pick 512-row tiles -- ingestion 750 -> 430 tok/s -- after the first big prefill)
-				prefillMaxRows, tileFixedRows = 2048, 1536
-			}
-		}
+	if routed {
+		prefillMaxRows, tileFixedRows = mr.routedTile()
 	}
-	gemma4ANative := gemma4A
 	// padRowSkip: the driver's kernels leave a recurrent layer's state alone for a
 	// row whose position is negative, which is what lets a hybrid model's rows
 	// sit through other rows' prefill tiles (and be reused from the prefix cache
@@ -275,17 +219,17 @@ func (mr *ModelRunner) GenerateBatched(
 	if padder, ok := mr.Gpuer.Driver.(interface{ PadRowSkip() bool }); ok {
 		padRowSkip = padder.PadRowSkip()
 	}
-	if mropeActive && !llamaNative {
-		return nil, fmt.Errorf("GenerateBatched: M-RoPE is only wired for the LLaMA-family batched graph (BuildLlamaBatchedKernel); architecture %q routes elsewhere", cfg.Architecture)
+	nativeOK := fam.stack != STACK_NONE && batchedWeightsOK
+	if err := fam.supports(request{images: anyVisual, mrope: mropeActive, adapters: mr.loraRank > 0}); err != nil {
+		return nil, fmt.Errorf("GenerateBatched: %q: %w", cfg.Architecture, err)
 	}
-
-	nativeOK := (gemma4E || llamaNative || gemma4ANative || qwen35Hybrid || flint || inkling || qwen4) && batchedWeightsOK
 	if len(extras.Speculative) > 0 {
 		mr.UseSpeculative(extras.Speculative, extras.DraftTokens, extras.JacobiWindow)
 	}
 	draftTokens := mr.DraftTokens
 	brainDraft := mr.brainOn()
-	speculative := (brainDraft && draftTokens > 1) || (mr.EnableJacobi && mr.JacobiWindow > 1)
+	headDraft := mr.mtpOn() && !streaming && extras.AttnMass == nil && extras.TapLayers == 0
+	speculative := (brainDraft && draftTokens > 1) || (mr.EnableJacobi && mr.JacobiWindow > 1) || headDraft
 
 	// KV quantization for this call: the format in force ("" = fp32 pool).
 	kvq := mr.kvQuantMode
@@ -302,15 +246,16 @@ func (mr *ModelRunner) GenerateBatched(
 	// guess.
 	specW := specWindow(specInputs{
 		Speculative: speculative, NativeOK: nativeOK, Streaming: streaming,
-		Grammar: extras.Grammar != nil, Hybrid: qwen35Hybrid || qwen4, PadRowSkip: padRowSkip,
-		Brain: brainDraft, DraftTokens: draftTokens, Jacobi: mr.EnableJacobi, JacobiWin: mr.JacobiWindow,
+		Grammar: extras.Grammar != nil, Hybrid: recurrent, PadRowSkip: padRowSkip,
+		Brain: brainDraft, DraftTokens: draftTokens, Head: headDraft, Jacobi: mr.EnableJacobi, JacobiWin: mr.JacobiWindow,
 	})
+	headDraft = headDraft && specW > 0
 	specT := specW + 1 // positions per row in a speculative chain round
 	// Tree verification (speculateTree.go): the driver implements the tree-aware KV store
 	// and attention kernels and the path compaction, the model keeps no recurrent state
 	// and a plain fp32 KV pool. The tile may then be as wide as a tree.
 	treeCap := 0
-	if specW > 0 && !qwen35Hybrid && !inkling && !qwen4 && !streamNative && !mropeActive &&
+	if specW > 0 && !recurrent && !streamNative && !mropeActive &&
 		(cfg.SlidingWindow == 0 || cfg.SlidingWindow >= 64) {
 		if ta, ok := mr.Gpuer.Driver.(interface{ TreeAttention() bool }); ok && ta.TreeAttention() {
 			if _, ok := mr.Gpuer.Engine.(treeCompactor); ok {
@@ -339,9 +284,9 @@ func (mr *ModelRunner) GenerateBatched(
 		return nil, fmt.Errorf("GenerateBatched: no native batched decode graph for architecture %q (weight quant %v, batchedWeightsOK=%v)", cfg.Architecture, wq, batchedWeightsOK)
 	}
 	if streaming && !streamNative {
-		return nil, fmt.Errorf("GenerateBatched: --gpu-limit-mb streaming is unavailable for this request (arch=%q B=%d spec=%v qwen35Hybrid=%v): no cold-weight source is available (coldStore/staging ring)", cfg.Architecture, B, speculative, qwen35Hybrid)
+		return nil, fmt.Errorf("GenerateBatched: --gpu-limit-mb streaming is unavailable for this request (arch=%q B=%d spec=%v recurrent=%v): no cold-weight source is available (coldStore/staging ring)", cfg.Architecture, B, speculative, recurrent)
 	}
-	numLayers := int(cfg.BlockCount)
+	numLayers := int(cfg.BlockCount) // with those of a draft head
 	if !streamNative && (len(mr.residentLayers) < numLayers || mr.residentLayers[0] == nil) {
 		return nil, fmt.Errorf("GenerateBatched: layers not resident")
 	}
@@ -368,16 +313,9 @@ func (mr *ModelRunner) GenerateBatched(
 	if kvq != "" && headDim%32 != 0 {
 		kvq = ""
 	}
-	// Graphs written for a quantized pool must write K/V with a separate KVStore
-	// op (the fused RoPE-K / QKVNorm-V cache writes are fp32-only).
-	blocks.KVQuantizedBuild = kvq != ""
-	blocks.KV4BitBuild = kvq == "q4_1"
-	defer func() { blocks.KVQuantizedBuild, blocks.KV4BitBuild = false, false }()
 	kvBudget := mr.KVBudgetBytes
-	if kvq != "" && gemma4E && kvBudget > kvcache.KV_CHUNK_SAFETY_BYTES {
-		// Gemma-4's per-layer KV layout is chunked above this size, and the chunked
-		// pool is fp32-only: keep the quantized pool inside one buffer instead.
-		kvBudget = kvcache.KV_CHUNK_SAFETY_BYTES
+	if kvq != "" { // a pool larger than one buffer is split into chunks, which only the fp32 kernels address
+		kvBudget = min(kvBudget, bufferLimitFor(mr.Gpuer.Driver))
 	}
 	// Prefix caching (RunnerOptions.KVCacheSeqs): the pool is split into a fixed
 	// number of regions, so every sequence gets the same slots whatever this
@@ -417,7 +355,7 @@ func (mr *ModelRunner) GenerateBatched(
 	if cacheN > 0 {
 		kvBatch = cacheN
 	}
-	kvSpecForBudget := kvSpecFor(cfg, numLayers, nKVHeads, headDim, kvBatch, gemma4E, gemma4A, qwen35Hybrid)
+	kvSpecForBudget := kvSpecFor(fam, cfg, nKVHeads, headDim, kvBatch)
 	kvSlots, contextWhy, cerr := ResolveContextSlots(cfg, mr.RequestedContextLength, kvBudget, kvSpecForBudget, kvBytesPerFP32Byte(kvq))
 	if cerr != nil {
 		return nil, fmt.Errorf("GenerateBatched: %w", cerr)
@@ -473,7 +411,7 @@ func (mr *ModelRunner) GenerateBatched(
 		for _, p := range allPrompts {
 			maxPrefill = max(maxPrefill, len(p)-1)
 		}
-		if !qwen35Hybrid && !qwen4 {
+		if !recurrent {
 			sharedPrefix = len(allPrompts[0]) - 1
 			for _, p := range allPrompts[1:] {
 				sharedPrefix = min(sharedPrefix, commonPrefixLen(allPrompts[0], p), len(p)-1)
@@ -484,34 +422,16 @@ func (mr *ModelRunner) GenerateBatched(
 		}
 	}
 
-	var qwenNumVHeads, qwenNumKHeads, qwenDeltaHeadDim, qwenConvKernel, qwenConvDim int
-	var qwenFullAttnKVOffsets, qwenDeltaStateOffsets, qwenDeltaHistOffsets map[int]uint64
-	var qwenFullAttnTotalKFloats, qwenFullAttnKVPerSeqFloats, qwenFullAttnKVTotalFloats uint64
-	var qwenDeltaTotalStateFloats, qwenDeltaTotalHistFloats uint64
-	// recurrentStateFloats / recurrentHistFloats are the whole of the two pools, whichever architecture
-	// laid them out: what a speculative round snapshots and restores.
-	var recurrentStateFloats, recurrentHistFloats uint64
-	if qwen35Hybrid {
-		qwenNumVHeads = int(cfg.SSMTimeStepRank)
-		qwenNumKHeads = int(cfg.SSMGroupCount)
-		qwenDeltaHeadDim = int(cfg.SSMStateSize)
-		qwenConvKernel = int(cfg.SSMConvKernel)
-		qwenConvDim = 2*qwenNumKHeads*qwenDeltaHeadDim + qwenNumVHeads*qwenDeltaHeadDim
-		qwenFullAttnKVOffsets, qwenFullAttnTotalKFloats, qwenFullAttnKVPerSeqFloats, qwenFullAttnKVTotalFloats =
-			graphs.Qwen35FullAttnKVLayout(kvSlots, kvBatch, cfg.LayerIsLinearAttn, nKVHeads, headDim)
-		qwenDeltaStateOffsets, qwenDeltaHistOffsets, qwenDeltaTotalStateFloats, qwenDeltaTotalHistFloats =
-			graphs.Qwen35DeltaNetLayout(kvBatch, cfg.LayerIsLinearAttn, qwenNumVHeads, qwenDeltaHeadDim, qwenConvDim, qwenConvKernel)
-		recurrentStateFloats, recurrentHistFloats = qwenDeltaTotalStateFloats, qwenDeltaTotalHistFloats
+	var state stateLayout
+	if recurrent {
+		state = stateLayoutOf(cfg, fam, kvBatch)
 	}
 
 	vocabSize := int(cfg.VocabularySize)
 	if mr.Tokenizer != nil && mr.Tokenizer.VocabSize() > 0 {
 		vocabSize = mr.Tokenizer.VocabSize()
 	}
-	headVocab := vocabSize
-	if headVocab > 256000 {
-		headVocab = 256000
-	}
+	headVocab := headVocab(cfg, vocabSize)
 	if mr.lmHeadPtr == nil {
 		mr.lmHeadPtr = mr.tokenEmbdPtr
 		mr.lmHeadQuantType = mr.tokenEmbdQuantType
@@ -523,7 +443,7 @@ func (mr *ModelRunner) GenerateBatched(
 		vmQuant = gprogram.QUANT_BF_16
 	case mr.tokenEmbdQuantType == backend.QUANT_FP_16:
 		vmQuant = gprogram.QUANT_FP_16
-	case mr.quantization == "Q4_K" || mr.quantization == "Q4_K_M" || mr.tokenEmbdQuantType == backend.QUANT_Q_4_K:
+	case mr.tokenEmbdQuantType == backend.QUANT_Q_4_K:
 		vmQuant = gprogram.QUANT_Q_4_K
 	}
 
@@ -538,17 +458,34 @@ func (mr *ModelRunner) GenerateBatched(
 	defer driver.DestroyStream(stream)
 	driverCtx := backend.DriverContext{Driver: driver, Stream: stream}
 
-	withArch := func(p gengine.ActivationMemoryPlan, rows int) gengine.ActivationMemoryPlan {
-		if moeStore {
+	maxInter, maxHeads, maxHeadDim := interDim, nHeads, headDim // over all layers
+	for _, n := range cfg.LayerIntermediateDims {
+		maxInter = max(maxInter, int(n))
+	}
+	for _, n := range cfg.LayerHeadCounts {
+		maxHeads = max(maxHeads, int(n))
+	}
+	for _, lo := range mr.layouts {
+		maxHeadDim = max(maxHeadDim, int(lo.HeadDim))
+	}
+	activationPlan := func(rows int) gengine.ActivationMemoryPlan {
+		if fam.stack == STACK_NEMO_CHONK { // has a layout of its own (graphs.CreateNemoChonkScratch) and only takes the token ids from this one
+			return gengine.CreateActivationMemoryPlan(embDim, 0, 0, 0, 0, 0, rows)
+		}
+		pleFloats := 0
+		if fam.stack == STACK_GEMMA_4_E {
+			pleFloats = numLayers * mr.pleDim
+		}
+		p := gengine.CreateActivationMemoryPlan(embDim, maxInter, maxHeads, maxHeads, maxHeadDim, pleFloats, rows).WithLoRA(rows, mr.loraRank, mr.loraMaxOut)
+		if routed {
 			return p.WithMoE(rows, int(cfg.RoutedExperts), int(cfg.RoutedExpertsUsed), int(cfg.RoutedExpertFF), embDim)
 		}
 		return p
 	}
-	memPlan := withArch(gengine.CreateActivationMemoryPlan(embDim, interDim, 16, 4, 512, 4096, B).WithLoRA(B, mr.loraRank, mr.loraMaxOut), B)
 
 	pleDim := 0
 	pleQuantVal := vmQuant
-	if gemma4E {
+	if fam.stack == STACK_GEMMA_4_E {
 		pleDim = mr.pleDim
 		pleQuantVal = graphs.ToVMQuant(mr.pleEmbedder.TokenEmbdQuantType(), vmQuant)
 	}
@@ -567,98 +504,136 @@ func (mr *ModelRunner) GenerateBatched(
 
 	// layerLimit > 0: the program carries only the first layerLimit layers while the model keeps its real layer count (graphs.LayerLimit; the attention measurement stops after its last weighted layer, attnmass.go).
 	layerLimit := 0
-	// inkling builds its stack from its own config, so the truncated numLayers a mid-stack tap (TapLayers) hands the
-	// builders never reaches it; its unit is a layer VISIT (a looped layer is visited once per pass) and its limit is
-	// graphs.LayerLimit, which is what layerLimit carries.
-	if (inkling || qwen4) && extras.TapLayers > 0 {
-		layerLimit = extras.TapLayers
+	var pinnedByLayer map[int]blocks.FFNPinnedSplit
+	if mr.pinnedStore != nil {
+		pinnedByLayer = make(map[int]blocks.FFNPinnedSplit, numLayers)
+		for l := 0; l < numLayers; l++ {
+			gateOff, gateRows, upOff, upRows, downOff, downRows, ok := mr.pinnedStore.Layer(l)
+			if !ok {
+				continue
+			}
+			pinnedByLayer[l] = blocks.FFNPinnedSplit{
+				GateOff: uint64(gateOff), GateRows: gateRows,
+				UpOff: uint64(upOff), UpRows: upRows,
+				DownOff: uint64(downOff), DownRows: downRows,
+			}
+		}
 	}
-	// qwen4Cfg is the dispatch-shaped Qwen4 graph config of nb sequences of bs/nb rows each.
-	qwen4Cfg := func(bs, nb int) graphs.Qwen4Config {
-		qc := qwen4GraphConfig(cfg)
-		qc.FallbackQuant, qc.BatchB, qc.RowsPerSeq, qc.PoolBatch, qc.KVSlots = vmQuant, nb, max(bs/max(nb, 1), 1), kvBatch, kvSlots
-		qc.ExpertMatBytes, qc.ExpertQuant = uint32(mr.experts.matBytes), mr.experts.quant()
-		if mr.experts.tier != nil && mr.hadamard != nil {
-			qc.ExpertRotation = mr.hadamard.rot
+	// The configurations of the architectures with a graph config of their own, for a dispatch of nb sequences with t positions each.
+	qwen35Shape := func(nb, t int) graphs.Qwen35Config {
+		v, k, dim := int(cfg.SSMTimeStepRank), int(cfg.SSMGroupCount), int(cfg.SSMStateSize)
+		return graphs.Qwen35Config{
+			HiddenDim: embDim, InterDim: interDim,
+			FullAttnNHeads: nHeads, FullAttnNKVHeads: nKVHeads, FullAttnHeadDim: headDim,
+			NumVHeads: v, NumKHeads: k, DeltaHeadDim: dim, ConvKernel: int(cfg.SSMConvKernel),
+			RopeTheta: ropeThetaL, FallbackQuant: vmQuant, BatchB: nb, RowsPerSeq: t,
+			Rotation: mr.hadamard.rotation(dim, k, v), LoRARank: mr.loraRank, LoRAMaxOut: mr.loraMaxOut, PinnedByLayer: pinnedByLayer,
 		}
-		return qc
 	}
-	var archBuildErr error // the first error of a graph builder that reports one (inkling)
-	buildBatchedLayers := func(bld *gprogram.ProgramBuilder, mp gengine.ActivationMemoryPlan, bs, nb int) {
-		graphs.LayerLimit = layerLimit
-		defer func() { graphs.LayerLimit = 0 }()
-		numLayers := numLayers
-		if extras.TapLayers > 0 && extras.TapLayers < numLayers { // truncated prefill program for a mid-layer tap
-			numLayers = extras.TapLayers
+	qwen4Shape := func(nb, t int) graphs.Qwen4Config {
+		c := qwen4GraphConfig(cfg)
+		c.FallbackQuant, c.BatchB, c.RowsPerSeq, c.PoolBatch, c.KVSlots, c.Experts = vmQuant, nb, t, kvBatch, kvSlots, mr.experts.formats()
+		if mr.experts.tiered() && mr.hadamard != nil {
+			c.ExpertRotation = mr.hadamard.rot
 		}
-		if qwen35Hybrid {
-			rowsPerSeq := bs / nb
-			if rowsPerSeq < 1 {
-				rowsPerSeq = 1
-			}
-			qwenNumLayers := numLayers
-			graphs.BuildQwen35BatchedKernel(bld, graphs.Qwen35Config{
-				HiddenDim: embDim, InterDim: interDim,
-				FullAttnNHeads: nHeads, FullAttnNKVHeads: nKVHeads, FullAttnHeadDim: headDim,
-				NumVHeads: qwenNumVHeads, NumKHeads: qwenNumKHeads, DeltaHeadDim: qwenDeltaHeadDim, ConvKernel: qwenConvKernel,
-				RopeTheta: ropeThetaL, FallbackQuant: vmQuant,
-				BatchB: nb, RowsPerSeq: rowsPerSeq,
-				Rotation: mr.hadamard.rotation(qwenDeltaHeadDim, qwenNumKHeads, qwenNumVHeads),
-				LoRARank: mr.loraRank, LoRAMaxOut: mr.loraMaxOut,
-			}, qwenNumLayers, mr.layouts, mr.residentLayers, mr.layerLogicalOffset,
-				qwenFullAttnKVOffsets, qwenFullAttnTotalKFloats,
-				qwenDeltaStateOffsets, qwenDeltaHistOffsets)
-			return
-		}
-		if gemma4E {
-			graphs.BuildGemma4EKernel(
-				bld, mp, numLayers,
-				embDim, interDim, nHeads, nKVHeads, headDim, pleDim,
+		return c
+	}
+	inklingShape := func(nb, t int) graphs.InklingConfig {
+		c := inklingGraphConfig(cfg)
+		c.FallbackQuant, c.BatchB, c.RowsPerSeq, c.PoolBatch, c.KVSlots, c.Experts = vmQuant, nb, t, kvBatch, kvSlots, mr.experts.formats()
+		return c
+	}
+	// A tile that may be a verify tile keeps what takes a rejected guess back.
+	chonkShape := func(nb, t int, sparse bool) graphs.NemoChonkConfig {
+		c := nemoChonkGraphConfig(cfg)
+		c.BatchB, c.RowsPerSeq, c.PoolBatch, c.KVSlots, c.Select, c.Experts = nb, t, kvBatch, kvSlots, sparse, mr.experts.formats()
+		c.DeltaStateOffsets, c.DeltaHistOffset = state.stateOff, state.histOff
+		c.Keep = specW > 0 && t > 1 && nb*t <= decodeRows
+		return c
+	}
+	// stackFor is the layer stack of such a dispatch. sparse: with attention to selected tokens (denseAttentionRange).
+	stackFor := func(mp gengine.ActivationMemoryPlan, nb, t int, sparse bool) (graphs.Stack, error) {
+		rows, numLayers := nb*t, cfg.Trunk()
+		switch fam.stack {
+		case STACK_INKLING:
+			return graphs.InklingStack(mp, inklingShape(nb, t), mr.layouts, mr.residentLayers, mr.layerLogicalOffset)
+		case STACK_QWEN_4:
+			return graphs.Qwen4Stack(mp, qwen4Shape(nb, t), mr.layouts, mr.residentLayers, mr.layerLogicalOffset)
+		case STACK_NEMO_CHONK:
+			c := chonkShape(nb, t, sparse)
+			return graphs.NemoChonkStack(c, graphs.CreateNemoChonkScratch(c), numLayers, mr.layouts[:numLayers], mr.residentLayers, mr.layerLogicalOffset), nil
+		case STACK_QWEN_35:
+			kv := kvlayout.Build(kvSpecAt(kvSpecForBudget, kvSlots))
+			return graphs.Qwen35Stack(qwen35Shape(nb, t), numLayers, mr.layouts, mr.residentLayers, mr.layerLogicalOffset,
+				kv.KOffsetMap, kv.TotalKFloats, state.stateOff, state.histOff), nil
+		case STACK_GEMMA_4_E:
+			return graphs.Gemma4EStack(mp, numLayers, embDim, interDim, nHeads, nKVHeads, headDim, pleDim,
 				cfg.LayerIntermediateDims, cfg.LayerHeadCounts, cfg.LayerKVHeadCounts, cfg.LayerHeadDims,
-				mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, bs, kvSlots,
-				graphs.ToVMQuant(mr.TokenEmbdQuantType(), vmQuant), float32(30.0), uint32(256000), pleQuantVal,
-			)
-			return
-		}
-		if gemma4A {
-			graphs.BuildGemma4ABatchedKernel(
-				bld, mp, numLayers,
-				embDim, interDim, nHeads, nKVHeads, headDim,
+				mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, rows, pleQuantVal, kvSlots, pinnedByLayer), nil
+		case STACK_GEMMA_4_A:
+			return graphs.Gemma4AStack(mp, numLayers, embDim, interDim, nHeads, nKVHeads, headDim,
 				cfg.LayerIntermediateDims, cfg.LayerHeadCounts, cfg.LayerKVHeadCounts, cfg.LayerHeadDims,
-				mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, bs, kvSlots,
-			)
-			return
-		}
-		if inkling {
-			ic := inklingGraphConfig(cfg)
-			ic.FallbackQuant, ic.BatchB, ic.RowsPerSeq, ic.PoolBatch, ic.KVSlots = vmQuant, nb, max(bs/max(nb, 1), 1), kvBatch, kvSlots
-			ic.ExpertMatBytes = uint32(mr.experts.matBytes)
-			if _, err := graphs.BuildInklingBatchedKernel(bld, mp, ic, mr.layouts, mr.residentLayers, mr.layerLogicalOffset); err != nil && archBuildErr == nil {
-				archBuildErr = err
-			}
-			return
-		}
-		if qwen4 {
-			if _, err := graphs.BuildQwen4BatchedKernel(bld, mp, qwen4Cfg(bs, nb), mr.layouts, mr.residentLayers, mr.layerLogicalOffset); err != nil && archBuildErr == nil {
-				archBuildErr = err
-			}
-			return
-		}
-		if flint {
-			graphs.BuildFlintBatchedKernel(bld, mp, numLayers, graphs.FlintConfig{
+				mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, rows, kvSlots, pinnedByLayer), nil
+		case STACK_FLINT:
+			return graphs.FlintStack(mp, numLayers, graphs.FlintConfig{
 				HiddenDim: embDim, NHeads: nHeads, NKVHeads: nKVHeads, HeadDim: headDim, RopeTheta: ropeThetaL,
-				FallbackQuant: vmQuant, BatchSize: bs, KVSlots: kvSlots,
+				FallbackQuant: vmQuant, BatchSize: rows, KVSlots: kvSlots,
 				NumExperts: int(cfg.RoutedExperts), TopK: int(cfg.RoutedExpertsUsed), ExpertInter: int(cfg.RoutedExpertFF),
 				Sigmoid: cfg.RouterSigmoid, Renorm: cfg.RouterRenorm, RouterScale: cfg.RouterScale,
-				ExpertMatBytes: uint32(mr.experts.matBytes), ExpertQuant: gprogram.QUANT_Q_4_1,
-			}, mr.layouts, mr.residentLayers, mr.layerLogicalOffset)
-			return
+				Experts: mr.experts.formats(), PinnedByLayer: pinnedByLayer,
+			}, mr.layouts, mr.residentLayers, mr.layerLogicalOffset), nil
+		default:
+			return graphs.LlamaStack(mp, numLayers, embDim, interDim, nHeads, nKVHeads, headDim,
+				ropeThetaL, mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, rows, kvSlots, pinnedByLayer), nil
 		}
-		graphs.BuildLlamaBatchedKernel(
-			bld, mp, numLayers,
-			embDim, interDim, nHeads, nKVHeads, headDim,
-			ropeThetaL, mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, bs, kvSlots,
-		)
+	}
+	// buildLayers compiles such a dispatch: one program for a model whose layers are all in VRAM, one per layer for a streamed one.
+	var measured bool                         // the next program carries the attention tap (attnmass.go) ...
+	var measuredLayers []blocks.AttnMassLayer // ... on these layers
+	buildLayers := func(mp gengine.ActivationMemoryPlan, nb, t int, sparse bool) (layerPrograms, error) {
+		graphBuildMu.Lock()
+		defer graphBuildMu.Unlock()
+		graphs.UseMRoPE, graphs.MRoPESections, graphs.LayerLimit = mropeActive, extras.MRoPESections, layerLimit
+		if extras.TapLayers > 0 && layerLimit == 0 { // truncated for a mid-layer tap: it reads the hidden state after layer TapLayers
+			graphs.LayerLimit = extras.TapLayers
+		}
+		// A quantized pool needs K/V written by a separate KVStore op (the fused RoPE-K / QKVNorm-V cache writes are fp32-only).
+		blocks.KVQuantizedBuild, blocks.KV4BitBuild = kvq != "", kvq == "q4_1"
+		defer func() {
+			graphs.UseMRoPE, graphs.MRoPESections, graphs.LayerLimit = false, [2]int{}, 0
+			blocks.KVQuantizedBuild, blocks.KV4BitBuild = false, false
+		}()
+		if measured {
+			attnMassBuildOn()
+			defer func() { measuredLayers = takeAttnMassLayers() }()
+		}
+		stack, err := stackFor(mp, nb, t, sparse)
+		if err != nil {
+			return layerPrograms{}, err
+		}
+		if streamNative {
+			layered, err := stack.Layered()
+			if err != nil {
+				return layerPrograms{}, err
+			}
+			layers := make([][]programPiece, len(layered.Layers))
+			for i, prog := range layered.Layers {
+				if layers[i], err = mr.experts.splitRoutes(prog); err != nil {
+					return layerPrograms{}, err
+				}
+			}
+			return layerPrograms{layered: &layered, layers: layers}, nil
+		}
+		b, err := stack.Emit(gprogram.NewProgramBuilder())
+		if err != nil {
+			return layerPrograms{}, err
+		}
+		prog, err := b.Build()
+		if err != nil {
+			return layerPrograms{}, err
+		}
+		pieces, err := mr.experts.splitRoutes(prog)
+		return layerPrograms{pieces: pieces}, err
 	}
 
 	var ownedBufs []backend.DevicePtr
@@ -685,98 +660,6 @@ func (mr *ModelRunner) GenerateBatched(
 		headProgs.Release()
 	}()
 
-	var pinnedByLayer map[int]blocks.FFNPinnedSplit
-	if mr.pinnedStore != nil {
-		pinnedByLayer = make(map[int]blocks.FFNPinnedSplit, numLayers)
-		for l := 0; l < numLayers; l++ {
-			gateOff, gateRows, upOff, upRows, downOff, downRows, ok := mr.pinnedStore.Layer(l)
-			if !ok {
-				continue
-			}
-			pinnedByLayer[l] = blocks.FFNPinnedSplit{
-				GateOff: uint64(gateOff), GateRows: gateRows,
-				UpOff: uint64(upOff), UpRows: upRows,
-				DownOff: uint64(downOff), DownRows: downRows,
-			}
-		}
-	}
-	buildLayeredBatched := func(mp gengine.ActivationMemoryPlan, bs int) (gengine.LayeredPrograms, error) {
-		// The layer programs of an image-bearing prompt rotate by the three M-RoPE axes, as the resident program does.
-		graphs.UseMRoPE, graphs.MRoPESections = mropeActive, extras.MRoPESections
-		defer func() { graphs.UseMRoPE, graphs.MRoPESections = false, [2]int{} }()
-		numLayers := numLayers
-		if extras.TapLayers > 0 && extras.TapLayers < numLayers { // truncated programs for a mid-layer tap, as buildBatchedLayers: the tap reads the hidden state after layer TapLayers
-			numLayers = extras.TapLayers
-		}
-		if qwen35Hybrid {
-			rowsPerSeq := bs / B
-			if rowsPerSeq < 1 {
-				rowsPerSeq = 1
-			}
-			qwenNumLayers := numLayers
-			return graphs.BuildQwen35Layered(graphs.Qwen35Config{
-				HiddenDim: embDim, InterDim: interDim,
-				FullAttnNHeads: nHeads, FullAttnNKVHeads: nKVHeads, FullAttnHeadDim: headDim,
-				NumVHeads: qwenNumVHeads, NumKHeads: qwenNumKHeads, DeltaHeadDim: qwenDeltaHeadDim, ConvKernel: qwenConvKernel,
-				RopeTheta: ropeThetaL, FallbackQuant: vmQuant,
-				BatchB: B, RowsPerSeq: rowsPerSeq,
-				Rotation: mr.hadamard.rotation(qwenDeltaHeadDim, qwenNumKHeads, qwenNumVHeads),
-				LoRARank: mr.loraRank, LoRAMaxOut: mr.loraMaxOut,
-				PinnedByLayer: pinnedByLayer,
-			}, qwenNumLayers, mr.layouts, mr.residentLayers, mr.layerLogicalOffset,
-				qwenFullAttnKVOffsets, qwenFullAttnTotalKFloats,
-				qwenDeltaStateOffsets, qwenDeltaHistOffsets)
-		}
-		if inkling {
-			// inkling counts layer VISITS, so a mid-stack tap is graphs.LayerLimit for it, exactly as in
-			// buildBatchedLayers -- the truncated numLayers above is not its unit.
-			graphs.LayerLimit = layerLimit
-			defer func() { graphs.LayerLimit = 0 }()
-			ic := inklingGraphConfig(cfg)
-			nb := B
-			ic.FallbackQuant, ic.BatchB, ic.RowsPerSeq, ic.PoolBatch, ic.KVSlots = vmQuant, nb, max(bs/max(nb, 1), 1), kvBatch, kvSlots
-			ic.ExpertMatBytes = uint32(mr.experts.matBytes)
-			return graphs.BuildInklingLayeredKernel(mp, ic, mr.layouts, mr.residentLayers, mr.layerLogicalOffset)
-		}
-		if qwen4 {
-			graphs.LayerLimit = layerLimit
-			defer func() { graphs.LayerLimit = 0 }()
-			return graphs.BuildQwen4LayeredKernel(mp, qwen4Cfg(bs, B), mr.layouts, mr.residentLayers, mr.layerLogicalOffset)
-		}
-		if gemma4E {
-			return graphs.BuildGemma4ELayered(
-				mp, numLayers, embDim, interDim, nHeads, nKVHeads, headDim, pleDim,
-				cfg.LayerIntermediateDims, cfg.LayerHeadCounts, cfg.LayerKVHeadCounts, cfg.LayerHeadDims,
-				mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, bs,
-				graphs.ToVMQuant(mr.tokenEmbdQuantType, vmQuant), pleQuantVal,
-				0, 0, 0, 0,
-				graphs.ToVMQuant(mr.lmHeadQuantType, vmQuant), float32(cfg.FinalLogitSoftcapping), finalNormTypeVal,
-				pinnedByLayer, kvSlots,
-			)
-		}
-		if gemma4A {
-			return graphs.BuildGemma4ALayered(
-				mp, numLayers, embDim, interDim, nHeads, nKVHeads, headDim,
-				cfg.LayerIntermediateDims, cfg.LayerHeadCounts, cfg.LayerKVHeadCounts, cfg.LayerHeadDims,
-				mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, bs, kvSlots, pinnedByLayer,
-			)
-		}
-		if flint {
-			return gengine.LayeredPrograms{}, fmt.Errorf("GenerateBatched: flint has no layer-by-layer graph, so it cannot stream; raise --gpu-limit-mb until the model is resident")
-		}
-		return graphs.BuildLlamaLayered(
-			mp, numLayers, embDim, interDim, nHeads, nKVHeads, headDim,
-			ropeThetaL, mr.layouts, mr.residentLayers, mr.layerLogicalOffset, vmQuant, bs, kvSlots, pinnedByLayer,
-		)
-	}
-	var layeredDecode gengine.LayeredPrograms
-	if streamNative {
-		var derr error
-		if layeredDecode, derr = buildLayeredBatched(memPlan, B); derr != nil {
-			return nil, fmt.Errorf("GenerateBatched: build layered decode: %w", derr)
-		}
-	}
-
 	// tileFor is how many positions per row one prefill dispatch takes while n rows
 	// are in flight and the longest of them has promptLen-1 positions left. The
 	// rows of a dispatch share the MMA row budget, so fewer rows get longer tiles.
@@ -784,6 +667,9 @@ func (mr *ModelRunner) GenerateBatched(
 		rowCeil := prefillMaxRows
 		if n > 1 {
 			rowCeil = prefillMaxRows / n
+		}
+		if slack := ringSlackOf(kvSpecForBudget, kvSlots); slack > 0 {
+			rowCeil = min(rowCeil, slack) // a longer tile overwrites keys in the window of its own first rows
 		}
 		t := choosePrefillTileFixed(promptLen, rowCeil, tileFixedRows)
 		if prefillTileForce > 0 {
@@ -802,32 +688,35 @@ func (mr *ModelRunner) GenerateBatched(
 	}
 	T := tileFor(maxPrefill+1, B)
 	BT := B * T
-	memPlanP := withArch(gengine.CreateActivationMemoryPlan(embDim, interDim, 16, 4, 512, 4096, BT).WithLoRA(BT, mr.loraRank, mr.loraMaxOut), BT)
-	graphs.UseMRoPE = mropeActive
-	graphs.MRoPESections = extras.MRoPESections
-	pb := gprogram.NewProgramBuilder()
+	memPlanP := activationPlan(BT)
 	var attn *attnMassRun // the attention measurement tap (attnmass.go): off unless the caller asks
 	if extras.AttnMass != nil {
 		if B != 1 {
 			return nil, fmt.Errorf("GenerateBatched: AttnMass measures one sequence per call (got %d)", B)
 		}
 		extras.AttnMass.StoppedAfter = 0
-		attnMassBuildOn()
 	}
-	buildBatchedLayers(pb, memPlanP, BT, B)
+	measured = extras.AttnMass != nil
+	measuredLimit := 0 // layers of the measured program (0 = all)
+	prefillProgs, perr := buildLayers(memPlanP, B, T, false)
+	measured = false
+	if perr != nil {
+		return nil, fmt.Errorf("GenerateBatched: build prefill program: %w", perr)
+	}
 	if extras.AttnMass != nil {
 		var aerr error
-		if attn, aerr = attnMassBuildOff(extras.AttnMass); aerr != nil {
+		if attn, aerr = newAttnMassRun(extras.AttnMass, measuredLayers); aerr != nil {
 			return nil, aerr
 		}
 		// Layers behind the last weighted one cannot change the reduced vector: build the program again without them (attnMassStopLayers: where the slot of the last weight sits). The KV of the layers left out is not written, so the prefix cache is cleared afterwards.
-		if limit := attnMassStopLayers(extras.AttnMass.Layers, attn.lastWeighted(), numLayers, qwen35Hybrid); !extras.AttnMass.Detail && mr.chunk.store == nil && limit > 0 {
-			pb = gprogram.NewProgramBuilder()
-			layerLimit = limit
-			attnMassBuildOn()
-			buildBatchedLayers(pb, memPlanP, BT, B)
-			layerLimit = 0
-			if attn, aerr = attn.cutTo(); aerr != nil {
+		if limit := attnMassStopLayers(extras.AttnMass.Layers, attn.lastWeighted(), len(cfg.Visits()), recurrent); !extras.AttnMass.Detail && mr.chunk.store == nil && limit > 0 {
+			measuredLimit, layerLimit, measured = limit, limit, true
+			prefillProgs, perr = buildLayers(memPlanP, B, T, false)
+			layerLimit, measured = 0, false
+			if perr != nil {
+				return nil, fmt.Errorf("GenerateBatched: build prefill program: %w", perr)
+			}
+			if attn, aerr = attn.cutTo(measuredLayers); aerr != nil {
 				return nil, aerr
 			}
 			extras.AttnMass.StoppedAfter = limit
@@ -836,35 +725,6 @@ func (mr *ModelRunner) GenerateBatched(
 			return nil, aerr
 		}
 		own(attn.buf)
-	}
-	graphs.UseMRoPE = false
-	graphs.MRoPESections = [2]int{}
-	var layeredPrefill gengine.LayeredPrograms
-	if streamNative {
-		// A streamed model prefills with one program per layer (streamLayers). The attention measurement taps those programs exactly as the one program of a resident model: same
-		// layers, same slots (numbered across the programs in build order), the same accumulator buffer (prefillBufs.AttnMass), and the same early stop (graphs.LayerLimit).
-		if attn != nil {
-			attnMassBuildOn()
-			graphs.LayerLimit = extras.AttnMass.StoppedAfter
-		}
-		var lperr error
-		layeredPrefill, lperr = buildLayeredBatched(memPlanP, BT)
-		graphs.LayerLimit = 0
-		if attn != nil {
-			if got := takeAttnMassLayers(); lperr == nil && len(got) != attn.cfg.NSlots {
-				lperr = fmt.Errorf("AttnMass: the per-layer programs carry %d tapped layers, the weights cover %d", len(got), attn.cfg.NSlots)
-			}
-		}
-		if lperr != nil {
-			return nil, fmt.Errorf("GenerateBatched: build layered prefill: %w", lperr)
-		}
-	}
-	prefillProg, perr := pb.Build()
-	if perr == nil {
-		perr = archBuildErr
-	}
-	if perr != nil {
-		return nil, fmt.Errorf("GenerateBatched: build prefill program: %w", perr)
 	}
 
 	dNormBuf, e1 := driver.Alloc(int64(decodeRows) * int64(embDim) * 4)
@@ -912,8 +772,8 @@ func (mr *ModelRunner) GenerateBatched(
 		_ = driver.SynchronizeDevice()
 		smp.release()
 	}()
-	var kOff []uint64
-	var totalKFloats, perSeqFloats, totalFloats uint64
+	kv := kvlayout.Build(kvSpecAt(kvSpecForBudget, kvSlots))
+	kOff, totalKFloats, perSeqFloats, totalFloats := kv.KOffsets, kv.TotalKFloats, kv.PerSeqFloats, kv.TotalFloats
 	var treeRegions []kvRegion                // every K/V plane of the pool, for tree-path compaction
 	layerShape := func(j int) (nKV, hd int) { // the head count and head dim the graph uses for layer j
 		nKV, hd = nKVHeads, headDim
@@ -927,33 +787,15 @@ func (mr *ModelRunner) GenerateBatched(
 		}
 		return nKV, hd
 	}
-	switch {
-	case gemma4E:
-		l := graphs.Gemma4EBatchedKVLayout(kvSlots, kvBatch, numLayers, nKVHeads, headDim, int(cfg.SlidingWindow), cfg.LayerIsSWA)
-		kOff, totalKFloats, perSeqFloats, totalFloats = l.KOffsets, l.TotalKFloats, l.PerSeqFloats, l.TotalFloats
-		treeRegions = treeKVRegions(l, layerShape)
-	case gemma4A:
-		l := graphs.Gemma4ABatchedKVLayout(kvSlots, kvBatch, numLayers, nKVHeads, headDim, int(cfg.SlidingWindow), cfg.LayerIsSWA)
-		perSeqFloats, totalFloats = l.PerSeqFloats, l.TotalFloats
-		treeRegions = treeKVRegions(l, layerShape)
-	case qwen35Hybrid:
-		perSeqFloats, totalFloats = qwenFullAttnKVPerSeqFloats, qwenFullAttnKVTotalFloats
-	case qwen4:
-		l := kvlayout.Build(graphs.Qwen4KVSpec(qwen4GraphConfig(cfg), kvSlots, kvBatch))
-		perSeqFloats, totalFloats = l.PerSeqFloats, l.TotalFloats
-	case inkling:
-		ic := inklingGraphConfig(cfg)
-		ic.KVSlots = kvSlots
-		l := graphs.InklingKVLayout(ic, kvBatch, cfg.LayerIsSWA)
-		perSeqFloats, totalFloats = l.PerSeqFloats, l.TotalFloats
-	default:
-		l := graphs.LlamaBatchedKVLayout(kvSlots, kvBatch, numLayers, nKVHeads, headDim, graphs.SlidingWindowFor(cfg.LayerIsSWA, int(cfg.SlidingWindow)))
-		perSeqFloats, totalFloats = l.PerSeqFloats, l.TotalFloats
-		treeRegions = treeKVRegions(l, layerShape)
+	if !recurrent {
+		treeRegions = treeKVRegions(kv, layerShape)
+	}
+	if B > 1 && perSeqFloats > math.MaxUint32 {
+		return nil, fmt.Errorf("GenerateBatched: the kernels cannot tell %d sequences of %d tokens apart -- lower --context-length", B, kvSlots)
 	}
 	var keyPool, qPool backend.DevicePtr
 	var kvChunks kvcache.WeightChunks
-	if kvq == "" && kOff != nil && int64(totalFloats)*4 > kvcache.KV_CHUNK_SAFETY_BYTES && kOffStrictlyIncreasing(kOff, totalKFloats) {
+	if kvq == "" && fam.stack == STACK_GEMMA_4_E && int64(totalFloats)*4 > bufferLimitFor(mr.Gpuer.Driver) && kOffStrictlyIncreasing(kOff, totalKFloats) {
 		regionBytes := buildKVRegionBytes(kOff, totalKFloats, B)
 		var kcErr error
 		kvChunks, kcErr = mr.kvChunkPool.ensure(driverCtx, regionBytes)
@@ -1050,106 +892,20 @@ func (mr *ModelRunner) GenerateBatched(
 
 	var deltaStatePool, deltaHistPool backend.DevicePtr
 	var deltaStateBase, deltaHistBase backend.DevicePtr // the pools whole, before a prefix-cache window shifts them
-	var deltaIO *recurrentRegionIO
-	var newCkpts [][]kvCkpt                    // hybrid prefix cache: checkpoints this call took, per row
-	var inklingStateRow, inklingHistRow uint64 // per-sequence strides of the two inkling conv-history pools
-	var inklingConvOffs [][4]uint64            // per slot: K, V (state pool), attention / FFN output (history pool) sites
-	var qwen4Sites []graphs.Qwen4StateSite     // the per-sequence sites of the two Qwen4 recurrent pools
-	var qwen4StateRow, qwen4HistRow uint64     // floats per sequence of every site of the two Qwen4 pools
-	if inkling {
-		ic := inklingGraphConfig(cfg)
-		var stateTotal, histTotal uint64
-		inklingConvOffs, stateTotal, histTotal = graphs.InklingConvLayout(ic, kvBatch)
-		inklingStateRow, inklingHistRow = graphs.InklingConvRowFloats(ic)
-		recurrentStateFloats, recurrentHistFloats = stateTotal, histTotal
-		// With prefix caching the pools hold one region per cached sequence and have to survive from call to
-		// call, so they are zeroed only when freshly allocated and every row is set up explicitly below.
-		// Without it a call starts all its sequences from empty histories.
+	var deltaIO *recurrentRegionIO                      // over the whole pools, by region
+	var newCkpts [][]kvCkpt                             // recurrent prefix cache: checkpoints this call took, per row
+	if recurrent {
+		// With prefix caching the pools hold one region per cached sequence and have to survive from call to call, so they are zeroed only
+		// when freshly allocated and every row is set up explicitly below. Without it a call starts all its sequences from zero.
 		mr.deltaStatePool.zeroOnlyWhenFresh = cacheN > 0
 		mr.deltaHistPool.zeroOnlyWhenFresh = cacheN > 0
 		var derr1, derr2 error
-		deltaStatePool, derr1 = mr.deltaStatePool.ensure(driverCtx, mr.Gpuer.Engine, int64(stateTotal)*4)
-		deltaHistPool, derr2 = mr.deltaHistPool.ensure(driverCtx, mr.Gpuer.Engine, int64(histTotal)*4)
-		if derr1 != nil || derr2 != nil {
-			return nil, fmt.Errorf("GenerateBatched: inkling conv-history pools: %v / %v", derr1, derr2)
+		deltaStateBase, derr1 = mr.deltaStatePool.ensure(driverCtx, mr.Gpuer.Engine, int64(state.stateFloats)*4)
+		deltaHistBase, derr2 = mr.deltaHistPool.ensure(driverCtx, mr.Gpuer.Engine, int64(state.histFloats)*4)
+		if err := errors.Join(derr1, derr2); err != nil {
+			return nil, fmt.Errorf("GenerateBatched: recurrent state pools: %w", err)
 		}
-		deltaStateBase, deltaHistBase = deltaStatePool, deltaHistPool
-		if cacheN > 0 {
-			deltaIO = newInklingRecurrentIO(driverCtx, deltaStatePool, deltaHistPool, inklingConvOffs, inklingStateRow, inklingHistRow)
-			for i := 0; i < B; i++ {
-				region := cacheR0 + i
-				if cacheReuse[i] > 0 {
-					blob := mr.prefixKV.checkpointAt(region, cacheReuse[i])
-					if blob == nil {
-						return nil, fmt.Errorf("GenerateBatched: prefix cache planned a reuse of %d tokens but region %d holds no checkpoint there", cacheReuse[i], region)
-					}
-					if err := deltaIO.load(region, blob); err != nil {
-						return nil, fmt.Errorf("GenerateBatched: %w", err)
-					}
-				} else if err := deltaIO.zero(region); err != nil {
-					return nil, fmt.Errorf("GenerateBatched: %w", err)
-				}
-			}
-			// Rows 0..B-1 address regions 0..B-1 of whatever base the pools carry.
-			deltaStatePool = deltaStatePool.Offset(int64(cacheR0)*int64(inklingStateRow)*4, int64(stateTotal)*4-int64(cacheR0)*int64(inklingStateRow)*4)
-			deltaHistPool = deltaHistPool.Offset(int64(cacheR0)*int64(inklingHistRow)*4, int64(histTotal)*4-int64(cacheR0)*int64(inklingHistRow)*4)
-		}
-	}
-	if qwen35Hybrid {
-		// With prefix caching the pools hold one slot per region that has to
-		// survive from call to call, so they are zeroed only when freshly
-		// allocated and each row of a call is set up explicitly below. Without it
-		// the whole pool is zeroed every call, as before.
-		mr.deltaStatePool.zeroOnlyWhenFresh = cacheN > 0
-		mr.deltaHistPool.zeroOnlyWhenFresh = cacheN > 0
-		var derr1, derr2 error
-		deltaStatePool, derr1 = mr.deltaStatePool.ensure(driverCtx, mr.Gpuer.Engine, int64(qwenDeltaTotalStateFloats)*4)
-		deltaHistPool, derr2 = mr.deltaHistPool.ensure(driverCtx, mr.Gpuer.Engine, int64(qwenDeltaTotalHistFloats)*4)
-		if derr1 != nil || derr2 != nil {
-			return nil, fmt.Errorf("GenerateBatched: DeltaNet state/history pools: %v / %v", derr1, derr2)
-		}
-		deltaStateBase, deltaHistBase = deltaStatePool, deltaHistPool
-		if cacheN > 0 {
-			perSeqState := uint64(qwenNumVHeads * qwenDeltaHeadDim * qwenDeltaHeadDim)
-			perSeqHist := uint64(qwenConvDim * (qwenConvKernel - 1))
-			deltaIO = newQwenRecurrentIO(driverCtx, deltaStatePool, deltaHistPool, qwenDeltaStateOffsets, qwenDeltaHistOffsets, perSeqState, perSeqHist)
-			for i := 0; i < B; i++ {
-				region := cacheR0 + i
-				if cacheReuse[i] > 0 {
-					blob := mr.prefixKV.checkpointAt(region, cacheReuse[i])
-					if blob == nil {
-						return nil, fmt.Errorf("GenerateBatched: prefix cache planned a hybrid reuse of %d tokens but region %d holds no checkpoint there", cacheReuse[i], region)
-					}
-					if err := deltaIO.load(region, blob); err != nil {
-						return nil, fmt.Errorf("GenerateBatched: %w", err)
-					}
-				} else if err := deltaIO.zero(region); err != nil {
-					return nil, fmt.Errorf("GenerateBatched: %w", err)
-				}
-			}
-			// Rows 0..B-1 address regions 0..B-1 of whatever base the pools carry.
-			deltaStatePool = deltaStatePool.Offset(int64(cacheR0)*int64(perSeqState)*4, int64(qwenDeltaTotalStateFloats)*4-int64(cacheR0)*int64(perSeqState)*4)
-			deltaHistPool = deltaHistPool.Offset(int64(cacheR0)*int64(perSeqHist)*4, int64(qwenDeltaTotalHistFloats)*4-int64(cacheR0)*int64(perSeqHist)*4)
-		}
-	}
-	if qwen4 {
-		// Every site of a pool holds the same floats per sequence (graphs.Qwen4Config.ConvTaps), so a window of regions
-		// is a shift of the pool bases, exactly as for the hybrid.
-		var stateTotal, histTotal uint64
-		qc := qwen4GraphConfig(cfg)
-		qwen4StateRow, qwen4HistRow = qc.StateFloats(), qc.HistFloats()
-		qwen4Sites, stateTotal, histTotal = graphs.Qwen4StateLayout(qc, kvBatch)
-		recurrentStateFloats, recurrentHistFloats = stateTotal, histTotal
-		mr.deltaStatePool.zeroOnlyWhenFresh = cacheN > 0
-		mr.deltaHistPool.zeroOnlyWhenFresh = cacheN > 0
-		var derr1, derr2 error
-		deltaStatePool, derr1 = mr.deltaStatePool.ensure(driverCtx, mr.Gpuer.Engine, int64(stateTotal)*4)
-		deltaHistPool, derr2 = mr.deltaHistPool.ensure(driverCtx, mr.Gpuer.Engine, int64(histTotal)*4)
-		if derr1 != nil || derr2 != nil {
-			return nil, fmt.Errorf("GenerateBatched: Qwen4 recurrent pools: %v / %v", derr1, derr2)
-		}
-		deltaStateBase, deltaHistBase = deltaStatePool, deltaHistPool
-		deltaIO = newQwen4RecurrentIO(driverCtx, deltaStatePool, deltaHistPool, qwen4Sites)
+		deltaIO = &recurrentRegionIO{ctx: driverCtx, state: deltaStateBase, hist: deltaHistBase, sites: state.sites}
 		if cacheN > 0 {
 			for i := 0; i < B; i++ {
 				region := cacheR0 + i
@@ -1165,9 +921,10 @@ func (mr *ModelRunner) GenerateBatched(
 					return nil, fmt.Errorf("GenerateBatched: %w", err)
 				}
 			}
-			deltaStatePool = deltaStatePool.Offset(int64(cacheR0)*int64(qwen4StateRow)*4, int64(stateTotal)*4-int64(cacheR0)*int64(qwen4StateRow)*4)
-			deltaHistPool = deltaHistPool.Offset(int64(cacheR0)*int64(qwen4HistRow)*4, int64(histTotal)*4-int64(cacheR0)*int64(qwen4HistRow)*4)
 		}
+		// Rows 0..B-1 address regions 0..B-1 of whatever base the pools carry.
+		deltaStatePool = shiftPtr(deltaStateBase, int64(cacheR0)*int64(state.stateRow)*4)
+		deltaHistPool = shiftPtr(deltaHistBase, int64(cacheR0)*int64(state.histRow)*4)
 	}
 
 	if len(kvChunks.Buffers) > 0 || (keyPool == nil && qPool == nil) || len(treeRegions) == 0 {
@@ -1208,42 +965,49 @@ func (mr *ModelRunner) GenerateBatched(
 		}
 	}
 
-	var dMRoPEPositions backend.DevicePtr
+	// Three-axis positions of every row of a dispatch and, for a sparse-attention index, of the first token of the group each row lies in.
+	var dMRoPEPositions, dMRoPEBlockPositions backend.DevicePtr
 	if mropeActive {
-		dMRoPEPositions, _ = driver.Alloc(3 * int64(max(BT, decodeRows)) * 4)
-		if dMRoPEPositions == nil {
-			return nil, fmt.Errorf("GenerateBatched: alloc M-RoPE position buffer")
+		dsts := []*backend.DevicePtr{&dMRoPEPositions}
+		if fam.stack == STACK_QWEN_4 {
+			dsts = append(dsts, &dMRoPEBlockPositions)
 		}
-		own(dMRoPEPositions)
+		for _, dst := range dsts {
+			p, err := driver.Alloc(3 * int64(max(BT, decodeRows)) * 4)
+			if err != nil {
+				return nil, fmt.Errorf("GenerateBatched: alloc M-RoPE position buffer: %w", err)
+			}
+			*dst = own(p)
+		}
 	}
 
-	// The activation pool must fit the widest dispatch of the call: a prefill tile or
-	// a speculative round, whichever has more rows, and the one-token programs.
-	memPlanWide := withArch(gengine.CreateActivationMemoryPlan(embDim, interDim, 16, 4, 512, 4096, max(BT, decodeRows)).WithLoRA(max(BT, decodeRows), mr.loraRank, mr.loraMaxOut), max(BT, decodeRows))
-	actFloatsMax := max(int(memPlan.TotalAllocFloats), int(memPlanP.TotalAllocFloats), int(memPlanWide.TotalAllocFloats))
-	var qwenDecodeScratch, qwenPrefillScratch graphs.Qwen35Scratch
-	if qwen35Hybrid {
-		convDim := qwenConvDim
-		qwenDecodeScratch = graphs.CreateQwen35Scratch(embDim, interDim, nHeads, nKVHeads, headDim, qwenNumVHeads, qwenNumKHeads, qwenDeltaHeadDim, convDim, B, B).WithLoRA(B, mr.loraRank, mr.loraMaxOut)
-		qwenPrefillScratch = graphs.CreateQwen35Scratch(embDim, interDim, nHeads, nKVHeads, headDim, qwenNumVHeads, qwenNumKHeads, qwenDeltaHeadDim, convDim, B, max(BT, decodeRows)).WithLoRA(max(BT, decodeRows), mr.loraRank, mr.loraMaxOut)
-		if int(qwenDecodeScratch.TotalFloats) > actFloatsMax {
-			actFloatsMax = int(qwenDecodeScratch.TotalFloats)
-		}
-		if int(qwenPrefillScratch.TotalFloats) > actFloatsMax {
-			actFloatsMax = int(qwenPrefillScratch.TotalFloats)
-		}
+	// The activation pool must fit the widest dispatch of the call: a prefill tile or a speculative round, whichever has more rows. A routed model
+	// gets it for its largest tile at once: the memory is reserved anyway, and a pool that grows later no longer finds a place in a full VRAM.
+	widest := max(BT, decodeRows)
+	if routed {
+		widest = max(widest, prefillMaxRows)
 	}
-	if qwen4 {
-		for _, r := range []int{B, BT, max(BT, decodeRows)} {
-			mp := withArch(gengine.CreateActivationMemoryPlan(embDim, interDim, 16, 4, 512, 4096, r).WithLoRA(r, mr.loraRank, mr.loraMaxOut), r)
-			actFloatsMax = max(actFloatsMax, int(graphs.CreateQwen4Scratch(qwen4Cfg(r, 1), mp).TotalFloats))
-		}
-	}
-	if inkling {
-		ic := inklingGraphConfig(cfg)
-		for _, r := range []int{B, BT, max(BT, decodeRows)} {
-			mp := withArch(gengine.CreateActivationMemoryPlan(embDim, interDim, 16, 4, 512, 4096, r).WithLoRA(r, mr.loraRank, mr.loraMaxOut), r)
-			actFloatsMax = max(actFloatsMax, int(graphs.CreateInklingScratch(ic, mp, r).TotalFloats))
+	widePlan := activationPlan(widest)
+	actFloatsMax := int(widePlan.TotalAllocFloats)
+	switch fam.stack {
+	case STACK_QWEN_35:
+		c := qwen35Shape(B, widest)
+		scratch := graphs.CreateQwen35Scratch(embDim, interDim, nHeads, nKVHeads, headDim, c.NumVHeads, c.NumKHeads, c.DeltaHeadDim, (2*c.NumKHeads+c.NumVHeads)*c.DeltaHeadDim, B, widest).WithLoRA(widest, mr.loraRank, mr.loraMaxOut)
+		actFloatsMax = max(actFloatsMax, int(scratch.TotalFloats))
+	case STACK_QWEN_4:
+		actFloatsMax = max(actFloatsMax, int(graphs.CreateQwen4Scratch(qwen4Shape(1, widest), widePlan).TotalFloats))
+	case STACK_INKLING:
+		actFloatsMax = max(actFloatsMax, int(graphs.CreateInklingScratch(inklingShape(1, widest), widePlan, widest).TotalFloats))
+	case STACK_NEMO_CHONK:
+		for _, sparse := range []bool{false, maxPromptLen+maxNewTokens > denseAttentionRange(cfg)} {
+			actFloatsMax = max(actFloatsMax, int(graphs.CreateNemoChonkScratch(chonkShape(1, widest, sparse)).TotalFloats))
+			if specW > 0 {
+				actFloatsMax = max(actFloatsMax, int(graphs.CreateNemoChonkScratch(chonkShape(B, specT, sparse)).TotalFloats))
+			}
+			if headDraft {
+				actFloatsMax = max(actFloatsMax, int(graphs.CreateNemoChonkDraftScratch(chonkShape(B, 1, sparse), false).TotalFloats),
+					int(graphs.CreateNemoChonkDraftScratch(chonkShape(1, widest, sparse), true).TotalFloats))
+			}
 		}
 	}
 	if err := mr.EnsureBuffers(actFloatsMax * 4); err != nil {
@@ -1264,7 +1028,7 @@ func (mr *ModelRunner) GenerateBatched(
 	if mr.pinnedStore != nil {
 		layerBufs.PinnedRows = mr.pinnedStore.Buffer()
 	}
-	if moeStore {
+	if routed {
 		layerBufs.MoETable, layerBufs.MoEUsage = mr.experts.table, mr.experts.usage
 	}
 
@@ -1439,7 +1203,8 @@ func (mr *ModelRunner) GenerateBatched(
 		}
 		return nil
 	}
-	streamLayers := func(lp gengine.LayeredPrograms, st gprogram.VMRuntimeState, actF int, base gengine.VMBuffers) error {
+	streamLayers := func(progs layerPrograms, st gprogram.VMRuntimeState, actF int, base gengine.VMBuffers) error {
+		lp := *progs.layered
 		if lp.Pre != nil {
 			b := base
 			b.Weights = mr.residentLayers[0]
@@ -1568,7 +1333,7 @@ func (mr *ModelRunner) GenerateBatched(
 				}
 				coldSeen++
 			}
-			if err := mr.vmRunner.ExecutePlanned(driverCtx, lp.Layers[pi], st, actF, b); err != nil {
+			if err := mr.executePieces(driverCtx, progs.layers[pi], st, actF, b); err != nil {
 				return fmt.Errorf("stream layer %d: %w", l, err)
 			}
 
@@ -1638,30 +1403,145 @@ func (mr *ModelRunner) GenerateBatched(
 	type prefillShape struct {
 		n, T int
 		mp   gengine.ActivationMemoryPlan
-		prog *gprogram.KernelProgram
-		// layered, for a model streamed layer by layer, replaces prog.
-		layered *gengine.LayeredPrograms
+		layerPrograms
+	}
+
+	outToks := make([][]int32, B) // the tokens each slot generated so far
+
+	// sparseShapes are the programs with attention to selected tokens past the dense range, by dispatch shape.
+	sparseShapes := map[[2]int]layerPrograms{}
+	sparseProgsFor := func(sh prefillShape) (layerPrograms, error) {
+		key := [2]int{sh.n, sh.T}
+		if p, ok := sparseShapes[key]; ok {
+			return p, nil
+		}
+		layerLimit, measured = measuredLimit, extras.AttnMass != nil
+		p, err := buildLayers(sh.mp, sh.n, sh.T, true)
+		layerLimit, measured = 0, false
+		if err != nil {
+			return p, fmt.Errorf("build sparse-attention program: %w", err)
+		}
+		sparseShapes[key] = p
+		return p, nil
 	}
 
 	var mropeTri []int32
 	if mropeActive {
-		mropeTri = make([]int32, 3*BT)
+		mropeTri = make([]int32, 3*max(BT, decodeRows))
 	}
 
-	// runPrefillTile runs one prefill dispatch of shape sh over the sh.n rows
-	// starting at row lo: rowPos/rowTok/rowSrcPos hold sh.n*sh.T entries, row-major.
-	// Rows lo..lo+n-1 are addressed as rows 0..n-1 of pools shifted by lo regions,
-	// the trick the prefix cache already uses for its window, so a dispatch over
-	// fewer rows than the batch needs no kernel of its own.
+	embedRows := func(out, ids backend.DevicePtr, rows int) error {
+		p, err := embedProgs.GetOr(embedProgKey{hidden: out.Uintptr() + uintptr(backend.PtrOffsetBytes(out)), ids: ids.Uintptr() + uintptr(backend.PtrOffsetBytes(ids)), rows: rows}, func() (*backend.Program, error) {
+			r := backend.NewRec(mr.Gpuer.Engine, driverCtx)
+			mr.recordEmbedRows(r, out, ids, rows, embDim, mr.EmbeddingScale)
+			return r.Build(nil)
+		})
+		if err != nil {
+			return fmt.Errorf("embedding program: %w", err)
+		}
+		return p.Launch()
+	}
+	// placeMedia writes image rows over the embeddings at a float offset of the activation pool: row bt of slot lo+bt/T is token at(bt) of its prompt.
+	placeMedia := func(to uint64, lo, T, BT int, at func(bt int) int) error {
+		if !vlmActive {
+			return nil
+		}
+		if err := driver.CommitDeferred(driverCtx.Stream); err != nil {
+			return err
+		}
+		if err := driver.SynchronizeDevice(); err != nil {
+			return err
+		}
+		for bt := 0; bt < BT; bt++ {
+			b, sp := lo+bt/T, at(bt)
+			if sp < 0 || sp >= len(imgPatchAt[b]) {
+				continue
+			}
+			k := imgPatchAt[b][sp]
+			if k < 0 {
+				continue
+			}
+			dst := dActPool.Offset(int64((to+uint64(bt*embDim))*4), int64(embDim*4))
+			src := rowVis[b].Embeds.Offset(int64((k%rowVis[b].NumTokens)*embDim*4), int64(embDim*4))
+			if err := driver.MemcpyD2DAsync(dst, 0, src, 0, int64(embDim*4), driverCtx.Stream); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	// tileBufs are the buffers of a dispatch of T positions per row whose rows start at slot lo.
+	tileBufs := func(lo, T int) gengine.VMBuffers {
+		bufs := layerBufs
+		bufs.RowsPerSeq = T
+		if attn != nil {
+			bufs.AttnMass = attn.buf
+		}
+		if inDecode {
+			// A decode / speculative-verification tile keeps the exact fp32 per-row attention and
+			// PLE kernels: the prefill-tile kernels (f16 matrix-unit attention and PLE projection,
+			// used when RowsPerSeq >= 16) differ from the T=1 path by ~1e-3 relative.
+			bufs.RowsPerSeq = 0
+		}
+		if lo > 0 {
+			// Rows lo.. of the batch are rows 0.. of this dispatch: move every
+			// per-sequence pool to region lo.
+			bufs.KV = shiftPtr(bufs.KV, int64(lo)*int64(perSeqFloats)*4)
+			if kvq != "" {
+				bufs.KVQuant = shiftPtr(bufs.KVQuant, int64(lo)*int64(perSeqFloats/32)*int64(kvBlockBytes(kvq)))
+			}
+			if recurrent {
+				bufs.DeltaNetState = shiftPtr(bufs.DeltaNetState, int64(lo)*int64(state.stateRow)*4)
+				bufs.DeltaNetConvHistory = shiftPtr(bufs.DeltaNetConvHistory, int64(lo)*int64(state.histRow)*4)
+			}
+		}
+		return bufs
+	}
+	tileState := func(mp gengine.ActivationMemoryPlan, T, BT int, last int32) gprogram.VMRuntimeState {
+		st := gprogram.VMRuntimeState{
+			TokenPos: last, MaxSeqLen: int32(kvSlots), ActiveBatchSize: int32(BT),
+			MaxTokensToGen: 1, PrefillLength: int32(maxPromptLen), VocabSize: uint32(headVocab),
+		}
+		st.Pad[0] = mp.GridBarrierOffset
+		st.Pad[1] = uint32(perSeqFloats)
+		st.Pad[2] = uint32(T)
+		return st
+	}
+	// runBeside runs a program that is not the layer stack over nb rows of t positions from slot lo on.
+	runBeside := func(pieces []programPiece, lo, nb, t int, pos []int32) error {
+		if err := driver.MemcpyH2D(dSeqPos, sliceAsBytes(pos)); err != nil {
+			return err
+		}
+		mp := activationPlan(nb * t)
+		if err := mr.executePieces(driverCtx, pieces, tileState(mp, t, nb*t, max(0, maxOf(pos))), int(mp.TotalAllocFloats), tileBufs(lo, t)); err != nil {
+			return err
+		}
+		return driver.CommitDeferred(driverCtx.Stream)
+	}
+	var head *mtpHead // nil = no draft head in use
+	if headDraft {
+		var herr error
+		if head, herr = newMTPHead(mtpHead{mr: mr, ctx: driverCtx, shape: chonkShape, layer: cfg.Trunk(), hiddenDim: embDim, sparseFrom: denseAttentionRange(cfg), vocab: headVocab, logits: dLogits, embed: embedRows, run: runBeside},
+			B, max(BT, decodeRows), own); herr != nil {
+			return nil, fmt.Errorf("GenerateBatched: %w", herr)
+		}
+		defer func() {
+			_ = driver.SynchronizeDevice()
+			head.release()
+		}()
+	}
+
 	var ple4 *qwen4PLE // the host side of Qwen4's n-gram embeddings
-	if qwen4 {
+	if fam.stack == STACK_QWEN_4 {
 		ple4 = newQwen4PLE(mr.qwen4PLE, kvBatch, cfg.Qwen4.EOS)
 		for b := range prompts {
 			ple4.seed(b, prompts[b], cacheReuse[b])
 		}
 	}
+	// runPrefillTile runs one prefill dispatch of shape sh over the sh.n rows starting at row lo: rowPos/rowTok/rowSrcPos hold sh.n*sh.T
+	// entries, row-major. Rows lo..lo+n-1 are addressed as rows 0..n-1 of pools shifted by lo regions, the trick the prefix cache already uses
+	// for its window, so a dispatch over fewer rows than the batch needs no kernel of its own.
 	runPrefillTile := func(sh prefillShape, lo int, rowPos, rowTok, rowSrcPos []int32) error {
-		T, BT, memPlanP, prefillProg := sh.T, sh.n*sh.T, sh.mp, sh.prog
+		T, BT, memPlanP, progs := sh.T, sh.n*sh.T, sh.mp, sh.layerPrograms
 		if treeSeq != nil {
 			// A tree verify tile: position, KV slot and ancestor mask of every row position.
 			if err := driver.MemcpyH2D(dSeqPos, sliceAsBytes(treeSeq[:5*BT])); err != nil {
@@ -1675,140 +1555,64 @@ func (mr *ModelRunner) GenerateBatched(
 		if err := driver.MemcpyH2D(tokIDs, sliceAsBytes(rowTok)); err != nil {
 			return err
 		}
+		if int(maxOf(rowPos)) >= denseAttentionRange(cfg) {
+			var perr error
+			if progs, perr = sparseProgsFor(sh); perr != nil {
+				return perr
+			}
+		}
 		if ple4 != nil {
 			emb, err := ple4.rows(lo, T, rowPos, rowTok)
 			if err != nil {
 				return err
 			}
-			at := graphs.CreateQwen4Scratch(qwen4Cfg(BT, sh.n), memPlanP).PLEEmb
+			at := graphs.CreateQwen4Scratch(qwen4Shape(sh.n, T), memPlanP).PLEEmb
 			if err := driver.MemcpyH2D(dActPool.Offset(int64(at)*4, int64(len(emb))*4), sliceAsBytes(emb)); err != nil {
 				return err
 			}
 		}
 		hiddenIn := dActPool.Offset(int64(memPlanP.HiddenIn*4), int64(BT*embDim*4))
-		embedProg, err := embedProgs.GetOr(embedProgKey{hidden: hiddenIn.Uintptr() + uintptr(backend.PtrOffsetBytes(hiddenIn)), ids: tokIDs.Uintptr() + uintptr(backend.PtrOffsetBytes(tokIDs)), rows: BT}, func() (*backend.Program, error) {
-			r := backend.NewRec(mr.Gpuer.Engine, driverCtx)
-			mr.recordEmbedRows(r, hiddenIn, tokIDs, BT, embDim, mr.EmbeddingScale)
-			return r.Build(nil)
-		})
-		if err != nil {
-			return fmt.Errorf("embedding program: %w", err)
-		}
-		if err := embedProg.Launch(); err != nil {
+		if err := embedRows(hiddenIn, tokIDs, BT); err != nil {
 			return err
 		}
-		if vlmActive {
-			if err := driver.CommitDeferred(driverCtx.Stream); err != nil {
-				return err
-			}
-			if err := driver.SynchronizeDevice(); err != nil {
-				return err
-			}
+		if err := placeMedia(memPlanP.HiddenIn, lo, T, BT, func(bt int) int { return int(rowSrcPos[bt]) }); err != nil {
+			return err
 		}
 
-		if vlmActive {
-			for bt := 0; bt < BT; bt++ {
-				b := lo + bt/T
-				sp := int(rowSrcPos[bt])
-				if sp < 0 || sp >= len(imgPatchAt[b]) {
-					continue
-				}
-				k := imgPatchAt[b][sp]
-				if k < 0 {
-					continue
-				}
-				dst := dActPool.Offset(int64((memPlanP.HiddenIn+uint64(bt*embDim))*4), int64(embDim*4))
-				src := rowVis[b].Embeds.Offset(int64((k%rowVis[b].NumTokens)*embDim*4), int64(embDim*4))
-				if err := driver.MemcpyD2DAsync(dst, 0, src, 0, int64(embDim*4), driverCtx.Stream); err != nil {
-					return err
-				}
-			}
-		}
-
-		prefillBufs := layerBufs
-		prefillBufs.RowsPerSeq = T
-		if attn != nil {
-			prefillBufs.AttnMass = attn.buf
-		}
-		if inDecode {
-			// A decode / speculative-verification tile keeps the exact fp32 per-row attention and
-			// PLE kernels: the prefill-tile kernels (f16 matrix-unit attention and PLE projection,
-			// used when RowsPerSeq >= 16) differ from the T=1 path by ~1e-3 relative.
-			prefillBufs.RowsPerSeq = 0
-		}
-		if lo > 0 {
-			// Rows lo.. of the batch are rows 0.. of this dispatch: move every
-			// per-sequence pool to region lo.
-			shiftPtr := func(p backend.DevicePtr, by int64) backend.DevicePtr {
-				if p == nil || by == 0 {
-					return p
-				}
-				return p.Offset(by, p.Size()-by)
-			}
-			prefillBufs.KV = shiftPtr(prefillBufs.KV, int64(lo)*int64(perSeqFloats)*4)
-			if kvq != "" {
-				prefillBufs.KVQuant = shiftPtr(prefillBufs.KVQuant, int64(lo)*int64(perSeqFloats/32)*int64(kvBlockBytes(kvq)))
-			}
-			if inkling {
-				prefillBufs.DeltaNetState = shiftPtr(prefillBufs.DeltaNetState, int64(lo)*int64(inklingStateRow)*4)
-				prefillBufs.DeltaNetConvHistory = shiftPtr(prefillBufs.DeltaNetConvHistory, int64(lo)*int64(inklingHistRow)*4)
-			}
-			if qwen4 {
-				prefillBufs.DeltaNetState = shiftPtr(prefillBufs.DeltaNetState, int64(lo)*int64(qwen4StateRow)*4)
-				prefillBufs.DeltaNetConvHistory = shiftPtr(prefillBufs.DeltaNetConvHistory, int64(lo)*int64(qwen4HistRow)*4)
-			}
-			if qwen35Hybrid {
-				prefillBufs.DeltaNetState = shiftPtr(prefillBufs.DeltaNetState, int64(lo)*int64(qwenNumVHeads*qwenDeltaHeadDim*qwenDeltaHeadDim)*4)
-				prefillBufs.DeltaNetConvHistory = shiftPtr(prefillBufs.DeltaNetConvHistory, int64(lo)*int64(qwenConvDim*(qwenConvKernel-1))*4)
-			}
-		}
+		prefillBufs := tileBufs(lo, T)
 		if mropeActive {
-			for bt := 0; bt < BT; bt++ {
-				rv := &rowVis[lo+bt/T]
-				sp := int(rowSrcPos[bt])
-				if sp < 0 {
-					sp = 0
+			// upload fills one position buffer with the position of token at(i) for every row of token i.
+			upload := func(dst backend.DevicePtr, at func(i int) int) error {
+				for bt := range BT {
+					for axis, p := range rowVis[lo+bt/T].ropePosition(at(max(int(rowSrcPos[bt]), 0))) {
+						mropeTri[axis*BT+bt] = p
+					}
 				}
-				if len(rv.MRoPETPos) == 0 {
-					// A text-only row: all three axes advance with the plain position,
-					// which is what M-RoPE reduces to for text.
-					mropeTri[bt], mropeTri[BT+bt], mropeTri[2*BT+bt] = int32(sp), int32(sp), int32(sp)
-					continue
-				}
-				if sp >= len(rv.MRoPETPos) {
-					// A decoded position: every axis advances with it, offset by the
-					// row's delta (see RowVisual.MRoPEPositionDelta).
-					v := int32(sp) + rv.MRoPEPositionDelta
-					mropeTri[bt], mropeTri[BT+bt], mropeTri[2*BT+bt] = v, v, v
-					continue
-				}
-				mropeTri[bt] = rv.MRoPETPos[sp]
-				mropeTri[BT+bt] = rv.MRoPEHPos[sp]
-				mropeTri[2*BT+bt] = rv.MRoPEWPos[sp]
+				return driver.MemcpyH2D(dst, sliceAsBytes(mropeTri[:3*BT]))
 			}
-			if err := driver.MemcpyH2D(dMRoPEPositions, sliceAsBytes(mropeTri)); err != nil {
+			if err := upload(dMRoPEPositions, func(i int) int { return i }); err != nil {
 				return err
 			}
 			prefillBufs.MRoPEPositions = dMRoPEPositions
-
+			if dMRoPEBlockPositions != nil {
+				group := cfg.Qwen4.IndexerCompress
+				if err := upload(dMRoPEBlockPositions, func(i int) int { return i - i%group }); err != nil {
+					return err
+				}
+				prefillBufs.MRoPEBlockPositions = dMRoPEBlockPositions
+			}
 		}
 
-		st := gprogram.VMRuntimeState{
-			TokenPos: maxOf(rowPos), MaxSeqLen: int32(kvSlots), ActiveBatchSize: int32(BT),
-			MaxTokensToGen: 1, PrefillLength: int32(maxPromptLen), VocabSize: uint32(headVocab),
-		}
-		st.Pad[0] = memPlanP.GridBarrierOffset
-		st.Pad[1] = uint32(perSeqFloats)
-		st.Pad[2] = uint32(T)
+		st := tileState(memPlanP, T, BT, maxOf(rowPos))
 		if treeSeq != nil {
 			st.Pad[3] = 1 // tree verification: the KV store and attention kernels read the tree blocks of the sequence-position buffer
 		}
 
-		if sh.layered != nil {
-			if err := streamLayers(*sh.layered, st, int(memPlanP.TotalAllocFloats), prefillBufs); err != nil {
+		if progs.layered != nil {
+			if err := streamLayers(progs, st, int(memPlanP.TotalAllocFloats), prefillBufs); err != nil {
 				return err
 			}
-		} else if err := mr.vmRunner.ExecutePlanned(driverCtx, prefillProg, st, int(memPlanP.TotalAllocFloats), prefillBufs); err != nil {
+		} else if err := mr.executePieces(driverCtx, progs.pieces, st, int(memPlanP.TotalAllocFloats), prefillBufs); err != nil {
 			return err
 		}
 		if err := driver.CommitDeferred(driverCtx.Stream); err != nil {
@@ -1835,6 +1639,7 @@ func (mr *ModelRunner) GenerateBatched(
 
 	rowPos := make([]int32, max(BT, decodeRows))
 	rowTok := make([]int32, max(BT, decodeRows))
+	nextTok := make([]int32, max(BT, decodeRows)) // the token behind each row, for the draft head
 	plePadID, plePadActive := int32(0), false
 	if vlmActive && extras.PLETokenIdentityPadID != nil {
 		plePadID, plePadActive = *extras.PLETokenIdentityPadID, true
@@ -1856,34 +1661,17 @@ func (mr *ModelRunner) GenerateBatched(
 	// contiguous run, KV pools that can be shifted by whole regions (not the chunked
 	// layout) and a graph built per row count (not the streamed per-layer programs).
 	activeRows := B > 1 && !streamNative && len(kvChunks.Buffers) == 0
-	shapes := map[[2]int]prefillShape{{B, T}: {n: B, T: T, mp: memPlanP, prog: prefillProg}}
-	if streamNative {
-		// A streamed model runs the layer programs it was built with, and only at
-		// the full batch.
-		shapes[[2]int{B, T}] = prefillShape{n: B, T: T, mp: memPlanP, layered: &layeredPrefill}
-		if T > 1 || attn == nil { // with one-position tiles the prefill tile IS the decode shape; the measurement keeps its tapped programs there (the tap reads only the question rows, so a decode token adds nothing)
-			shapes[[2]int{B, 1}] = prefillShape{n: B, T: 1, mp: memPlan, layered: &layeredDecode}
-		}
-	}
+	shapes := map[[2]int]prefillShape{{B, T}: {n: B, T: T, mp: memPlanP, layerPrograms: prefillProgs}}
 	shapeFor := func(n, t int) (prefillShape, error) {
 		if s, ok := shapes[[2]int{n, t}]; ok {
 			return s, nil
 		}
-		mp := withArch(gengine.CreateActivationMemoryPlan(embDim, interDim, 16, 4, 512, 4096, n*t).WithLoRA(n*t, mr.loraRank, mr.loraMaxOut), n*t)
-		graphs.UseMRoPE = mropeActive
-		graphs.MRoPESections = extras.MRoPESections
-		sb := gprogram.NewProgramBuilder()
-		buildBatchedLayers(sb, mp, n*t, n)
-		graphs.UseMRoPE = false
-		graphs.MRoPESections = [2]int{}
-		prog, err := sb.Build()
-		if err == nil {
-			err = archBuildErr
-		}
+		mp := activationPlan(n * t)
+		progs, err := buildLayers(mp, n, t, false)
 		if err != nil {
 			return prefillShape{}, fmt.Errorf("build %d-row prefill program: %w", n, err)
 		}
-		s := prefillShape{n: n, T: t, mp: mp, prog: prog}
+		s := prefillShape{n: n, T: t, mp: mp, layerPrograms: progs}
 		shapes[[2]int{n, t}] = s
 		return s, nil
 	}
@@ -1965,10 +1753,21 @@ func (mr *ModelRunner) GenerateBatched(
 					return err
 				}
 			}
-			if moeStore && mr.experts.cache != nil {
-				// A prefill tile touches most experts of every layer: whatever sits in VRAM saves its PCIe read in every later tile.
-				if _, rerr := mr.experts.cache.refreshPrefill(cnt); rerr != nil {
-					return rerr
+			if head != nil {
+				for i := range nextTok[:cnt] {
+					nextTok[i] = 0
+					if p := int(rowPos[i]); p >= 0 {
+						nextTok[i] = prompts[lo+i/sh.T][p+1]
+					}
+				}
+				place := func(to uint64) error {
+					return placeMedia(to, lo, sh.T, cnt, func(bt int) int { return int(rowPos[bt]) + 1 })
+				}
+				if err := head.remember(lo, sh.n, sh.T, rowPos[:cnt], nextTok[:cnt], place); err != nil {
+					return fmt.Errorf("GenerateBatched: prefill tile @%d: %w", pos[lo], err)
+				}
+				if err := driver.SynchronizeDevice(); err != nil {
+					return fmt.Errorf("GenerateBatched: prefill sync @%d: %w", pos[lo], err)
 				}
 			}
 			for b := lo; b < hi; b++ {
@@ -1984,21 +1783,10 @@ func (mr *ModelRunner) GenerateBatched(
 	if continuous && len(kvChunks.Buffers) > 0 {
 		return nil, fmt.Errorf("GenerateBatched: BatchedExtras.Slots (continuous batching) needs one KV pool buffer; this call's KV (%d floats) is chunked -- lower the KV budget or Slots", totalFloats)
 	}
-	var masterKV backend.DevicePtr   // the shared prefix's KV region, kept for later entries (continuous batching)
-	var deltaZero *recurrentRegionIO // zeroes a slot's recurrent state when a new request enters it
-	if continuous && qwen35Hybrid {
-		deltaZero = newQwenRecurrentIO(driverCtx, deltaStateBase, deltaHistBase, qwenDeltaStateOffsets, qwenDeltaHistOffsets,
-			uint64(qwenNumVHeads*qwenDeltaHeadDim*qwenDeltaHeadDim), uint64(qwenConvDim*(qwenConvKernel-1)))
-	}
-	if continuous && inkling {
-		deltaZero = newInklingRecurrentIO(driverCtx, deltaStateBase, deltaHistBase, inklingConvOffs, inklingStateRow, inklingHistRow)
-	}
-	if continuous && qwen4 {
-		deltaZero = newQwen4RecurrentIO(driverCtx, deltaStateBase, deltaHistBase, qwen4Sites)
-	}
+	var masterKV backend.DevicePtr // the shared prefix's KV region, kept for later entries (continuous batching)
 	if mr.diffusion != nil {
 		return mr.decodeBlockDiffusion(ctx, prompts[0], rowMax[0], onToken, stats, blockDiffusionEngine{
-			supported: !qwen35Hybrid && !qwen4 && !gemma4E && !gemma4A && !inkling && !flint && !streamNative && !mropeActive && !anyVisual &&
+			supported: fam.stack == STACK_LLAMA && !streamNative && !mropeActive && !anyVisual &&
 				extras.Grammar == nil && extras.MemHead == nil,
 			tile: func(rows int, pos, tok []int32, layout treeTileLayout) (backend.DevicePtr, error) {
 				sh, err := shapeFor(1, rows)
@@ -2021,7 +1809,7 @@ func (mr *ModelRunner) GenerateBatched(
 	for b := 0; b < B; b++ {
 		promptEnd[b] = len(prompts[b]) - 1
 	}
-	if deltaIO != nil {
+	if deltaIO != nil && cacheN > 0 {
 		// A recurrent model can only resume from a checkpoint, so take them while
 		// prefilling: where a prompt departs from what its region held (that
 		// boundary tends to recur), and at the end of the prompt, before decode
@@ -2170,7 +1958,6 @@ func (mr *ModelRunner) GenerateBatched(
 	// cacheKeys follows its row through swapSlots like prompts: the prefix cache commits region cacheR0+s under
 	// cacheKeys[s], so a key left behind by a swap would file one conversation's K/V under another's tokens.
 	cacheKeys = append([][]int32(nil), cacheKeys...)
-	outToks := make([][]int32, B)
 	done := make([]bool, B)   // the row produced a stop token
 	capped := make([]bool, B) // the row reached its own budget: it stops, but is not "done"
 	orig := make([]int, B)    // slot -> the caller's row
@@ -2202,7 +1989,10 @@ func (mr *ModelRunner) GenerateBatched(
 		if specW == 0 {
 			return
 		}
-		sampledRowsDraft := brainDraft && draftTokens > 1 // the brain draft is exact under sampling too (acceptDraftFromTopK)
+		sampledRowsDraft := (brainDraft && draftTokens > 1) || headDraft // these are exact under sampling too (acceptDraftFromTopK)
+		if head != nil {
+			head.valid[s] = false
+		}
 		rc := rowCfg[s]
 		greedy := rc.Temperature <= 0 && rc.RepetitionPenalty <= 1.0 && rc.FrequencyPenalty == 0 && rc.PresencePenalty == 0
 		props[s] = mr.newProposer(prompts[s])
@@ -2225,14 +2015,6 @@ func (mr *ModelRunner) GenerateBatched(
 	preserve := cacheN > 0
 	compactable := !streamNative && len(kvChunks.Buffers) == 0
 	var tmpKV, tmpState, tmpHist backend.DevicePtr
-	perSeqStateB := int64(qwenNumVHeads*qwenDeltaHeadDim*qwenDeltaHeadDim) * 4
-	perSeqHistB := int64(qwenConvDim*(qwenConvKernel-1)) * 4
-	if inkling { // one region of a site, the unit a swap moves (graphs.InklingConvLayout)
-		perSeqStateB, perSeqHistB = int64(inklingStateRow)*4, int64(inklingHistRow)*4
-	}
-	if qwen4 {
-		perSeqStateB, perSeqHistB = int64(qwen4StateRow)*4, int64(qwen4HistRow)*4
-	}
 	xfer := func(pool backend.DevicePtr, offA, offB, n int64, tmp backend.DevicePtr) error {
 		if preserve {
 			if err := driver.MemcpyD2D(tmp, 0, pool, offA, n); err != nil {
@@ -2255,8 +2037,8 @@ func (mr *ModelRunner) GenerateBatched(
 			}
 			own(tmpKV)
 			if recurrent {
-				tmpState, _ = driver.Alloc(perSeqStateB)
-				tmpHist, _ = driver.Alloc(perSeqHistB)
+				tmpState, _ = driver.Alloc(int64(state.stateRow) * 4)
+				tmpHist, _ = driver.Alloc(int64(state.histRow) * 4)
 				if tmpState == nil || tmpHist == nil {
 					return fmt.Errorf("alloc recurrent swap buffers")
 				}
@@ -2270,40 +2052,14 @@ func (mr *ModelRunner) GenerateBatched(
 		if err := xfer(kvPool, int64(a)*kvRegion, int64(b)*kvRegion, kvRegion, tmpKV); err != nil {
 			return fmt.Errorf("move KV region: %w", err)
 		}
-		if inkling {
-			sB, hB := int64(inklingStateRow)*4, int64(inklingHistRow)*4
-			for j, so := range inklingConvOffs {
-				for site, off := range so {
-					pool, rowB, tmp := deltaStatePool, sB, tmpState
-					if site >= 2 {
-						pool, rowB, tmp = deltaHistPool, hB, tmpHist
-					}
-					if err := xfer(pool, int64(off)*4+int64(a)*rowB, int64(off)*4+int64(b)*rowB, rowB, tmp); err != nil {
-						return fmt.Errorf("move inkling conv history, slot %d site %d: %w", j, site, err)
-					}
-				}
+		for _, site := range state.sites {
+			pool, tmp := deltaStatePool, tmpState
+			if site.hist {
+				pool, tmp = deltaHistPool, tmpHist
 			}
-		}
-		if qwen4 {
-			for _, st := range qwen4Sites {
-				pool, rowB, tmp := deltaStatePool, perSeqStateB, tmpState
-				if st.Hist {
-					pool, rowB, tmp = deltaHistPool, perSeqHistB, tmpHist
-				}
-				if err := xfer(pool, int64(st.Off)*4+int64(a)*rowB, int64(st.Off)*4+int64(b)*rowB, rowB, tmp); err != nil {
-					return fmt.Errorf("move Qwen4 recurrent site of layer %d: %w", st.Layer, err)
-				}
-			}
-		}
-		if qwen35Hybrid {
-			for l, so := range qwenDeltaStateOffsets {
-				if err := xfer(deltaStatePool, int64(so)*4+int64(a)*perSeqStateB, int64(so)*4+int64(b)*perSeqStateB, perSeqStateB, tmpState); err != nil {
-					return fmt.Errorf("move DeltaNet state, layer %d: %w", l, err)
-				}
-				ho := qwenDeltaHistOffsets[l]
-				if err := xfer(deltaHistPool, int64(ho)*4+int64(a)*perSeqHistB, int64(ho)*4+int64(b)*perSeqHistB, perSeqHistB, tmpHist); err != nil {
-					return fmt.Errorf("move DeltaNet history, layer %d: %w", l, err)
-				}
+			at, n := int64(site.off)*4, int64(site.per)*4
+			if err := xfer(pool, at+int64(a)*n, at+int64(b)*n, n, tmp); err != nil {
+				return fmt.Errorf("move %s: %w", site.what, err)
 			}
 		}
 		return driver.SynchronizeDevice()
@@ -2315,6 +2071,9 @@ func (mr *ModelRunner) GenerateBatched(
 		prompts[a], prompts[b] = prompts[b], prompts[a]
 		cacheKeys[a], cacheKeys[b] = cacheKeys[b], cacheKeys[a]
 		rowVis[a], rowVis[b] = rowVis[b], rowVis[a]
+		if vlmActive {
+			imgPatchAt[a], imgPatchAt[b] = imgPatchAt[b], imgPatchAt[a]
+		}
 		cacheReuse[a], cacheReuse[b] = cacheReuse[b], cacheReuse[a]
 		if newCkpts != nil {
 			newCkpts[a], newCkpts[b] = newCkpts[b], newCkpts[a]
@@ -2338,6 +2097,11 @@ func (mr *ModelRunner) GenerateBatched(
 			specTokens[a], specTokens[b] = specTokens[b], specTokens[a]
 			drafts[a], drafts[b] = drafts[b], drafts[a]
 			treeDrafts[a], treeDrafts[b] = treeDrafts[b], treeDrafts[a]
+		}
+		if head != nil { // b replaces a finished row
+			if err := head.move(a, b); err != nil {
+				return err
+			}
 		}
 		constrainer.Swap(a, b)
 		return nil
@@ -2414,8 +2178,8 @@ func (mr *ModelRunner) GenerateBatched(
 					return fmt.Errorf("copy shared prefix into slot %d: %w", s, err)
 				}
 			}
-			if deltaZero != nil {
-				if err := deltaZero.zero(s); err != nil {
+			if deltaIO != nil {
+				if err := deltaIO.zero(s); err != nil {
 					return err
 				}
 			}
@@ -2445,8 +2209,8 @@ func (mr *ModelRunner) GenerateBatched(
 	// from before the round and feeds only what was accepted.
 	var snapState, snapHist backend.DevicePtr
 	if specW > 0 && recurrent {
-		snapState, _ = driver.Alloc(int64(recurrentStateFloats) * 4)
-		snapHist, _ = driver.Alloc(int64(recurrentHistFloats) * 4)
+		snapState, _ = driver.Alloc(int64(state.stateFloats) * 4)
+		snapHist, _ = driver.Alloc(int64(state.histFloats) * 4)
 		if snapState == nil || snapHist == nil {
 			return nil, fmt.Errorf("GenerateBatched: alloc recurrent-state snapshot buffers")
 		}
@@ -2460,19 +2224,16 @@ func (mr *ModelRunner) GenerateBatched(
 	emitted := make([][]int32, B)
 	replayTok, replayPos := make([]int32, decodeRows), make([]int32, decodeRows)
 
+	rewinds := map[[3]int][]programPiece{} // by rows, positions per row and whether attention is sparse
+
 	for step := 0; nLeft > 0; step++ {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		default:
 		}
-		if moeStore && mr.experts.cache != nil && step%mr.experts.cache.every == 0 {
-			if _, rerr := mr.experts.cache.refresh(); rerr != nil {
-				return nil, rerr
-			}
-		}
-		if moeStore && step == 0 {
-			mr.experts.cache.markDecodeStart()
+		if err := mr.experts.decodeStep(step); err != nil {
+			return nil, err
 		}
 		stepT0 := time.Now()
 		stepGain, stepGainRows = 0, 0
@@ -2483,7 +2244,22 @@ func (mr *ModelRunner) GenerateBatched(
 		treeRound := false
 		if specW > 0 {
 			anyDraft, maxDraft, anyBranch := false, 0, false
-			stepGain, stepGainRows = 0, 0
+			if head != nil && ledger.knowsPlain(n) {
+				if w := ledger.allow(specW, gainMid); w > 0 {
+					guesses, herr := head.draft(w, cur[:n], pos[:n], func(s int) bool {
+						return specOn[s] && !done[s] && !capped[s] && int(pos[s])+w < int(kvSlots)-1
+					})
+					if herr != nil {
+						return nil, fmt.Errorf("GenerateBatched: decode step %d: %w", step, herr)
+					}
+					for s, g := range guesses {
+						props[s].(*mtpProposer).next = g
+						if mr.onDraft != nil && head.valid[s] {
+							mr.onDraft(s, pos[s], g)
+						}
+					}
+				}
+			}
 			for s := 0; s < n; s++ {
 				drafts[s], treeDrafts[s] = nil, nil
 				if !specOn[s] || done[s] || capped[s] {
@@ -2554,6 +2330,8 @@ func (mr *ModelRunner) GenerateBatched(
 						T = treeTileNodes(maxDraft, treeCap) + 1
 					} else if brainDraft {
 						T = specTile(maxDraft, specW) + 1 // the brain drafts short when it is unsure: verify only what was drafted
+					} else if headDraft {
+						T = maxDraft + 1
 					}
 				}
 			}
@@ -2597,10 +2375,10 @@ func (mr *ModelRunner) GenerateBatched(
 			return nil, fmt.Errorf("GenerateBatched: %w", serr)
 		}
 		if T > 1 && recurrent {
-			if err := driver.MemcpyD2D(snapState, 0, deltaStateBase, 0, int64(recurrentStateFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(snapState, 0, deltaStateBase, 0, int64(state.stateFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: snapshot recurrent state: %w", err)
 			}
-			if err := driver.MemcpyD2D(snapHist, 0, deltaHistBase, 0, int64(recurrentHistFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(snapHist, 0, deltaHistBase, 0, int64(state.histFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: snapshot recurrent history: %w", err)
 			}
 		}
@@ -2620,20 +2398,23 @@ func (mr *ModelRunner) GenerateBatched(
 		// runs between the two halves), so those rounds replay the program in two parts.
 		topRows := cnt
 		splitHead := extras.MemHead != nil || (T == 1 && constrainer != nil)
+		headIn := dNormBuf
+		if mr.finalNormPtr == nil {
+			headIn = hidden // the stack ends in the head's input
+		}
 		recordLogits := func(r *backend.Rec) {
-			// A model without a final norm (Qwen4: its last hyper-connection mixer ends in the head's input) reads hidden.
-			headIn := hidden
 			if mr.finalNormPtr != nil {
 				r.Call("RMSNorm", r.Ext(hidden), r.Ext(mr.finalNormPtr), r.Ext(dNormBuf), cnt, embDim, 1e-6, normType)
-				headIn = dNormBuf
 			}
 			mr.recordRotateHeadInput(r, headIn, cnt, embDim)
 			if mr.lmHeadPtr != nil {
 				r.Call("QuantizedMatMul", r.Ext(headIn), r.Ext(mr.lmHeadPtr), r.Ext(dLogits), cnt, headVocab, embDim, false, false, mr.lmHeadQuantType)
-				if inkling && cfg.FinalLogitSoftcapping > 0 {
-					// the cap is monotonic, so top-k is unchanged, but the sampled distribution is the capped one
-					r.Call("SoftCap", r.Ext(dLogits), r.Ext(dLogits), float32(cfg.FinalLogitSoftcapping), cnt*headVocab)
-				}
+			}
+		}
+		// The bound on the final logits does not change their order, but how far apart sampling sees them. A memory head corrects them without it.
+		recordCap := func(r *backend.Rec) {
+			if cfg.FinalLogitSoftcapping > 0 {
+				r.Call("SoftCap", r.Ext(dLogits), r.Ext(dLogits), float32(cfg.FinalLogitSoftcapping), cnt*headVocab)
 			}
 		}
 		recordTopK := func(r *backend.Rec) {
@@ -2642,10 +2423,13 @@ func (mr *ModelRunner) GenerateBatched(
 		launchHead := func(part headPart) error {
 			p, perr := headProgs.GetOr(headProgKey{hidden: hidden.Uintptr() + uintptr(backend.PtrOffsetBytes(hidden)), rows: cnt, part: part}, func() (*backend.Program, error) {
 				r := backend.NewRec(eng, driverCtx)
-				if part != headTopK {
+				if part == headLogits || part == headFused {
 					recordLogits(r)
 				}
-				if part != headLogits {
+				if part == headCap || part == headFused {
+					recordCap(r)
+				}
+				if part == headTopK || part == headFused {
 					recordTopK(r)
 				}
 				return r.Build(nil)
@@ -2664,8 +2448,13 @@ func (mr *ModelRunner) GenerateBatched(
 				return nil, err
 			}
 			if extras.MemHead != nil { // W13: every row is corrected by a pure function of its own head input (draft-tree and verification rows alike)
-				if err := extras.MemHead.Apply(driverCtx, dNormBuf, dLogits, cnt, headVocab); err != nil {
+				if err := extras.MemHead.Apply(driverCtx, headIn, dLogits, cnt, headVocab); err != nil {
 					return nil, fmt.Errorf("GenerateBatched: decode step %d: memory head: %w", step, err)
+				}
+			}
+			if cfg.FinalLogitSoftcapping > 0 {
+				if err := launchHead(headCap); err != nil {
+					return nil, err
 				}
 			}
 			if T == 1 {
@@ -2801,15 +2590,48 @@ func (mr *ModelRunner) GenerateBatched(
 				}
 			}
 		}
+		keptPos := func() []int32 { // the positions of this round without those of rejected guesses
+			for i := range cnt {
+				if s, k := i/T, i%T; done[s] || capped[s] || k > accepts[s] {
+					replayPos[i] = -1
+				} else {
+					replayPos[i] = rowPos[i]
+				}
+			}
+			return replayPos[:cnt]
+		}
 		if T > 1 && recurrent && replay {
 			// Put the recurrent state back to where the round started and feed each row
 			// only the positions it kept; the rest of its tile is padding.
-			if err := driver.MemcpyD2D(deltaStateBase, 0, snapState, 0, int64(recurrentStateFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(deltaStateBase, 0, snapState, 0, int64(state.stateFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: restore recurrent state: %w", err)
 			}
-			if err := driver.MemcpyD2D(deltaHistBase, 0, snapHist, 0, int64(recurrentHistFloats)*4); err != nil {
+			if err := driver.MemcpyD2D(deltaHistBase, 0, snapHist, 0, int64(state.histFloats)*4); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: restore recurrent history: %w", err)
 			}
+		}
+		if T > 1 && fam.stack == STACK_NEMO_CHONK && replay {
+			// Only the recurrences run again, on what they were given in this round.
+			key := [3]int{n, T, 0}
+			sparse := int(maxOf(rowPos[:cnt])) >= denseAttentionRange(cfg)
+			if sparse {
+				key[2] = 1
+			}
+			if rewinds[key] == nil {
+				c := chonkShape(n, T, sparse)
+				prog, err := graphs.NemoChonkRewind(gprogram.NewProgramBuilder(), c, graphs.CreateNemoChonkScratch(c), mr.layouts[:cfg.Trunk()], mr.residentLayers, mr.layerLogicalOffset).Build()
+				if err != nil {
+					return nil, fmt.Errorf("GenerateBatched: build the program that takes back a guess: %w", err)
+				}
+				rewinds[key] = []programPiece{{prog: prog}}
+			}
+			if err := runBeside(rewinds[key], 0, n, T, keptPos()); err != nil {
+				return nil, fmt.Errorf("GenerateBatched: take back a rejected guess: %w", err)
+			}
+			if err := driver.SynchronizeDevice(); err != nil {
+				return nil, err
+			}
+		} else if T > 1 && recurrent && replay {
 			// The replay only has to cover the longest run any row kept, so it feeds a
 			// narrower tile than the verification did.
 			tr := 1
@@ -2832,6 +2654,29 @@ func (mr *ModelRunner) GenerateBatched(
 			}
 			if err := runPrefillTile(shR, 0, replayPos[:n*tr], replayTok[:n*tr], replayPos[:n*tr]); err != nil {
 				return nil, fmt.Errorf("GenerateBatched: replay after a rejected guess: %w", err)
+			}
+			if err := driver.SynchronizeDevice(); err != nil {
+				return nil, err
+			}
+		}
+
+		if head != nil {
+			// The K/V of the head for what this round confirmed, and where the next drafts start.
+			for i := range cnt {
+				nextTok[i] = 0
+				if s, k := i/T, i%T; k < len(emitted[s]) {
+					nextTok[i] = emitted[s][k]
+				}
+			}
+			if err := head.remember(0, n, T, keptPos(), nextTok[:cnt], func(uint64) error { return nil }); err != nil {
+				return nil, fmt.Errorf("GenerateBatched: decode step %d: %w", step, err)
+			}
+			for s := range n {
+				if !done[s] && !capped[s] {
+					if err := head.keep(s, s*T+accepts[s]); err != nil {
+						return nil, fmt.Errorf("GenerateBatched: decode step %d: draft head: %w", step, err)
+					}
+				}
 			}
 			if err := driver.SynchronizeDevice(); err != nil {
 				return nil, err

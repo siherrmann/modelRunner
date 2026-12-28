@@ -25,7 +25,8 @@ type qwen4PLETable struct {
 	shards                    [][]byte
 	rowsPerShard              int
 	scale                     float32
-	q8                        bool // rows are Q8_0 blocks (the ternary GGUF) instead of FP8 values
+	typ                       uint32 // tensor type of the rows
+	rowBytes                  int
 }
 
 // newQwen4PLETable reads the hash parameters and locates the table shards of PLE layer l.
@@ -63,19 +64,16 @@ func newQwen4PLETable(ex formats.LayerWeightExtractor, cfg formats.ModelConfig, 
 		if !ok {
 			break
 		}
-		rowBytes := t.dim
-		if s.Type == qwen4Q8_0 && i == 0 {
-			t.q8 = true
-		}
-		if t.q8 {
-			rowBytes = t.dim / 32 * 34
-		}
-		if (s.Type != safetensors.TYPE_F_8_E_4_M_3 && s.Type != qwen4Q8_0) || (s.Type == qwen4Q8_0) != t.q8 || t.dim%32 != 0 && t.q8 ||
-			len(s.Dims) != 2 || int(s.Dims[1]) != t.dim || len(s.Data) != int(s.Dims[0])*rowBytes {
-			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d is %v of type %d, want FP8 or Q8_0 rows of %d", l, i, s.Dims, s.Type, t.dim)
+		if len(s.Dims) != 2 || int(s.Dims[1]) != t.dim || s.Dims[0] == 0 || len(s.Data) == 0 || len(s.Data)%int(s.Dims[0]) != 0 {
+			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d is %v with %d bytes, want whole rows of %d", l, i, s.Dims, len(s.Data), t.dim)
 		}
 		if i == 0 {
-			t.rowsPerShard = int(s.Dims[0])
+			t.rowsPerShard, t.typ, t.rowBytes = int(s.Dims[0]), s.Type, len(s.Data)/int(s.Dims[0])
+			if err := t.decode(s.Data[:t.rowBytes], make([]float32, t.dim)); err != nil {
+				return nil, fmt.Errorf("qwen4: PLE layer %d: %w", l, err)
+			}
+		} else if s.Type != t.typ || len(s.Data)/int(s.Dims[0]) != t.rowBytes {
+			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d has rows of type %d and %d bytes, shard 0 of type %d and %d", l, i, s.Type, len(s.Data)/int(s.Dims[0]), t.typ, t.rowBytes)
 		} else if int(s.Dims[0]) != t.rowsPerShard {
 			return nil, fmt.Errorf("qwen4: PLE layer %d: shard %d has %d rows, shard 0 has %d", l, i, s.Dims[0], t.rowsPerShard)
 		}
@@ -88,9 +86,6 @@ func newQwen4PLETable(ex formats.LayerWeightExtractor, cfg formats.ModelConfig, 
 	}
 	return t, nil
 }
-
-// qwen4Q8_0 is the ggml type of a Q8_0 table shard.
-const qwen4Q8_0 = 8
 
 // qwen4ReadInt64 reads an int64 tensor of n values.
 func qwen4ReadInt64(ex formats.LayerWeightExtractor, name string, n int) ([]int64, error) {
@@ -126,28 +121,34 @@ func (t *qwen4PLETable) ids(ctx []int64, dst []int64) {
 }
 
 // embed writes the dequantized n-gram embedding of the token with context ctx into dst (heads*dim floats).
-func (t *qwen4PLETable) embed(ctx []int64, dst []float32) {
+func (t *qwen4PLETable) embed(ctx []int64, dst []float32) error {
 	ids := make([]int64, len(t.vocab))
 	t.ids(ctx, ids)
 	for h, id := range ids {
 		shard, row := int(id)/t.rowsPerShard, int(id)%t.rowsPerShard
-		out := dst[h*t.dim : (h+1)*t.dim]
-		if t.q8 {
-			rb := t.dim / 32 * 34
-			src := t.shards[shard][row*rb : (row+1)*rb]
-			for b := 0; b < t.dim/32; b++ {
-				d := formats.Float16ToFloat32(binary.LittleEndian.Uint16(src[34*b:])) * t.scale
-				for i := 0; i < 32; i++ {
-					out[32*b+i] = float32(int8(src[34*b+2+i])) * d
-				}
-			}
-			continue
-		}
-		src := t.shards[shard][row*t.dim : (row+1)*t.dim]
-		for i, b := range src {
-			out[i] = safetensors.F8E4M3ToFloat32(b) * t.scale
+		if err := t.decode(t.shards[shard][row*t.rowBytes:(row+1)*t.rowBytes], dst[h*t.dim:(h+1)*t.dim]); err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// decode dequantizes one table row.
+func (t *qwen4PLETable) decode(src []byte, dst []float32) error {
+	if t.typ == safetensors.TYPE_F_8_E_4_M_3 {
+		if len(src) != len(dst) {
+			return fmt.Errorf("a table row of %d FP8 values has %d bytes", len(dst), len(src))
+		}
+		for i, b := range src {
+			dst[i] = safetensors.F8E4M3ToFloat32(b)
+		}
+	} else if err := formats.DequantizeTensor(formats.TensorInfo{Name: "table row", Type: t.typ, Data: src}, formats.Float32SliceToBytes(dst)); err != nil {
+		return err
+	}
+	for i := range dst {
+		dst[i] *= t.scale
+	}
+	return nil
 }
 
 // qwen4PLEHistory remembers, per sequence slot, the tokens of the last few positions a dispatch processed, so the
@@ -158,8 +159,9 @@ type qwen4PLEHistory struct {
 	ring [][qwen4HistLen]qwen4HistEntry
 }
 
-// qwen4HistLen is the ring size per slot; it must exceed the longest n-gram context.
-const qwen4HistLen = 8
+// qwen4HistLen is the ring size per slot. It must exceed the longest n-gram context plus the widest verify tile: the rejected guesses of a round
+// are recorded too, and must not push out what the replay of its first token looks back at.
+const qwen4HistLen = 64
 
 // qwen4HistEntry is one remembered (position, token) pair; valid is false for an empty entry.
 type qwen4HistEntry struct {
@@ -260,7 +262,9 @@ func (p *qwen4PLE) rows(lo, perSeq int, rowPos, rowTok []int32) ([]float32, erro
 			return nil, err
 		}
 		for ti, t := range p.tables {
-			t.embed(p.ctx, p.buf[(ti*n+i)*dim:(ti*n+i+1)*dim])
+			if err := t.embed(p.ctx, p.buf[(ti*n+i)*dim:(ti*n+i+1)*dim]); err != nil {
+				return nil, fmt.Errorf("qwen4: n-gram embedding: %w", err)
+			}
 		}
 	}
 	return p.buf, nil

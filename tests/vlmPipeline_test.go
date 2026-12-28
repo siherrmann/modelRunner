@@ -1,7 +1,6 @@
 package tests
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"image/color"
@@ -15,7 +14,6 @@ import (
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
-	"github.com/siherrmann/modelrunner/core/modalities/vlm"
 )
 
 // TODO: add comment
@@ -41,21 +39,9 @@ func TestSmolVLM_EndToEnd(t *testing.T) {
 	f.Close()
 	defer os.Remove(testImgPath)
 
-	runner, err := vlm.NewVisionLanguageRunner(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: true}, cachedModelPath(t, "SmolVLM-256M-Instruct-Q8_0.gguf"), cachedModelPath(t, "mmproj-SmolVLM-256M-Instruct-Q8_0.gguf"))
-	require.NoError(t, err, "Failed to load SmolVLM")
-	defer runner.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-
 	start := time.Now()
-
-	vlmPrompt := "<user>\n<image>\nDescribe the primary object in this picture.<end_of_utterance>\n<assistant>\n"
-	outText, errRun := runner.CreateCompletion(ctx, testImgPath, vlmPrompt, 64, nil, nil)
-	require.NoError(t, errRun, "SmolVLM execution pass failed")
-
-	outStr := outText
-	t.Logf("SmolVLM generated text response: %q", outStr)
+	runner := sensing(t, cachedModelPath(t, "SmolVLM-256M-Instruct-Q8_0.gguf"), cachedModelPath(t, "mmproj-SmolVLM-256M-Instruct-Q8_0.gguf"), llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: true})
+	outStr, _ := ask(t, runner, testImgPath, "", "Describe the primary object in this picture.", 64)
 	require.NotEmpty(t, outStr, "SmolVLM produced empty text output")
 
 	t.Logf("✅ SmolVLM End-to-End integration test passed in %v", time.Since(start))

@@ -393,7 +393,7 @@ func TestWALSegmentGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("golden missing (run with -update once): %v", err)
 	}
-	if string(want) != sb.String() {
+	if strings.ReplaceAll(string(want), "\r\n", "\n") != sb.String() {
 		t.Fatalf("WAL segment bytes changed (format change needs a new ver):\n got %s\nwant %s", hex.EncodeToString(got), strings.ReplaceAll(string(want), "\n", ""))
 	}
 }

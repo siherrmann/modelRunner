@@ -176,9 +176,11 @@ func DequantizeBF16ToF32Bytes(src []byte, dst []byte) error {
 	srcSlice := unsafe.Slice(srcPtr, numElements)
 	dstSlice := unsafe.Slice(dstPtr, numElements)
 
-	for i := 0; i < numElements; i++ {
-		dstSlice[i] = uint32(srcSlice[i]) << 16
-	}
+	ParallelRanges(numElements, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			dstSlice[i] = uint32(srcSlice[i]) << 16
+		}
+	})
 	return nil
 }
 
@@ -409,6 +411,33 @@ func DequantizeQ5_0ToF32Bytes(src []byte, dst []byte) error {
 	return nil
 }
 
+// DequantizeQ5_1ToF32Bytes decodes ggml Q5_1 blocks (24 bytes: fp16 scale, fp16 minimum, 32 fifth bits, 32 low nibbles) to fp32.
+func DequantizeQ5_1ToF32Bytes(src []byte, dst []byte) error {
+	const blockBytes = 24
+	if len(src)%blockBytes != 0 {
+		return fmt.Errorf("Q5_1 source size (%d) must be a multiple of %d bytes", len(src), blockBytes)
+	}
+	numBlocks := len(src) / blockBytes
+	if need := numBlocks * 32 * 4; len(dst) < need {
+		return fmt.Errorf("destination slice size (%d) too small, need at least %d bytes", len(dst), need)
+	}
+	for i := 0; i < numBlocks; i++ {
+		blk, out := src[i*blockBytes:(i+1)*blockBytes], dst[i*32*4:]
+		scale := Float16ToFloat32(binary.LittleEndian.Uint16(blk))
+		minimum := Float16ToFloat32(binary.LittleEndian.Uint16(blk[2:]))
+		high := binary.LittleEndian.Uint32(blk[4:])
+		for j := 0; j < 32; j++ {
+			q := blk[8+j%16]
+			if j >= 16 {
+				q >>= 4
+			}
+			v := float32(uint32(q&0x0F) | (high>>j&1)<<4)
+			binary.LittleEndian.PutUint32(out[j*4:], math.Float32bits(v*scale+minimum))
+		}
+	}
+	return nil
+}
+
 // TODO: add comment
 func QuantizeF32ToQ8_0Bytes(src []byte, dst []byte) error {
 	if len(src)%4 != 0 {
@@ -497,6 +526,8 @@ func DequantizeTensor(tInfo TensorInfo, dst []byte) error {
 		return DequantizeQ4_1ToF32Bytes(tInfo.Data, dst)
 	case 6:
 		return DequantizeQ5_0ToF32Bytes(tInfo.Data, dst)
+	case 7:
+		return DequantizeQ5_1ToF32Bytes(tInfo.Data, dst)
 	case 8:
 		return DequantizeQ8_0ToF32Bytes(tInfo.Data, dst)
 	case 12:
@@ -505,6 +536,8 @@ func DequantizeTensor(tInfo TensorInfo, dst []byte) error {
 		return DequantizeQ5_KToF32Bytes(tInfo.Data, dst)
 	case 14:
 		return DequantizeQ6_KToF32Bytes(tInfo.Data, dst)
+	case TYPE_FP_8_B:
+		return DequantizeFP8BToF32Bytes(tInfo.Data, dst)
 	case 142:
 		return DequantizePQ2_0ToF32Bytes(tInfo.Data, dst)
 	case 24, 40, 50:
@@ -574,88 +607,90 @@ func QuantizeF32ToQ4_KBytes(src []byte, dst []byte) error {
 		return fmt.Errorf("destination slice size (%d) too small, need %d bytes", len(dst), numBlocks*144)
 	}
 
-	var vals [256]float32
-	var scale, min [8]float32
-	var scaleQ, minQ [8]uint8
+	ParallelRanges(numBlocks, func(lo, hi int) { // the blocks are independent
+		var vals [256]float32
+		var scale, min [8]float32
+		var scaleQ, minQ [8]uint8
 
-	for blk := 0; blk < numBlocks; blk++ {
-		base := blk * 256 * 4
-		for i := 0; i < 256; i++ {
-			vals[i] = math.Float32frombits(binary.LittleEndian.Uint32(src[base+i*4:]))
-		}
+		for blk := lo; blk < hi; blk++ {
+			base := blk * 256 * 4
+			for i := 0; i < 256; i++ {
+				vals[i] = math.Float32frombits(binary.LittleEndian.Uint32(src[base+i*4:]))
+			}
 
-		for g := 0; g < 8; g++ {
-			lo, hi := vals[g*32], vals[g*32]
-			for i := 1; i < 32; i++ {
-				v := vals[g*32+i]
-				if v < lo {
-					lo = v
+			for g := 0; g < 8; g++ {
+				low, high := vals[g*32], vals[g*32]
+				for i := 1; i < 32; i++ {
+					v := vals[g*32+i]
+					if v < low {
+						low = v
+					}
+					if v > high {
+						high = v
+					}
 				}
-				if v > hi {
-					hi = v
+				m := float32(0)
+				if low < 0 {
+					m = -low
+				}
+				s := (high + m) / 15
+				if s < 0 {
+					s = 0
+				}
+				scale[g], min[g] = bestFitQ4(vals[g*32:(g+1)*32], s, m)
+			}
+
+			var maxScale, maxMin float32
+			for g := 0; g < 8; g++ {
+				if scale[g] > maxScale {
+					maxScale = scale[g]
+				}
+				if min[g] > maxMin {
+					maxMin = min[g]
 				}
 			}
-			m := float32(0)
-			if lo < 0 {
-				m = -lo
+			d := maxScale / 63
+			dmin := maxMin / 63
+			dBits := Float32ToFloat16(d)
+			dminBits := Float32ToFloat16(dmin)
+			d = Float16ToFloat32(dBits)
+			dmin = Float16ToFloat32(dminBits)
+
+			for g := 0; g < 8; g++ {
+				scaleQ[g] = quant6(scale[g], d)
+				minQ[g] = quant6(min[g], dmin)
 			}
-			s := (hi + m) / 15
-			if s < 0 {
-				s = 0
+
+			off := blk * 144
+			binary.LittleEndian.PutUint16(dst[off:off+2], dBits)
+			binary.LittleEndian.PutUint16(dst[off+2:off+4], dminBits)
+
+			scales := dst[off+4 : off+16]
+			for i := range scales {
+				scales[i] = 0
 			}
-			scale[g], min[g] = bestFitQ4(vals[g*32:(g+1)*32], s, m)
-		}
-
-		var maxScale, maxMin float32
-		for g := 0; g < 8; g++ {
-			if scale[g] > maxScale {
-				maxScale = scale[g]
+			for g := 0; g < 4; g++ {
+				scales[g] = scaleQ[g] & 0x3F
+				scales[g+4] = minQ[g] & 0x3F
 			}
-			if min[g] > maxMin {
-				maxMin = min[g]
+			for g := 4; g < 8; g++ {
+				scales[g+4] = (scaleQ[g] & 0x0F) | ((minQ[g] & 0x0F) << 4)
+				scales[g-4] |= (scaleQ[g] >> 4) << 6
+				scales[g] |= (minQ[g] >> 4) << 6
 			}
-		}
-		d := maxScale / 63
-		dmin := maxMin / 63
-		dBits := Float32ToFloat16(d)
-		dminBits := Float32ToFloat16(dmin)
-		d = Float16ToFloat32(dBits)
-		dmin = Float16ToFloat32(dminBits)
 
-		for g := 0; g < 8; g++ {
-			scaleQ[g] = quant6(scale[g], d)
-			minQ[g] = quant6(min[g], dmin)
-		}
-
-		off := blk * 144
-		binary.LittleEndian.PutUint16(dst[off:off+2], dBits)
-		binary.LittleEndian.PutUint16(dst[off+2:off+4], dminBits)
-
-		scales := dst[off+4 : off+16]
-		for i := range scales {
-			scales[i] = 0
-		}
-		for g := 0; g < 4; g++ {
-			scales[g] = scaleQ[g] & 0x3F
-			scales[g+4] = minQ[g] & 0x3F
-		}
-		for g := 4; g < 8; g++ {
-			scales[g+4] = (scaleQ[g] & 0x0F) | ((minQ[g] & 0x0F) << 4)
-			scales[g-4] |= (scaleQ[g] >> 4) << 6
-			scales[g] |= (minQ[g] >> 4) << 6
-		}
-
-		qs := dst[off+16 : off+144]
-		for b := 0; b < 4; b++ {
-			s0, m0 := d*float32(scaleQ[2*b]), dmin*float32(minQ[2*b])
-			s1, m1 := d*float32(scaleQ[2*b+1]), dmin*float32(minQ[2*b+1])
-			for l := 0; l < 32; l++ {
-				q0 := quant4(vals[b*64+l], s0, m0)
-				q1 := quant4(vals[b*64+32+l], s1, m1)
-				qs[b*32+l] = q0 | (q1 << 4)
+			qs := dst[off+16 : off+144]
+			for b := 0; b < 4; b++ {
+				s0, m0 := d*float32(scaleQ[2*b]), dmin*float32(minQ[2*b])
+				s1, m1 := d*float32(scaleQ[2*b+1]), dmin*float32(minQ[2*b+1])
+				for l := 0; l < 32; l++ {
+					q0 := quant4(vals[b*64+l], s0, m0)
+					q1 := quant4(vals[b*64+32+l], s1, m1)
+					qs[b*32+l] = q0 | (q1 << 4)
+				}
 			}
 		}
-	}
+	})
 	return nil
 }
 

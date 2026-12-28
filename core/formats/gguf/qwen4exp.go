@@ -4,23 +4,23 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"path/filepath"
 	"strings"
 
 	"github.com/siherrmann/modelrunner/core/formats"
 )
 
-// The TernaryNet GGUF of Qwen4 (llama.cpp architecture "qwen4exp", the TernaryNet fork): the routed experts in the ternary
-// T3_2 and five-level P5_1 types, split per projection into a lo and a hi stack with an expert -> stack row map each; the
-// dense weights in U27_1 (U81_1 for the most used rows of the LM head); most matmul weights Hadamard-folded
-// (prism.hadamard.*). The n-gram table of the per-layer embedding is the second file of the split.
+// GGUFs of Qwen4 (llama.cpp architecture "qwen4exp"). An ordinary one has every tensor in a ggml type of its own. The
+// TernaryNet one (their fork) has the routed experts in the ternary T3_2 and five-level P5_1 types, split per projection into
+// a lo and a hi stack with an expert -> stack row map each; the dense weights in U27_1 (U81_1 for the most used rows of the
+// LM head); most matmul weights Hadamard-folded (prism.hadamard.*).
 //
 // Qwen4Exp presents it under the names and values of the Hugging Face Qwen4 MoE checkpoint, which the engine already
 // loads (modalities/llm qwen4Layout.go), by undoing what the conversion did to every dense tensor: the Hadamard fold
 // (W = W_f H D, so each row is transformed and then signed), the merges of matmuls that share an input, the +1 on the
 // zero-centred gammas, the tiled value-head order of the DeltaNet tensors and -exp of A_log. The routed experts stay
-// as the file stores them (Expert), still folded: their inputs are rotated at run time (ExpertRotation). token_embd and
-// output are served in their GGUF names as Q8_0, which holds U27_1 and U81_1 codes exactly.
+// as the file stores them: an ordinary file's stacks under their GGUF names, the ternary ones expert by expert (Expert),
+// still folded, so that their inputs are rotated at run time (ExpertRotation). token_embd and output are served under their
+// GGUF names as stored, or as Q8_0, which holds U27_1 and U81_1 codes exactly.
 
 // qwen4ExpArch is the llama.cpp architecture name of the file.
 const qwen4ExpArch = "qwen4exp"
@@ -37,10 +37,10 @@ func IsQwen4Exp(r *Reader) bool {
 // Qwen4Exp is the Hugging Face view of a qwen4exp GGUF (see the comment above). It implements
 // formats.LayerWeightExtractor; GetTensorInfo builds a tensor when it is asked for.
 type Qwen4Exp struct {
-	main, ple *Reader
-	cfg       formats.ModelConfig
-	rot       *formats.Hadamard
-	tensors   map[string]func() (formats.TensorInfo, error)
+	main    *Reader
+	cfg     formats.ModelConfig
+	rot     *formats.Hadamard
+	tensors map[string]func() (formats.TensorInfo, error)
 }
 
 // Qwen4ExpExpert is one routed expert as the file stores it: the ggml type of its gate and up matrices and of its down
@@ -50,31 +50,12 @@ type Qwen4ExpExpert struct {
 	Gate, Up, Down       []byte
 }
 
-// OpenQwen4Exp opens the second file of the split next to main (main must be the first, "-00001-of-00002") and builds
-// the view. Every source tensor is checked for presence, type and shape here, so the loaders cannot fail later.
-func OpenQwen4Exp(main *Reader, directDisk bool) (*Qwen4Exp, error) {
+// OpenQwen4Exp builds the view over a parsed file, which stays the caller's to close. Every source tensor is checked for
+// presence, type and shape here, so the loaders cannot fail later.
+func OpenQwen4Exp(main *Reader) (*Qwen4Exp, error) {
 	if !IsQwen4Exp(main) {
 		return nil, fmt.Errorf("qwen4exp: the file is not the %s architecture", qwen4ExpArch)
 	}
-	path := main.Path()
-	base := filepath.Base(path)
-	if !strings.Contains(base, "-00001-of-00002") {
-		return nil, fmt.Errorf("qwen4exp: %s is not the first of a two-file split", base)
-	}
-	ple, err := ParseFileWithDirectDisk(filepath.Join(filepath.Dir(path), strings.Replace(base, "-00001-of-00002", "-00002-of-00002", 1)), directDisk)
-	if err != nil {
-		return nil, fmt.Errorf("qwen4exp: the n-gram table file: %w", err)
-	}
-	q, err := newQwen4Exp(main, ple)
-	if err != nil {
-		_ = ple.Close()
-		return nil, err
-	}
-	return q, nil
-}
-
-// newQwen4Exp builds the view over the two parsed files.
-func newQwen4Exp(main, ple *Reader) (*Qwen4Exp, error) {
 	cfg, err := qwen4ExpConfig(main)
 	if err != nil {
 		return nil, err
@@ -86,23 +67,25 @@ func newQwen4Exp(main, ple *Reader) (*Qwen4Exp, error) {
 	if rot != nil && rot.InverseEmbed {
 		return nil, fmt.Errorf("qwen4exp: an inverse-rotated token embedding is not supported")
 	}
-	q := &Qwen4Exp{main: main, ple: ple, cfg: cfg, rot: rot, tensors: map[string]func() (formats.TensorInfo, error){}}
+	q := &Qwen4Exp{main: main, cfg: cfg, rot: rot, tensors: map[string]func() (formats.TensorInfo, error){}}
 	if err := q.build(); err != nil {
 		return nil, err
 	}
 	return q, nil
 }
 
-// Close closes the n-gram table file; the first file belongs to the caller.
-func (q *Qwen4Exp) Close() error { return q.ple.Close() }
+// Reader is the parsed file.
+func (q *Qwen4Exp) Reader() *Reader { return q.main }
 
-// ReleasePageCache drops the page cache of both files.
-func (q *Qwen4Exp) ReleasePageCache() error {
-	if err := q.main.ReleasePageCache(); err != nil {
-		return err
-	}
-	return q.ple.ReleasePageCache()
+// Tiered reports whether the routed experts have the ternary formats, each expert its own (Expert). Otherwise they are stacks
+// of one format under their GGUF names.
+func (q *Qwen4Exp) Tiered() bool {
+	t := q.main.Tensors()["blk.0.ffn_down_exps.weight"].Type
+	return t == formats.GGML_TYPE_T3_2 || t == formats.GGML_TYPE_P5_1
 }
+
+// ReleasePageCache drops the page cache of the checkpoint.
+func (q *Qwen4Exp) ReleasePageCache() error { return q.main.ReleasePageCache() }
 
 // GetModelConfig implements formats.LayerWeightExtractor.
 func (q *Qwen4Exp) GetModelConfig() formats.ModelConfig { return q.cfg }
@@ -218,7 +201,7 @@ func qwen4ExpConfig(r *Reader) (formats.ModelConfig, error) {
 	tokens, _ := r.GetMetadataStringSlice("tokenizer.ggml.tokens")
 	H, kl, rotDims := u("embedding_length"), u("attention.key_length"), u("rope.dimension_count")
 	nv, nk := u("ssm.time_step_rank"), u("ssm.group_count")
-	if L <= 0 || H <= 0 || kl <= 0 || len(recurrent) < L || len(ratios) < L || nk <= 0 || nv%nk != 0 || len(tokens) == 0 {
+	if L <= 0 || H <= 0 || kl <= 0 || len(recurrent) < L || nk <= 0 || nv%nk != 0 || len(tokens) == 0 {
 		return formats.ModelConfig{}, fmt.Errorf("qwen4exp: the metadata misses or contradicts a required shape")
 	}
 	eos, ok := r.GetMetadataUint32(a + "ple.eos_token_id")
@@ -260,12 +243,15 @@ func qwen4ExpConfig(r *Reader) (formats.ModelConfig, error) {
 		cfg.LayerIsLinearAttn[l] = recurrent[l]
 		cfg.LayerIsMoE[l] = true
 		cfg.LayerRotaryDims[l] = uint32(rotDims)
-		if c := int(ratios[l]); !recurrent[l] {
-			if cfg.Qwen4.IndexerCompress != 0 && c != cfg.Qwen4.IndexerCompress {
-				return formats.ModelConfig{}, fmt.Errorf("qwen4exp: layer %d compresses by %d, another layer by %d", l, c, cfg.Qwen4.IndexerCompress)
-			}
-			cfg.Qwen4.IndexerCompress = c
+	}
+	for l, c := range ratios { // 0 on the linear layers
+		if was := cfg.Qwen4.IndexerCompress; was != 0 && c != 0 && int(c) != was {
+			return formats.ModelConfig{}, fmt.Errorf("qwen4exp: layer %d compresses by %d, another layer by %d", l, c, was)
 		}
+		cfg.Qwen4.IndexerCompress = max(cfg.Qwen4.IndexerCompress, int(c))
+	}
+	if cfg.Qwen4.IndexerHeads > 0 && cfg.Qwen4.IndexerCompress == 0 {
+		return formats.ModelConfig{}, fmt.Errorf("qwen4exp: the metadata has an indexer and no compression ratio for it")
 	}
 	return cfg, nil
 }
@@ -281,6 +267,7 @@ func (q *Qwen4Exp) build() error {
 	nh, nkv, ahd := int(c.HeadCount), int(c.KVHeadCount), int(c.HeadDim)
 	ih, ihd := Q.IndexerHeads, Q.IndexerHeadDim
 	E, sff := int(c.RoutedExperts), int(c.SharedExpertFF)
+	tiered := q.Tiered()
 	var errs []string
 	check := func(err error) {
 		if err != nil {
@@ -383,16 +370,27 @@ func (q *Qwen4Exp) build() error {
 			check(q.need(g("ffn_gate_inp_shexp.weight"), 0, H))
 			hf(p("mlp.shared_expert_gate.weight"), q.f32(q.dense(g("ffn_gate_inp_shexp.weight")), 1, H))
 		}
-		for e := 0; e < E; e++ {
+		for e := 0; e < E && tiered; e++ {
 			_, err := q.Expert(l, e)
 			check(err)
 		}
+		for _, proj := range []string{"gate", "up", "down"} {
+			if name := g("ffn_" + proj + "_exps.weight"); !tiered {
+				check(q.need(name, 0, E*H*int(c.RoutedExpertFF)))
+				q.tensors[name] = q.stored(name)
+			}
+		}
 	}
 	mixer(qwen4ExpPrefix+"hyper_connection_mixer", "output_hc_norm.weight", "output_hc_down.weight", "output_hc_up.weight", false)
-	check(q.need("token_embd.weight", 66, H*int(c.VocabularySize)))
+	check(q.need("token_embd.weight", 0, H*int(c.VocabularySize)))
 	hf("token_embd.weight", q.tokenEmbd)
-	check(q.need("output_inv_perm", 26, int(c.VocabularySize)))
-	hf("output.weight", q.output)
+	if _, split := q.main.Tensors()["output_inv_perm"]; split {
+		check(q.need("output_inv_perm", 26, int(c.VocabularySize)))
+		hf("output.weight", q.output)
+	} else {
+		check(q.need("output.weight", 0, H*int(c.VocabularySize)))
+		hf("output.weight", q.stored("output.weight"))
+	}
 	if len(errs) > 0 {
 		return fmt.Errorf("qwen4exp: %s", strings.Join(errs, "; "))
 	}
@@ -428,6 +426,16 @@ func elems(dims []uint64) int {
 		n *= int(d)
 	}
 	return n
+}
+
+// stored serves tensor name of the file as it is.
+func (q *Qwen4Exp) stored(name string) func() (formats.TensorInfo, error) {
+	return func() (formats.TensorInfo, error) {
+		if q.rot != nil && q.rot.Folded[name] {
+			return formats.TensorInfo{}, fmt.Errorf("a folded %s is not supported", name)
+		}
+		return formats.TensorInfo(q.main.Tensors()[name]), nil
+	}
 }
 
 // dense loads tensor name of the first file as fp32 in its stored layout, the Hadamard fold undone.
@@ -578,7 +586,7 @@ func (q *Qwen4Exp) untileCols(load func() ([]float32, error), rows, cols, headCo
 }
 
 // pleTable registers the n-gram table of a per-layer embedding under prefix p: its hash constants as int64 tensors, a
-// unit scale and the table itself as one Q8_0 shard of the second file.
+// unit scale and the table itself as one shard in its stored type.
 func (q *Qwen4Exp) pleTable(p string) error {
 	a := qwen4ExpArch + ".ple."
 	for _, k := range [][2]string{{"layer_multipliers", "layer_multipliers"}, {"head_vocab_sizes", "ngram_heads_vocab_sizes"}, {"head_offsets", "ngram_heads_offsets"}} {
@@ -598,12 +606,12 @@ func (q *Qwen4Exp) pleTable(p string) error {
 	q.tensors[p+"ngram_embedding.weight_scale"] = func() (formats.TensorInfo, error) {
 		return formats.TensorInfo{Dims: []uint64{1}, Type: 0, Data: one, SizeInBytes: 4}, nil
 	}
-	t, ok := q.ple.Tensors()["per_layer_token_embd.weight"]
-	if !ok || t.Type != 8 || len(t.Dims) != 2 {
-		return fmt.Errorf("the second file holds no Q8_0 per_layer_token_embd.weight")
+	t, ok := q.main.Tensors()["per_layer_token_embd.weight"]
+	if !ok || len(t.Dims) != 2 {
+		return fmt.Errorf("the checkpoint holds no per_layer_token_embd.weight matrix")
 	}
 	q.tensors[p+"ngram_embedding.shard_0.weight"] = func() (formats.TensorInfo, error) {
-		return formats.TensorInfo{Dims: []uint64{t.Dims[1], t.Dims[0]}, Type: 8, Data: t.Data, SizeInBytes: t.SizeInBytes}, nil
+		return formats.TensorInfo{Dims: []uint64{t.Dims[1], t.Dims[0]}, Type: t.Type, Data: t.Data, SizeInBytes: t.SizeInBytes}, nil
 	}
 	return nil
 }
@@ -633,11 +641,11 @@ func metadataInt64s(r *Reader, key string) ([]int64, error) {
 	return out, nil
 }
 
-// tokenEmbd is token_embd.weight as Q8_0, repacked exactly from U27_1.
+// tokenEmbd is token_embd.weight as stored, or repacked exactly from U27_1 to Q8_0.
 func (q *Qwen4Exp) tokenEmbd() (formats.TensorInfo, error) {
-	t := q.main.Tensors()["token_embd.weight"]
-	if q.rot != nil && q.rot.Folded[t.Name] {
-		return formats.TensorInfo{}, fmt.Errorf("a folded token embedding is not supported")
+	t, err := q.stored("token_embd.weight")()
+	if err != nil || t.Type != formats.GGML_TYPE_U27_1 {
+		return t, err
 	}
 	out := make([]byte, len(t.Data)/80*4*34)
 	if err := formats.RepackUToQ8_0Bytes(t.Type, t.Data, out); err != nil {

@@ -15,7 +15,6 @@ import (
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/modalities/diffusion"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
-	"github.com/siherrmann/modelrunner/core/modalities/vlm"
 )
 
 const ChessboardPrompt = "A snowy mountain"
@@ -53,18 +52,8 @@ func TestTextToImageAndImageToTextLoop(t *testing.T) {
 	_, errStat := os.Stat(outPngPath)
 	require.NoError(t, errStat, "Generated image not found for I2T pass")
 
-	runner, err := vlm.NewVisionLanguageRunner(llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: true}, cachedModelPath(t, "SmolVLM-256M-Instruct-Q8_0.gguf"), cachedModelPath(t, "mmproj-SmolVLM-256M-Instruct-Q8_0.gguf"))
-	require.NoError(t, err, "Failed to load SmolVLM")
-	defer runner.Close()
-
-	vlmPrompt := "<user>\n<image>\nDescribe the primary object and geometric structures in this picture.<end_of_utterance>\n<assistant>\n"
-	ctxI2T, cancelI2T := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancelI2T()
-
-	outText, err := runner.CreateCompletion(ctxI2T, outPngPath, vlmPrompt, 256, nil, nil)
-	require.NoError(t, err, "I2T Vision analysis failed")
-
-	outTextStr := outText
+	runner := sensing(t, cachedModelPath(t, "SmolVLM-256M-Instruct-Q8_0.gguf"), cachedModelPath(t, "mmproj-SmolVLM-256M-Instruct-Q8_0.gguf"), llm.RunnerOptions{Platform: gpuer.PLATFORM_AUTO, OffloadStorage: core.OFFLOAD_RAM, Verbose: true})
+	outTextStr, _ := ask(t, runner, outPngPath, "", "Describe the primary object and geometric structures in this picture.", 256)
 
 	lowerText := strings.ToLower(outTextStr)
 	hasFeatures := len(strings.TrimSpace(lowerText)) > 5

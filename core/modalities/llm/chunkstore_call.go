@@ -24,9 +24,10 @@ const chunkStageBytes = 48 << 20
 // in one ~20 GB/s transfer and the pool is reached with device-to-device copies
 // (~4us each).
 type kvStage struct {
-	host []byte
-	dev  backend.DevicePtr
-	busy atomic.Bool
+	host     []byte
+	freeHost func()
+	dev      backend.DevicePtr
+	busy     atomic.Bool
 }
 
 // acquireStage returns the staging buffers, or nil if they are in use or cannot be
@@ -41,11 +42,8 @@ func (mr *ModelRunner) acquireStage() *kvStage {
 		if err != nil || dev == nil {
 			return nil
 		}
-		host := make([]byte, chunkStageBytes)
-		if ac, ok := drv.(backend.AsyncCopier); ok {
-			_ = ac.PinHost(host)
-		}
-		ci.stage = &kvStage{host: host, dev: dev}
+		host, freeHost, _ := backend.AllocHostBuffer(drv, chunkStageBytes)
+		ci.stage = &kvStage{host: host, freeHost: freeHost, dev: dev}
 	}
 	if !ci.stage.busy.CompareAndSwap(false, true) {
 		return nil

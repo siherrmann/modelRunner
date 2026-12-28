@@ -21,6 +21,13 @@ import (
 // which is what the trainer's adapter was fitted against.
 func AddLoRA(b *gprogram.ProgramBuilder, mem gengine.ActivationMemoryPlan, layout gkvcache.TransformerWeightsLayout,
 	role string, in, out uint64, batch int) *gprogram.ProgramBuilder {
+	return AddLoRARows(b, mem, layout, role, in, out, batch, 0, layout.LoRA[role].Out)
+}
+
+// AddLoRARows is AddLoRA for count of the projection's outputs starting at first: a fused projection whose parts are computed separately
+// gets one branch per part, all of the same adapter.
+func AddLoRARows(b *gprogram.ProgramBuilder, mem gengine.ActivationMemoryPlan, layout gkvcache.TransformerWeightsLayout,
+	role string, in, out uint64, batch, first, count int) *gprogram.ProgramBuilder {
 	if !layout.HasLoRA(role) {
 		return b
 	}
@@ -30,6 +37,6 @@ func AddLoRA(b *gprogram.ProgramBuilder, mem gengine.ActivationMemoryPlan, layou
 		rows = 1
 	}
 	b = b.LoRAGEMM(in, s.AOff, mem.LoRATmp, rows, s.In, layout.LoRARank)
-	b = b.LoRAGEMM(mem.LoRATmp, s.BOff, mem.LoRADelta, rows, layout.LoRARank, s.Out)
-	return b.ResidualAdd(out, mem.LoRADelta, out, rows*s.Out, 1.0)
+	b = b.LoRAGEMM(mem.LoRATmp, s.BOff+uint64(first*layout.LoRARank), mem.LoRADelta, rows, layout.LoRARank, count)
+	return b.ResidualAdd(out, mem.LoRADelta, out, rows*count, 1.0)
 }

@@ -147,17 +147,18 @@ func Test_computeLayerLayout(t *testing.T) {
 		},
 	}
 
-	for _, qTypeStr := range []string{"f32", "q4_0", "q4_k", "q6_k", "q8_0"} {
-		layout, err := computeLayerLayout(ext.mock(t), 0, cfg, qTypeStr)
+	for _, name := range []string{"", "native", "q8_0", "q6_k", "q4_1", "q4_k"} {
+		quant := quantOf(t, name)
+		layout, err := computeLayerLayout(ext.mock(t), 0, cfg, quant)
 		require.NoError(t, err)
 		assert.Greater(t, layout.TotalBytes, int64(0))
 
-		packed, errPack := packLayerData(ext.mock(t), 0, layout, qTypeStr)
+		packed, errPack := packLayerData(ext.mock(t), 0, layout, quant)
 		require.NoError(t, errPack)
 		assert.Equal(t, int(layout.TotalBytes), len(packed))
 	}
 
-	layout5, err5 := computeLayerLayout(ext.mock(t), 5, cfg, "f32")
+	layout5, err5 := computeLayerLayout(ext.mock(t), 5, cfg, weightQuant{})
 	require.NoError(t, err5)
 	assert.Equal(t, 32, layout5.HeadDim)
 
@@ -175,7 +176,7 @@ func Test_computeLayerLayout(t *testing.T) {
 			"model.layers.0.mlp.down_proj.weight":            {Name: "model.layers.0.mlp.down_proj.weight", Type: 0, Data: make([]byte, 128*64*4)},
 		},
 	}
-	layoutHF, errHF := computeLayerLayout(extHF.mock(t), 0, cfg, "f32")
+	layoutHF, errHF := computeLayerLayout(extHF.mock(t), 0, cfg, weightQuant{})
 	require.NoError(t, errHF)
 	assert.Greater(t, layoutHF.TotalBytes, int64(0))
 	assert.GreaterOrEqual(t, layoutHF.FFNRMSNormOffset, int64(0), "FFNRMSNormOffset must resolve even when only post_attention_layernorm.weight is present")
@@ -183,7 +184,7 @@ func Test_computeLayerLayout(t *testing.T) {
 	assert.False(t, layoutHF.RoPEHalfSplit, "a non-safetensors extractor (even with HF-style tensor names) must not set RoPEHalfSplit")
 
 	t.Run("packs a layer with HuggingFace tensor names", func(t *testing.T) {
-		packedHF, errPackHF := packLayerData(extHF.mock(t), 0, layoutHF, "f32")
+		packedHF, errPackHF := packLayerData(extHF.mock(t), 0, layoutHF, weightQuant{})
 		require.NoError(t, errPackHF)
 		assert.Equal(t, int(layoutHF.TotalBytes), len(packedHF))
 	})
@@ -200,9 +201,9 @@ func Test_computeLayerLayout(t *testing.T) {
 			"layers.0.custom_prefix.k_proj.weight": {Name: "layers.0.custom_prefix.k_proj.weight", Type: 0, Data: make([]byte, 64*32*4)},
 		},
 	}
-	layoutSuf, errSuf := computeLayerLayout(extSuffix.mock(t), 0, cfg, "f32")
+	layoutSuf, errSuf := computeLayerLayout(extSuffix.mock(t), 0, cfg, weightQuant{})
 	require.NoError(t, errSuf)
-	packedSuf, errPackSuf := packLayerData(extSuffix.mock(t), 0, layoutSuf, "f32")
+	packedSuf, errPackSuf := packLayerData(extSuffix.mock(t), 0, layoutSuf, weightQuant{})
 	require.NoError(t, errPackSuf)
 	_ = packedSuf
 
@@ -265,7 +266,7 @@ func Test_computeLayerLayout(t *testing.T) {
 
 	t.Run("reads the geometry of a plain llama layer", func(t *testing.T) {
 		cfg, spec := llamaLayerSpec()
-		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, "f32")
+		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, weightQuant{})
 		require.NoError(t, err)
 		assert.Equal(t, 2, layout.NumHeads)
 		assert.Equal(t, 1, layout.NumKVHeads)
@@ -283,7 +284,7 @@ func Test_computeLayerLayout(t *testing.T) {
 		spec.cfg = cfg
 		delete(spec.tensors, "blk.0.attn_q.weight")
 		delete(spec.tensors, "blk.0.attn_k.weight")
-		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, "f32")
+		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, weightQuant{})
 		require.NoError(t, err)
 		assert.Equal(t, 4, layout.NumHeads, "per-layer head counts apply when the tensor does not say")
 		assert.Equal(t, 2, layout.NumKVHeads)
@@ -293,7 +294,7 @@ func Test_computeLayerLayout(t *testing.T) {
 	t.Run("the q norm vector tells the head width", func(t *testing.T) {
 		cfg, spec := llamaLayerSpec()
 		spec.tensors["blk.0.attn_q_norm.weight"] = formats.TensorInfo{Type: 0, Dims: []uint64{2}, Data: make([]byte, 8)}
-		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, "f32")
+		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, weightQuant{})
 		require.NoError(t, err)
 		assert.Equal(t, 2, layout.HeadDim, "the q norm vector tells the head width of this layer")
 		assert.Equal(t, 4, layout.NumHeads, "and the head count follows from the q projection width")
@@ -303,7 +304,7 @@ func Test_computeLayerLayout(t *testing.T) {
 		cfg, spec := llamaLayerSpec()
 		cfg.LayerIsLinearAttn = []bool{true}
 		spec.cfg = cfg
-		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, "f32")
+		layout, err := computeLayerLayout(spec.mock(t), 0, cfg, weightQuant{})
 		require.NoError(t, err)
 		assert.True(t, layout.IsLinearAttn)
 		assert.Equal(t, int64(-1), layout.WqOffset, "a linear attention layer has no q/k/v/o projections")
@@ -314,7 +315,7 @@ func Test_computeLayerLayout(t *testing.T) {
 		cfg, _ := llamaLayerSpec()
 		ext := fmocks.NewMockLayerWeightExtractor(t)
 		ext.EXPECT().ExtractLayerWeights(3).Return(nil, errors.New("no such block"))
-		layout, err := computeLayerLayout(ext, 3, cfg, "f32")
+		layout, err := computeLayerLayout(ext, 3, cfg, weightQuant{})
 		assert.EqualError(t, err, "no such block")
 		assert.Equal(t, gkvcache.TransformerWeightsLayout{}, layout)
 	})
@@ -324,10 +325,10 @@ func Test_computeLayerLayout(t *testing.T) {
 			cfg, spec := llamaLayerSpec()
 			cfg.GlobalHeadDim = 8
 			cfg.LayerIsSWA = gemma4LayerIsSWA(12, period)
-			layout, err := computeLayerLayout(spec.mock(t), period-1, cfg, "f32")
+			layout, err := computeLayerLayout(spec.mock(t), period-1, cfg, weightQuant{})
 			require.NoError(t, err)
 			assert.Equal(t, 8, layout.HeadDim, "period %d: layer %d is global", period, period-1)
-			layout, err = computeLayerLayout(spec.mock(t), period-2, cfg, "f32")
+			layout, err = computeLayerLayout(spec.mock(t), period-2, cfg, weightQuant{})
 			require.NoError(t, err)
 			assert.Equal(t, 4, layout.HeadDim, "period %d: layer %d is windowed", period, period-2)
 		}
@@ -344,12 +345,12 @@ func Test_isSafetensorsExtractor(t *testing.T) {
 	provider.EXPECT().GetTensorInfo(mock.Anything).Return(formats.TensorInfo{}, false).Maybe()
 	provider.EXPECT().GetTensorFloat32(mock.Anything).Return(nil, nil).Maybe()
 	ext := safetensors.NewSafetensorsExtractor(provider)
-	layout, err := computeLayerLayout(ext, 0, cfg, "f32")
+	layout, err := computeLayerLayout(ext, 0, cfg, weightQuant{})
 	require.NoError(t, err)
 	assert.True(t, layout.RoPEHalfSplit, "a real *safetensors.SafetensorsExtractor must select the NeoX/half-split RoPE convention")
 
 	mockExt := &extractorSpec{cfg: cfg}
-	layoutMock, errMock := computeLayerLayout(mockExt.mock(t), 0, cfg, "f32")
+	layoutMock, errMock := computeLayerLayout(mockExt.mock(t), 0, cfg, weightQuant{})
 	require.NoError(t, errMock)
 	assert.False(t, layoutMock.RoPEHalfSplit, "a non-safetensors extractor must keep the interleaved-pair (GGUF) convention")
 
@@ -372,12 +373,12 @@ func Test_ggufArchUsesNeoXRope(t *testing.T) {
 		Architecture: "qwen2vl",
 		EmbeddingDim: 64, HeadDim: 16, HeadCount: 4, KVHeadCount: 2, IntermediateDim: 128,
 	}
-	layout, err := computeLayerLayout((&extractorSpec{cfg: cfg}).mock(t), 0, cfg, "f32")
+	layout, err := computeLayerLayout((&extractorSpec{cfg: cfg}).mock(t), 0, cfg, weightQuant{})
 	require.NoError(t, err)
 	assert.True(t, layout.RoPEHalfSplit, "a qwen2vl GGUF must select the NeoX/half-split RoPE convention")
 
 	cfg.Architecture = "llama"
-	layout, err = computeLayerLayout((&extractorSpec{cfg: cfg}).mock(t), 0, cfg, "f32")
+	layout, err = computeLayerLayout((&extractorSpec{cfg: cfg}).mock(t), 0, cfg, weightQuant{})
 	require.NoError(t, err)
 	assert.False(t, layout.RoPEHalfSplit, "a llama GGUF keeps the interleaved-pair convention")
 
@@ -388,60 +389,6 @@ func Test_ggufArchUsesNeoXRope(t *testing.T) {
 		} {
 			assert.Equal(t, want, ggufArchUsesNeoXRope(arch), "arch %q", arch)
 		}
-	})
-}
-
-func Test_q4KRequantPlan(t *testing.T) {
-	f32 := formats.TensorInfo{Type: 0, Dims: []uint64{256, 256}}
-	t.Run("an f32 weight of whole super-blocks is requantized", func(t *testing.T) {
-		n, ok := q4KRequantPlan("q4_k", f32, make([]byte, 512*4), true)
-		assert.True(t, ok)
-		assert.Equal(t, 512, n)
-	})
-	t.Run("fp16 and bf16 weights count two bytes per element", func(t *testing.T) {
-		for _, typ := range []uint32{1, 30} {
-			n, ok := q4KRequantPlan("q4_k", formats.TensorInfo{Type: typ, Dims: []uint64{256}}, make([]byte, 512), true)
-			assert.True(t, ok, "type %d", typ)
-			assert.Equal(t, 256, n)
-		}
-	})
-	t.Run("the three Q4_K spellings and any case", func(t *testing.T) {
-		for _, q := range []string{"q4_k", "Q4_K", "q4_k_m", "Q4_K_S"} {
-			_, ok := q4KRequantPlan(q, f32, make([]byte, 512*4), true)
-			assert.True(t, ok, q)
-		}
-	})
-	t.Run("other target formats keep the weight as it is", func(t *testing.T) {
-		for _, q := range []string{"", "f32", "q4_0", "q6_k", "q8_0", "q4_k_x"} {
-			_, ok := q4KRequantPlan(q, f32, make([]byte, 512*4), true)
-			assert.False(t, ok, q)
-		}
-	})
-	t.Run("only weights are requantized", func(t *testing.T) {
-		_, ok := q4KRequantPlan("q4_k", f32, make([]byte, 512*4), false)
-		assert.False(t, ok)
-	})
-	t.Run("already quantized sources are left alone", func(t *testing.T) {
-		for _, typ := range []uint32{2, 8, 12, 14, 142} {
-			_, ok := q4KRequantPlan("q4_k", formats.TensorInfo{Type: typ, Dims: []uint64{256}}, make([]byte, 1024), true)
-			assert.False(t, ok, "type %d", typ)
-		}
-	})
-	t.Run("data that is not a whole number of elements or super-blocks is refused", func(t *testing.T) {
-		_, ok := q4KRequantPlan("q4_k", f32, nil, true)
-		assert.False(t, ok, "no data")
-		_, ok = q4KRequantPlan("q4_k", f32, make([]byte, 1023), true)
-		assert.False(t, ok, "not a multiple of the element size")
-		_, ok = q4KRequantPlan("q4_k", f32, make([]byte, 100*4), true)
-		assert.False(t, ok, "not a multiple of 256 elements")
-	})
-	t.Run("every dimension has to be a multiple of 256", func(t *testing.T) {
-		_, ok := q4KRequantPlan("q4_k", formats.TensorInfo{Type: 0, Dims: []uint64{128, 4}}, make([]byte, 512*4), true)
-		assert.False(t, ok)
-		_, ok = q4KRequantPlan("q4_k", formats.TensorInfo{Type: 0, Dims: []uint64{256, 0}}, make([]byte, 512*4), true)
-		assert.False(t, ok)
-		_, ok = q4KRequantPlan("q4_k", formats.TensorInfo{Type: 0}, make([]byte, 512*4), true)
-		assert.True(t, ok, "without dimensions only the element count is checked")
 	})
 }
 
@@ -476,7 +423,7 @@ func Test_packLayerData(t *testing.T) {
 	floatAt := func(buf []byte, off int64) float32 {
 		return math.Float32frombits(binary.LittleEndian.Uint32(buf[off:]))
 	}
-	layoutOf := func(t *testing.T, s *extractorSpec, quant string) (gkvcache.TransformerWeightsLayout, []byte) {
+	layoutOf := func(t *testing.T, s *extractorSpec, quant weightQuant) (gkvcache.TransformerWeightsLayout, []byte) {
 		t.Helper()
 		layout, err := computeLayerLayout(s.mock(t), 0, cfg, quant)
 		require.NoError(t, err)
@@ -486,7 +433,7 @@ func Test_packLayerData(t *testing.T) {
 	}
 
 	t.Run("places every tensor at the offset of its role", func(t *testing.T) {
-		layout, packed := layoutOf(t, spec, "f32")
+		layout, packed := layoutOf(t, spec, weightQuant{})
 		require.Len(t, packed, int(layout.TotalBytes))
 		for _, tc := range []struct {
 			name string
@@ -507,7 +454,7 @@ func Test_packLayerData(t *testing.T) {
 		}
 	})
 	t.Run("a norm shared by attention and feed forward lands where the layout looks for it", func(t *testing.T) {
-		layout, packed := layoutOf(t, spec, "f32")
+		layout, packed := layoutOf(t, spec, weightQuant{})
 		off := layout.FFNRMSNormOffset
 		if off < 0 {
 			off = layout.PostRMSNormOffset
@@ -516,7 +463,7 @@ func Test_packLayerData(t *testing.T) {
 		assert.Equal(t, float32(6), floatAt(packed, off))
 	})
 	t.Run("an absent optional tensor reserves no bytes", func(t *testing.T) {
-		layout, _ := layoutOf(t, spec, "f32")
+		layout, _ := layoutOf(t, spec, weightQuant{})
 		assert.Equal(t, int64(-1), layout.WqBiasOffset, "no bias tensors were given")
 	})
 	t.Run("a bias is packed after its weight", func(t *testing.T) {
@@ -525,7 +472,7 @@ func Test_packLayerData(t *testing.T) {
 			s.tensors[k] = v
 		}
 		s.tensors["blk.0.attn_q.bias"] = formats.TensorInfo{Type: 0, Dims: []uint64{8}, Data: sliceAsBytes([]float32{1, 2, 3, 4, 5, 6, 7, 8})}
-		layout, packed := layoutOf(t, s, "f32")
+		layout, packed := layoutOf(t, s, weightQuant{})
 		require.GreaterOrEqual(t, layout.WqBiasOffset, int64(0))
 		assert.Equal(t, float32(1), floatAt(packed, layout.WqBiasOffset))
 		assert.Equal(t, float32(8), floatAt(packed, layout.WqBiasOffset+28))
@@ -540,7 +487,7 @@ func Test_packLayerData(t *testing.T) {
 			half[i] = 0x3C
 		}
 		s.tensors["blk.0.attn_q.weight"] = formats.TensorInfo{Type: 1, Dims: []uint64{8, 8}, Data: half}
-		layout, packed := layoutOf(t, s, "f32")
+		layout, packed := layoutOf(t, s, weightQuant{})
 		assert.Equal(t, half, packed[layout.WqOffset:layout.WqOffset+int64(len(half))])
 		assert.Equal(t, float32(3), floatAt(packed, layout.WkOffset), "the next tensor is not overwritten")
 	})
@@ -565,12 +512,12 @@ func Test_packLayerData(t *testing.T) {
 			"blk.0.ffn_up.weight":      {Type: 0, Dims: []uint64{emb, inter}, Data: f(emb*inter, 1)},
 			"blk.0.ffn_down.weight":    {Type: 0, Dims: []uint64{inter, emb}, Data: f(inter*emb, 1)},
 		}}
-		layout, err := computeLayerLayout(s.mock(t), 0, bigCfg, "q4_k")
+		layout, err := computeLayerLayout(s.mock(t), 0, bigCfg, quantOf(t, "q4_k"))
 		require.NoError(t, err)
-		plain, err := computeLayerLayout(s.mock(t), 0, bigCfg, "f32")
+		plain, err := computeLayerLayout(s.mock(t), 0, bigCfg, weightQuant{})
 		require.NoError(t, err)
 		assert.Less(t, layout.TotalBytes, plain.TotalBytes, "Q4_K weights are smaller than f32")
-		packed, err := packLayerData(s.mock(t), 0, layout, "q4_k")
+		packed, err := packLayerData(s.mock(t), 0, layout, quantOf(t, "q4_k"))
 		require.NoError(t, err)
 		assert.Len(t, packed, int(layout.TotalBytes))
 		assert.NotZero(t, packed[layout.WqOffset+1]|packed[layout.WqOffset+2]|packed[layout.WqOffset+3], "the quantized block carries data")
@@ -578,14 +525,14 @@ func Test_packLayerData(t *testing.T) {
 	t.Run("a failing extractor is reported", func(t *testing.T) {
 		ext := fmocks.NewMockLayerWeightExtractor(t)
 		ext.EXPECT().ExtractLayerWeights(0).Return(nil, errors.New("disk gone"))
-		packed, err := packLayerData(ext, 0, gkvcache.TransformerWeightsLayout{}, "f32")
+		packed, err := packLayerData(ext, 0, gkvcache.TransformerWeightsLayout{}, weightQuant{})
 		assert.EqualError(t, err, "disk gone")
 		assert.Nil(t, packed)
 	})
 	t.Run("offsets outside the buffer are skipped", func(t *testing.T) {
 		ext := (&extractorSpec{cfg: cfg, tensors: spec.tensors}).mock(t)
 		layout := gkvcache.TransformerWeightsLayout{TotalBytes: 16, InputRMSNormOffset: 0, WqOffset: 4096, WkOffset: -1}
-		packed, err := packLayerData(ext, 0, layout, "f32")
+		packed, err := packLayerData(ext, 0, layout, weightQuant{})
 		require.NoError(t, err)
 		assert.Len(t, packed, 16)
 	})

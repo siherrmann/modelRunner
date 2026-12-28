@@ -267,7 +267,7 @@ func (mr *ModelRunner) languageModel(ctx context.Context, id string) (*llm.Model
 func (mr *ModelRunner) memoryRunnerOptions(rank int, targets []string, minLayer int) llm.RunnerOptions {
 	return llm.RunnerOptions{
 		Platform: mr.o.Platform, GPULimitMB: mr.o.GPULimitMB, Verbose: mr.o.Verbose,
-		OffloadStorage: mr.o.Offload, QoS: mr.o.QoS, KVOffloadDisk: mr.o.KVOffloadDisk,
+		OffloadStorage: mr.o.Offload, QoS: mr.o.QoS, KVOffload: mr.o.KVOffload,
 		KVCacheSeqs: 1, ContextLength: memoryContextLength,
 		LoRARank: rank, LoRATargets: targets, LoRAMinLayer: minLayer,
 	}

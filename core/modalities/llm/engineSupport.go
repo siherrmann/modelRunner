@@ -12,6 +12,7 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/media/text"
+	"github.com/siherrmann/modelrunner/core/templates"
 )
 
 // Supporting pieces of the runner that are not the model itself: tokenizer
@@ -57,27 +58,24 @@ func LoadTokenizer(reader *gguf.Reader) (*text.BPETokenizer, error) {
 	if len(uVocab.BPEMerges) > 0 {
 		tok.InitMergesMap(uVocab.BPEMerges)
 	}
-	if pre, _ := reader.GetMetadataString("tokenizer.ggml.pre"); tok.SetPreTokenizer(pre) && pre == "inkling2" {
-		// Inkling 2: no BOS; generation ends on any end-of-generation id (<|end_message|>, ...)
-		tok.SetBOS(-1)
-		if ids, okIDs := reader.GetMetadataUint32Slice("tokenizer.ggml.eog_token_ids"); okIDs {
-			for _, id := range ids {
-				tok.AddStopID(int32(id))
+	pre, _ := reader.GetMetadataString("tokenizer.ggml.pre")
+	tok.SetPreTokenizer(pre)
+	arch, _ := reader.GetMetadataString("general.architecture")
+	if tmpl, ok := templates.DetectTemplate(arch, tok).(templates.ReplyTokenizer); ok {
+		for name, text := range tmpl.ReplyTokens() {
+			if id := tok.LookupToken(name); id >= 0 {
+				tok.SetTokenText(id, text)
 			}
-		}
-		if id := tok.LookupToken("<|end_message|>"); id >= 0 {
-			tok.AddStopID(id)
 		}
 	}
-	if arch, _ := reader.GetMetadataString("general.architecture"); strings.EqualFold(arch, "flint") {
-		// Recursive Flint: the chat template starts with a role tag (no BOS is prepended), and generation ends on any
-		// of the GGUF's end-of-generation ids, not just the single eos id.
-		tok.SetBOS(-1)
-		if ids, okIDs := reader.GetMetadataUint32Slice("tokenizer.ggml.eog_token_ids"); okIDs {
-			for _, id := range ids {
-				tok.AddStopID(int32(id))
-			}
+	// Generation ends on any of the end-of-generation ids of the file, not just the single eos id.
+	if ids, ok := reader.GetMetadataUint32Slice("tokenizer.ggml.eog_token_ids"); ok {
+		for _, id := range ids {
+			tok.AddStopID(int32(id))
 		}
+	}
+	if !reader.AddsBOS() {
+		tok.SetBOS(-1) // Encode prepends nothing, whatever id the metadata or the vocabulary scan named
 	}
 	return tok, nil
 }

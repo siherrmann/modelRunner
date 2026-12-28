@@ -20,9 +20,9 @@ func LlamaBatchedKVLayout(slots KVSlots, batch, numLayers, nKVHeads, headDim int
 	return kvlayout.Build(spec)
 }
 
-// TODO: add comment
-func BuildLlamaBatchedKernel(
-	b *gprogram.ProgramBuilder,
+// LlamaStack is the stack of the LLaMA family (LLaMA, Mistral, Qwen 2/3, SmolLM, Phi, Gemma 1/2): attention with RoPE, then a gated
+// MLP, each behind one input norm. pinned holds the pinned-row splits of streamed layers (nil = none).
+func LlamaStack(
 	mem gengine.ActivationMemoryPlan,
 	numLayers int,
 	hiddenDim, intermediateDim, nHeads, nKVHeads, headDim int,
@@ -33,50 +33,8 @@ func BuildLlamaBatchedKernel(
 	fallbackQuant gprogram.VMQuantType,
 	batchSize int,
 	kvSlots KVSlots,
-) *gprogram.ProgramBuilder {
-	layerFn := llamaLayerBuilder(mem, numLayers, hiddenDim, intermediateDim, nHeads, nKVHeads, headDim,
-		ropeTheta, layouts, residentLayers, layerLogicalOffsets, fallbackQuant, batchSize, kvSlots, nil)
-	for l := 0; l < layersToBuild(numLayers); l++ {
-		b = layerFn(b, l)
-	}
-	return b
-}
-
-// TODO: add comment
-func BuildLlamaLayered(
-	mem gengine.ActivationMemoryPlan,
-	numLayers int,
-	hiddenDim, intermediateDim, nHeads, nKVHeads, headDim int,
-	ropeTheta float32,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-	fallbackQuant gprogram.VMQuantType,
-	batchSize int,
-	kvSlots KVSlots,
-	// pinnedByLayer[l] (when present) routes streamed layer l's FFN decode GEMVs through the pinned-split path.
-	pinnedByLayer map[int]blocks.FFNPinnedSplit,
-) (gengine.LayeredPrograms, error) {
-	layerFn := llamaLayerBuilder(mem, numLayers, hiddenDim, intermediateDim, nHeads, nKVHeads, headDim,
-		ropeTheta, layouts, residentLayers, layerLogicalOffsets, fallbackQuant, batchSize, kvSlots, pinnedByLayer)
-	return BuildLayered(numLayers, nil, layerFn, nil)
-}
-
-// TODO: add comment
-func llamaLayerBuilder(
-	mem gengine.ActivationMemoryPlan,
-	numLayers int,
-	hiddenDim, intermediateDim, nHeads, nKVHeads, headDim int,
-	ropeTheta float32,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-	fallbackQuant gprogram.VMQuantType,
-	batchSize int,
-	kvSlots KVSlots,
-	// pinnedByLayer[l] (when present) routes streamed layer l's FFN decode GEMVs through the pinned-split path.
-	pinnedByLayer map[int]blocks.FFNPinnedSplit,
-) func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder {
+	pinned map[int]blocks.FFNPinnedSplit,
+) Stack {
 	if ropeTheta <= 0 {
 		ropeTheta = 10000.0
 	}
@@ -88,7 +46,7 @@ func llamaLayerBuilder(
 	}
 	kvl := LlamaBatchedKVLayout(kvSlots, 1, numLayers, nKVHeads, headDim, layoutsWindowFor(layouts))
 
-	return func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
+	return Stack{NumLayers: numLayers, Layer: func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
 		var layout gkvcache.TransformerWeightsLayout
 		if l < len(layouts) {
 			layout = layouts[l]
@@ -161,11 +119,9 @@ func llamaLayerBuilder(
 			KCacheOffset:    kvl.KOffset(refLayer),
 			VCacheOffset:    kvl.VOffset(refLayer),
 			BatchSize:       batchSize,
-		}
-		if ps, ok := pinnedByLayer[l]; ok {
-			cfg.FFNPinned = &ps
+			FFNPinned:       pinnedSplit(pinned, l),
 		}
 
 		return blocks.BuildTransformerLayer(b, mem, layout, layerBase, l, cfg)
-	}
+	}}
 }

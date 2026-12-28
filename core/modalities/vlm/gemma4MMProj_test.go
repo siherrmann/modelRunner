@@ -9,8 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/siherrmann/gpuer/backend"
-
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
 	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
@@ -150,16 +148,14 @@ func Test_gemma4VisionBlockRules(t *testing.T) {
 		encode := func(provider core.TensorFloat32Provider, spec *VisionEncoderSpec) []float32 {
 			t.Helper()
 			spec.MaxSoftTokens = 70
-			adapter, err := NewGemma4MultimodalAdapterWithSpec(env.G.Driver, env.G.Engine, env.Stream, provider, spec)
+			enc, err := NewGemma4VisionEncoder(env.G.Driver, env.G.Engine, env.Stream, provider, spec)
 			require.NoError(t, err)
-			defer adapter.Close()
-			ctx := backend.DriverContext{Driver: env.G.Driver, Stream: env.Stream}
-			res, err := adapter.EncodeVision(ctx, *img)
-			require.NoError(t, err)
-			dProj, err := adapter.ProjectToLLM(ctx, res.TokensPtr, res.NumTokens, "vision")
+			defer enc.Close()
+			patches, x, y, gridH, gridW := gemma4Patchify(img, enc.PatchSize, enc.MaxSoftTokens, enc.PoolingKernelSize)
+			dProj, n, err := enc.Forward(enc.gpuCtx(env.Stream), patches, x, y, gridH, gridW)
 			require.NoError(t, err)
 			defer env.G.Driver.Free(dProj)
-			return downloadF32(t, env.G.Driver, dProj, res.NumTokens*spec.LLMHiddenDim)
+			return downloadF32(t, env.G.Driver, dProj, n*spec.LLMHiddenDim)
 		}
 
 		pv := model.PresetGemma4E4B().Vision

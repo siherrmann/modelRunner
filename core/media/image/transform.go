@@ -47,11 +47,19 @@ func LoadImage(path string) (*ImageTensor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open image file %s: %w", path, err)
 	}
+	img, err := Decode(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode image file %s: %w", path, err)
+	}
+	return img, nil
+}
 
+// Decode is LoadImage for a file in memory.
+func Decode(data []byte) (*ImageTensor, error) {
 	if len(data) >= 2 && data[0] == 0xFF && data[1] == 0xD8 {
 		rgb, w, h, err := decodeJPEGExact(data)
 		if err != nil {
-			return nil, fmt.Errorf("failed to decode image file %s: %w", path, err)
+			return nil, err
 		}
 		tensor := NewImageTensor(3, h, w)
 		for i := 0; i < w*h; i++ {
@@ -64,7 +72,7 @@ func LoadImage(path string) (*ImageTensor, error) {
 
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode image file %s: %w", path, err)
+		return nil, err
 	}
 
 	bounds := img.Bounds()

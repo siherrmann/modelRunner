@@ -2,12 +2,12 @@ package llm
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -38,8 +38,8 @@ var coldFileCounter atomic.Uint64
 
 func nextColdFileID() uint64 { return coldFileCounter.Add(1) }
 
-// weightChunkSafetyBytesFor returns the largest byte offset this driver
-// allows binding into a single weight buffer -- gkvcache.
+// bufferLimitFor returns the largest byte offset this driver
+// allows binding into a single weight or KV buffer -- gkvcache.
 // WEIGHT_CHUNK_SAFETY_BYTES (the Apple Silicon/Metal buffer-offset
 // wraparound limit) for Metal, or a value no real model will ever reach
 // for any backend that binds kernel arguments as raw pointers instead
@@ -49,7 +49,7 @@ func nextColdFileID() uint64 { return coldFileCounter.Add(1) }
 // a model into more separate VRAM allocations than the hardware actually
 // requires measured real decode throughput loss on ROCm from those
 // allocations landing far apart in address space.
-func weightChunkSafetyBytesFor(driver backend.GPUDriver) int64 {
+func bufferLimitFor(driver backend.GPUDriver) int64 {
 	if t, ok := driver.(interface{ NeedsPointerArgICBKernels() bool }); ok && t.NeedsPointerArgICBKernels() {
 		return int64(1) << 60
 	}
@@ -81,7 +81,7 @@ func resolveKVBudgetBytes(explicit int64, gpuLimitMB int) int64 {
 // shrink the cache.
 //
 // The returned note is non-empty when the result differs from the request.
-func resolveKVQuantMode(kvQuant string, engine any) (mode, note string) {
+func resolveKVQuantMode(kvQuant string, headDim int, engine any) (mode, note string) {
 	want := canonicalKVQuantMode(strings.ToLower(strings.TrimSpace(kvQuant)))
 	switch want {
 	case "", "fp32", "f32", "none", "off":
@@ -91,6 +91,9 @@ func resolveKVQuantMode(kvQuant string, engine any) (mode, note string) {
 		return "", fmt.Sprintf("KV quantization %q is not implemented; using the fp32 KV cache (supported: q8_0, q4_0/q4_1, fp32)", kvQuant)
 	}
 
+	if headDim%32 != 0 {
+		return "", fmt.Sprintf("a %s KV cache stores blocks of 32 values, which the head dimension %d of this model is no multiple of; using the fp32 KV cache", want, headDim)
+	}
 	if !backend.SupportsKVQuant(engine, want) {
 		return "", fmt.Sprintf("this backend has no %s KV-cache kernels; using the fp32 KV cache (about %.1fx more VRAM per token)", want, 1/kvBytesPerFP32Byte(want))
 	}
@@ -114,51 +117,6 @@ func canonicalKVQuantMode(kvQuant string) string {
 	return kvQuant
 }
 
-// TODO: add comment
-func quantizeWholeTensorToQ4_K(packedQuant string, tInfo formats.TensorInfo) ([]byte, bool) {
-	n, ok := q4KRequantPlan(packedQuant, tInfo, tInfo.Data, true)
-	if !ok {
-		return nil, false
-	}
-	if len(tInfo.Dims) < 2 {
-		return nil, false
-	}
-	rowElems := int(tInfo.Dims[len(tInfo.Dims)-1])
-	if rowElems <= 0 || n%rowElems != 0 {
-		return nil, false
-	}
-	rows := n / rowElems
-	bytesPerElem := len(tInfo.Data) / n
-
-	rowsPerChunk := (1 << 20) / (rowElems * 4)
-	if rowsPerChunk < 1 {
-		rowsPerChunk = 1
-	}
-
-	out := make([]byte, formats.Q4_KBytesForElemCount(n))
-	f32 := make([]byte, rowsPerChunk*rowElems*4)
-	for r0 := 0; r0 < rows; r0 += rowsPerChunk {
-		r1 := r0 + rowsPerChunk
-		if r1 > rows {
-			r1 = rows
-		}
-		chunkElems := (r1 - r0) * rowElems
-
-		chunk := tInfo
-		chunk.Data = tInfo.Data[r0*rowElems*bytesPerElem : r1*rowElems*bytesPerElem]
-		chunk.Dims = []uint64{uint64(r1 - r0), uint64(rowElems)}
-		if err := formats.DequantizeTensor(chunk, f32[:chunkElems*4]); err != nil {
-			return nil, false
-		}
-		dstFrom := formats.Q4_KBytesForElemCount(r0 * rowElems)
-		dstTo := formats.Q4_KBytesForElemCount(r1 * rowElems)
-		if err := formats.QuantizeF32ToQ4_KBytes(f32[:chunkElems*4], out[dstFrom:dstTo]); err != nil {
-			return nil, false
-		}
-	}
-	return out, true
-}
-
 // pageCacheReleaser is whichever checkpoint reader is backing this load
 // -- GGUF or safetensors, single-file or sharded.
 //
@@ -172,49 +130,16 @@ type pageCacheReleaser interface {
 	ReleasePageCache() error
 }
 
-func resolveWeightQuant(detected, requested string, explicit bool) (string, error) {
-	canon := func(q string) string {
-		switch strings.ToLower(q) {
-		case "q4_k", "q4_k_m", "q4_k_s":
-			return "q4_k"
-		default:
-			return strings.ToLower(q)
-		}
-	}
-	want := canon(requested)
-	asksForNothing := want == "" || want == "none" || want == "f32" || want == "fp32"
-
-	if detected != "none" && detected != "" {
-		if explicit && !asksForNothing && want != canon(detected) {
-			return "", fmt.Errorf("weight quantization %q was requested but this checkpoint is already %s; "+
-				"re-quantizing between quantized formats is not supported (omit the option to load it as %s)",
-				requested, detected, detected)
-		}
-		return detected, nil
-	}
-
-	if asksForNothing {
-		return "none", nil
-	}
-	switch want {
-	case "q4_k":
-		return "q4_k", nil
-	default:
-		if explicit {
-			return "", fmt.Errorf("weight quantization %q is not implemented for an unquantized checkpoint; "+
-				"supported: q4_k (or omit the option to load the weights unquantized)", requested)
-		}
-		return "none", nil
-	}
-}
-
 // NewModelRunner loads the language model checkpoint at modelPath (a GGUF
 // file, a safetensors file or folder) with the options o.
 func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr error) {
 	platform, gpuLimitMB, verbose := o.Platform, o.GPULimitMB, o.Verbose
 	offloadStorage, pinnedRatio := o.OffloadStorage, o.PinnedRatio
-	weightQuant, kvQuant, qos := o.WeightQuant, o.KVQuant, o.QoS
-	weightQuantExplicit := weightQuant != ""
+	kvQuant, qos := o.KVQuant, o.QoS
+	quant, err := parseWeightQuant(o.WeightQuant)
+	if err != nil {
+		return nil, err
+	}
 	if kvQuant == "" {
 		kvQuant = "q8_0"
 	}
@@ -231,12 +156,6 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			_ = g.Close()
 		}
 	}()
-
-	stream, errS := g.Driver.CreateStream()
-	if errS != nil {
-		return nil, fmt.Errorf("failed to create stream: %w", errS)
-	}
-	driverCtx := backend.DriverContext{Driver: g.Driver, Stream: stream}
 
 	var reader *gguf.Reader
 	var mappedSource pageCacheReleaser
@@ -288,6 +207,9 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			mappedSource = pc
 		}
 
+		if o.DraftHeadPath == "auto" {
+			o.DraftHeadPath = "" // a draft head comes as a GGUF file and is joined to one
+		}
 		stEx := safetensors.NewSafetensorsExtractor(stProvider)
 		if err := stEx.ConfigErr(); err != nil {
 			if sourceCloser != nil {
@@ -324,20 +246,29 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse GGUF file: %w", err)
 		}
+		if o.DraftHeadPath == "auto" {
+			o.DraftHeadPath = draftHeadBeside(modelPath, r)
+		}
+		if o.DraftHeadPath != "" {
+			if err := r.JoinDraft(o.DraftHeadPath); err != nil {
+				r.Close()
+				return nil, err
+			}
+		}
 		tok, err = LoadTokenizer(r)
 		if err != nil {
 			r.Close()
 			return nil, fmt.Errorf("failed to initialize tokenizer: %w", err)
 		}
 		if gguf.IsQwen4Exp(r) {
-			// The ternary Qwen4 is read through its Hugging Face view and loads like that checkpoint; the view owns the
-			// fold of its dense weights, the experts' fold becomes the run-time rotation below.
-			q, qerr := gguf.OpenQwen4Exp(r, isDisk)
+			// Qwen4 is read through its Hugging Face view and loads like that checkpoint; the view owns the fold of the
+			// ternary file's dense weights, the fold of its experts becomes the run-time rotation below.
+			q, qerr := gguf.OpenQwen4Exp(r)
 			if qerr != nil {
 				r.Close()
 				return nil, qerr
 			}
-			extractor, mappedSource, sourceCloser = q, q, qwen4ExpCloser{q, r}
+			extractor, mappedSource, sourceCloser = q, q, r
 			expertFold = q.ExpertRotation()
 		} else {
 			reader = r
@@ -347,6 +278,12 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	}
 
 	cfg := extractor.GetModelConfig()
+	if o.DraftHeadPath != "" && cfg.DraftLayers == 0 {
+		if reader != nil {
+			reader.Close()
+		}
+		return nil, fmt.Errorf("draft head %s: there is no graph for the draft head of a %q model", o.DraftHeadPath, cfg.Architecture)
+	}
 
 	modelDir := modelPath
 	if !isDir(modelPath) {
@@ -365,12 +302,11 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 
 	if reader != nil {
 		if _, hasSSM := reader.GetMetadataUint32(cfg.Architecture + ".ssm.state_size"); hasSSM {
-			archLower := strings.ToLower(cfg.Architecture)
-			if !strings.Contains(archLower, "qwen35") && !strings.Contains(archLower, "qwen3.5") && !strings.Contains(archLower, "qwen3_5") {
+			if !familyOf(cfg, false).recurrent {
 				reader.Close()
 				return nil, fmt.Errorf(
 					"architecture %q is a hybrid state-space/linear-attention model (found %s.ssm.state_size in the GGUF metadata) -- "+
-						"not supported yet: only \"qwen35\" has a graph builder + GPU kernels for its Gated-DeltaNet recurrence; "+
+						"not supported yet: only \"qwen35\", \"qwen4exp\" and \"nemochonk\" have a graph builder + GPU kernels for its Gated-DeltaNet recurrence; "+
 						"this architecture's alternating SSM/attention layer shape has neither",
 					cfg.Architecture, cfg.Architecture,
 				)
@@ -380,16 +316,12 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 
 	_, _ = extractor.GetNonLayerWeights()
 
-	detectedQuant := detectWeightQuant(extractor.GetTensorInfo)
-	packedQuant, errWQ := resolveWeightQuant(detectedQuant, weightQuant, weightQuantExplicit)
-	if errWQ != nil {
-		if reader != nil {
-			reader.Close()
+	quantization := detectWeightQuant(extractor.GetTensorInfo)
+	if len(quant.types) > 0 {
+		quantization += " as " + quant.name
+		if verbose {
+			fmt.Fprintf(os.Stderr, "Weights larger than %s are converted to it\n", quant.name)
 		}
-		return nil, errWQ
-	}
-	if verbose && packedQuant != detectedQuant {
-		fmt.Fprintf(os.Stderr, "Quantizing weights to %s as they load (checkpoint is unquantized)\n", packedQuant)
 	}
 
 	tokenEmbdInfo, ok := extractor.GetTensorInfo("token_embd.weight")
@@ -409,30 +341,11 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	var tokenEmbdQuantType backend.QuantType = backend.QUANT_FP_32
 	var tokenEmbdF32 []byte
 
-	if q, ok := quantizeWholeTensorToQ4_K(packedQuant, tokenEmbdInfo); ok {
-		tokenEmbdInfo.Data = q
-		tokenEmbdInfo.Type = 12
-	}
-
-	switch tokenEmbdInfo.Type {
-	case 0:
-		tokenEmbdQuantType = backend.QUANT_FP_32
-	case 1:
-		tokenEmbdQuantType = backend.QUANT_FP_16
-	case 2:
-		tokenEmbdQuantType = backend.QUANT_Q_4_0
-	case 8:
-		tokenEmbdQuantType = backend.QUANT_Q_8_0
-	case 12:
-		tokenEmbdQuantType = backend.QUANT_Q_4_K
-	case 14:
-		tokenEmbdQuantType = backend.QUANT_Q_6_K
-	case 142:
-		tokenEmbdQuantType = backend.QUANT_PQ_2_0
-	case 30:
-		tokenEmbdQuantType = backend.QUANT_BF_16
-	default:
-		tokenEmbdQuantType = backend.QUANT_BF_16
+	if tokenEmbdInfo, tokenEmbdQuantType, err = keepTensor(extractor, quant, tokenEmbdInfo); err != nil {
+		if reader != nil {
+			reader.Close()
+		}
+		return nil, err
 	}
 	var tokenEmbdHost []byte
 
@@ -459,169 +372,36 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			lmHeadInfo.Type = tokenEmbdInfo.Type
 		}
 	}
-	if !hasOutputWeight && tokenEmbdPtr != nil && tiedHeadSharesEmbedding(lmHeadInfo, cfg) {
+	if !hasOutputWeight && tokenEmbdPtr != nil && len(lmHeadInfo.Data) > 0 {
 		// A tied head IS the token embedding table (same bytes, same quantization): it is uploaded once and the head reads the embedding buffer (the
 		// fallback below). A second upload cost one extra copy of the table (360 MB on Gemma-4-E4B, baseline/VramAudit-report.md).
 		lmHeadInfo.Data = nil
 	}
 
 	var lmHeadPtr backend.DevicePtr
-	var lmHeadQuantized bool
 	var lmHeadQuantType backend.QuantType
 
 	if len(lmHeadInfo.Data) > 0 {
-		if q, ok := quantizeWholeTensorToQ4_K(packedQuant, lmHeadInfo); ok {
-			lmHeadInfo.Data = q
-			lmHeadInfo.Type = 12
+		if lmHeadInfo, lmHeadQuantType, err = keepTensor(extractor, quant, lmHeadInfo); err == nil {
+			lmHeadPtr, err = g.Driver.Alloc(int64(len(lmHeadInfo.Data)))
 		}
-	}
-	switch lmHeadInfo.Type {
-	case 0:
-		if len(lmHeadInfo.Data) > 0 {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = false
-				} else {
-					g.Driver.Free(ptr)
-				}
-			}
+		if err == nil {
+			err = g.Driver.MemcpyH2D(lmHeadPtr, lmHeadInfo.Data)
 		}
-	case 2:
-		if len(lmHeadInfo.Data) > 0 {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_Q_4_0
-				} else {
-					g.Driver.Free(ptr)
-				}
+		if err != nil {
+			if lmHeadPtr != nil {
+				g.Driver.Free(lmHeadPtr)
 			}
-		}
-	case 8:
-		if len(lmHeadInfo.Data) > 0 {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_Q_8_0
-				} else {
-					g.Driver.Free(ptr)
-				}
+			if reader != nil {
+				reader.Close()
 			}
-		}
-	case 12:
-		if len(lmHeadInfo.Data) > 0 {
-			expectedQ4KSize := int(cfg.VocabularySize) * ((int(cfg.EmbeddingDim) + 255) / 256) * 144
-			expectedBF16Size := int(cfg.VocabularySize) * int(cfg.EmbeddingDim) * 2
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_Q_4_K
-					if len(lmHeadInfo.Data) == expectedBF16Size {
-						lmHeadQuantType = backend.QUANT_BF_16
-					} else if len(lmHeadInfo.Data) < expectedQ4KSize {
-						lmHeadQuantType = backend.QUANT_BF_16
-					}
-				} else {
-					g.Driver.Free(ptr)
-				}
-			}
-		}
-	case 13:
-		if len(lmHeadInfo.Data) > 0 {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_Q_5_K
-				} else {
-					g.Driver.Free(ptr)
-				}
-			}
-		}
-	case 14:
-		if len(lmHeadInfo.Data) > 0 {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_Q_6_K
-				} else {
-					g.Driver.Free(ptr)
-				}
-			}
-		}
-	case 3:
-		if len(lmHeadInfo.Data) > 0 && keepQ4_1Native(cfg) {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_Q_4_1
-				} else {
-					g.Driver.Free(ptr)
-				}
-			}
-		}
-	case 142:
-		if len(lmHeadInfo.Data) > 0 {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_PQ_2_0
-				} else {
-					g.Driver.Free(ptr)
-				}
-			}
-		}
-	case 1, 30:
-		if len(lmHeadInfo.Data) > 0 {
-			if ptr, errAlloc := g.Driver.Alloc(int64(len(lmHeadInfo.Data))); errAlloc == nil {
-				if errMem := g.Driver.MemcpyH2D(ptr, lmHeadInfo.Data); errMem == nil {
-					lmHeadPtr = ptr
-					lmHeadQuantized = true
-					lmHeadQuantType = backend.QUANT_BF_16
-					if lmHeadInfo.Type == 1 {
-						lmHeadQuantType = backend.QUANT_FP_16
-					}
-				} else {
-					g.Driver.Free(ptr)
-				}
-			}
-		}
-	default:
-		if len(lmHeadInfo.Data) > 0 && len(lmHeadInfo.Dims) >= 2 {
-			numElements := int(lmHeadInfo.Dims[0] * lmHeadInfo.Dims[1])
-			dInRaw, errAllocIn := g.Driver.Alloc(int64(len(lmHeadInfo.Data)))
-			if errAllocIn == nil {
-				defer g.Driver.Free(dInRaw)
-				if errMem := g.Driver.MemcpyH2D(dInRaw, lmHeadInfo.Data); errMem == nil {
-					dOutF32, errAllocOut := g.Driver.Alloc(int64(numElements * 4))
-					if errAllocOut == nil {
-						qEnum := backend.QUANT_BF_16
-						if lmHeadInfo.Type == 1 {
-							qEnum = backend.QUANT_FP_16
-						}
-						dq := backend.NewRec(g.Engine, driverCtx)
-						dq.Call("Dequantize", dq.Ext(dInRaw), dq.Ext(dOutF32), numElements, qEnum)
-						_ = dq.RunOnce(nil)
-						lmHeadPtr = dOutF32
-						lmHeadQuantized = false
-					}
-				}
-			}
+			return nil, fmt.Errorf("output layer: %w", err)
 		}
 	}
 	if lmHeadPtr == nil && tokenEmbdPtr != nil {
 		lmHeadPtr = tokenEmbdPtr
-		lmHeadQuantized = (tokenEmbdQuantType != backend.QUANT_FP_32)
 		lmHeadQuantType = tokenEmbdQuantType
 	}
-	_ = lmHeadQuantized
 	if lmHeadPtr == nil {
 		if reader != nil {
 			reader.Close()
@@ -661,7 +441,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		"model.norm.weight",
 		"language_model.norm.weight",
 	})
-	if ok {
+	if ok && !familyOf(cfg, false).normed {
 		normF32 := make([]byte, cfg.EmbeddingDim*4)
 		if normInfo.Type == 0 && len(normInfo.Data) >= len(normF32) {
 			copy(normF32, normInfo.Data)
@@ -708,7 +488,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		maxKVHeadCount,
 		maxHeadDim,
 		maxIntermediateDim,
-		packedQuant,
+		quantization,
 	)
 
 	maxSeqLen := 2048
@@ -761,7 +541,6 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		layerKVHeads[l] = kvHeads
 	}
 
-	quantization := packedQuant
 	pleDim := 0
 	var defaultEmbScale float32 = 1.0
 	normType := ""
@@ -814,6 +593,26 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			}
 		}
 	}()
+	// Where the KV cache lives and how much it takes there: everything below is sized next to it.
+	kvMem, err := newKVMemory(o.KVOffload, g.Driver)
+	if err != nil {
+		return nil, err
+	}
+	kvBudget := kvBudgetFor(o.KVOffload, g.Driver, o.KVBudgetBytes, gpuLimitMB, o.ContextLength)
+	kvQuantMode, kvQuantNote := resolveKVQuantMode(kvQuant, int(cfg.HeadDim), g.Engine)
+	if kvQuantNote != "" {
+		fmt.Fprintln(os.Stderr, "[KV] "+kvQuantNote)
+	}
+	kvBytes := estimateKVPoolBytesBatch(familyOf(cfg, hasPerLayerEmbeddings(extractor, cfg)), cfg, o.ContextLength, kvBudget, kvQuantMode, o.KVCacheSeqs)
+	var kvDeviceBytes, kvPinnedBytes int64
+	switch o.KVOffload {
+	case core.KV_OFFLOAD_NONE:
+		kvDeviceBytes = kvBytes
+	case core.KV_OFFLOAD_RAM:
+		kvPinnedBytes = kvBytes
+	}
+
+	streamed := &streamedLayers{driver: g.Driver, left: pinnableHostBytes(g.Driver) - kvPinnedBytes}
 	var coldStore *gkvcache.ColdStore
 	allLayersResident := false
 	var pinnedStore *gkvcache.PinnedRows
@@ -825,8 +624,8 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	if cfg.BlockCount > 0 {
 		layouts = make([]gkvcache.TransformerWeightsLayout, cfg.BlockCount)
 		for i := range layouts {
-			lay, errLay := computeLayerLayout(extractor, i, cfg, packedQuant)
-			if errLay != nil && (cfg.Inkling != nil || cfg.Qwen4 != nil) {
+			lay, errLay := computeLayerLayout(extractor, i, cfg, quant)
+			if errLay != nil && (cfg.Inkling != nil || cfg.Qwen4 != nil || cfg.NemoChonk != nil) {
 				if reader != nil {
 					reader.Close()
 				}
@@ -840,7 +639,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		}
 		if o.LoRARank > 0 {
 			var perr error
-			loraPoolFloats, loraMaxOut, perr = planLoRA(extractor, layouts, o.LoRARank, o.LoRATargets, o.LoRAMinLayer)
+			loraPoolFloats, loraMaxOut, perr = planLoRA(extractor, cfg, layouts, o.LoRARank, o.LoRATargets, o.LoRAMinLayer)
 			if perr != nil {
 				return nil, perr
 			}
@@ -876,27 +675,33 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 				limitBytes = minimal
 			}
 		}
+		if pinnedRatio > 0 && !slices.ContainsFunc(layouts, func(lay gkvcache.TransformerWeightsLayout) bool { return !lay.IsMoE }) {
+			fmt.Fprintln(os.Stderr, "[pinned-ratio] has no effect: pinned rows belong to dense feed-forward layers and every layer of this model routes to experts, which have their own VRAM cache")
+			pinnedRatio = 0
+		}
 		// No explicit limit (GPULimitMB) and a device that reports its memory: the VRAM rule decides (vrambudget.go). A model that fits stays fully resident; one that does not
 		// streams its tail from host memory, and the pinned rows of the cold layers are off (they would take the VRAM the resident layers need).
 		planHot := float32(pinnedRatio)
 		if k := o.MaxResidentLayers; k > 0 && k < len(perLayerBytes) && !o.MinimalFloor {
 			// An explicit cap: the first k layers are resident, the rest streams, and promotion never goes beyond (ModelRunner.promoteCeiling).
-			var prefix, maxLayer int64
+			var prefix, cold, maxLayer int64
 			for i, b := range perLayerBytes {
 				if i < k {
 					prefix += b
+				} else {
+					cold += b
 				}
 				maxLayer = max(maxLayer, b)
 			}
-			limitBytes, planHot, promoteCeiling = prefix+2*maxLayer+1<<20, 0, k
+			// PlanResidence then makes exactly this split, with the pinned rows of the streamed layers next to it.
+			limitBytes, promoteCeiling = prefix+2*maxLayer+int64(float32(cold)*planHot)+1<<20, k
 		}
 		if gpuLimitMB <= 0 && !o.MinimalFloor && promoteCeiling == 0 {
 			if mi, ok := g.Driver.(backend.MemoryInfoer); ok {
 				if free, total := mi.FreeMemory(); free > 0 {
-					kvMode, _ := resolveKVQuantMode(kvQuant, g.Engine)
 					vp, vperr := PlanVRAM(VRAMInput{
 						FreeBytes: free, TotalBytes: total, SafetyBytes: int64(o.VRAMSafetyMB) << 20, Small: o.SmallModels, LayerBytes: perLayerBytes,
-						FixedBytes: estimateKVPoolBytes(cfg, o.ContextLength, resolveKVBudgetBytes(o.KVBudgetBytes, 0), kvMode, o.KVOffloadDisk) + VRAMScratchBytes,
+						FixedBytes: kvDeviceBytes + VRAMScratchBytes,
 						HostBytes:  PhysicalMemoryBytes(),
 					})
 					if vperr != nil {
@@ -907,7 +712,10 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 					}
 					if vp.Streaming() {
 						limitBytes = vp.ResidentLayerBytes + 2*vp.SlotBytes + 1<<20 // PlanResidence then makes exactly this split
-						planHot = 0
+						if planHot > 0 {
+							fmt.Fprintln(os.Stderr, "[pinned-ratio] has no effect: the whole layers that fit take all the free VRAM; set a GPU limit or a number of resident layers to trade some of them for pinned rows")
+							planHot = 0
+						}
 						promoteCeiling = vp.NumResident // the rule decided how many layers fit: the background promotion must not undo it
 					}
 				}
@@ -946,7 +754,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			// floor, not partway through its own chunk) is stored on the
 			// ModelRunner for promote.go's PromoteLayer/EvictLayer to
 			// grow/shrink from.
-			chunkOfLayer, offsetInChunk, logicalOffset, chunkSizes, chunkLogicalBase, floorChunks := stitchFloorAndBeyondChunks(perLayerBytes, rplan.NumResident, weightChunkSafetyBytesFor(g.Driver), beyondFloorChunkBytes(o.Arena != nil, weightChunkSafetyBytesFor(g.Driver)))
+			chunkOfLayer, offsetInChunk, logicalOffset, chunkSizes, chunkLogicalBase, floorChunks := stitchFloorAndBeyondChunks(perLayerBytes, rplan.NumResident, bufferLimitFor(g.Driver), beyondFloorChunkBytes(o.Arena != nil, bufferLimitFor(g.Driver)))
 
 			chunkBufs := make([]backend.DevicePtr, len(chunkSizes))
 			layerLogicalOffset = make([]uint64, cfg.BlockCount)
@@ -967,7 +775,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 						continue
 					}
 					c := chunkOfLayer[i]
-					pData, perr := packLayerData(extractor, i, layouts[i], quantization)
+					pData, perr := packLayerData(extractor, i, layouts[i], quant)
 					if perr != nil || len(pData) == 0 {
 						continue
 					}
@@ -989,9 +797,9 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			}
 			for i := rplan.NumResident; i < int(cfg.BlockCount); i++ {
 				if offloadStorage != core.OFFLOAD_DISK {
-					pData, err := packLayerData(extractor, i, layouts[i], quantization)
+					pData, err := packLayerData(extractor, i, layouts[i], quant)
 					if err == nil && len(pData) > 0 {
-						packedLayers[i] = pData
+						packedLayers[i] = streamed.keep(pData)
 					}
 				}
 			}
@@ -1002,9 +810,6 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			floorChunkCountPlan = floorChunks
 		}
 
-		if rplan.Streaming(int(cfg.BlockCount)) && rplan.PinnedRatio > 0 && cfg.RoutedExperts > 0 {
-			return nil, fmt.Errorf("weight residence: pinned rows keep the leading rows of a dense FFN on the device, and this model routes its FFN through %d experts; load it without a pinned ratio", cfg.RoutedExperts)
-		}
 		if rplan.Streaming(int(cfg.BlockCount)) && rplan.PinnedRatio > 0 {
 			// The planner bounded the pinned rows to what the VRAM limit leaves
 			// (rplan.PinnedBytes). Sizing them from PinnedRatio alone ignored that
@@ -1017,6 +822,9 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 				var want int64
 				for l := rplan.NumResident; l < int(cfg.BlockCount); l++ {
 					lay := layouts[l]
+					if lay.IsMoE {
+						continue
+					}
 					inter := lay.IntermediateDim
 					if inter <= 0 {
 						inter = int(cfg.IntermediateDim)
@@ -1040,7 +848,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 			diskCold := offloadStorage == core.OFFLOAD_DISK
 			for l := rplan.NumResident; l < int(cfg.BlockCount); l++ {
 				blob := packedLayers[l]
-				if !diskCold && len(blob) == 0 {
+				if layouts[l].IsMoE || !diskCold && len(blob) == 0 {
 					continue
 				}
 				lay := layouts[l]
@@ -1066,13 +874,16 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 							return nil
 						}
 						return func() ([]byte, error) {
-							return packLayerData(extractor, layer, layouts[layer], quantization)
+							return packLayerData(extractor, layer, layouts[layer], quant)
 						}
 					}(l),
 					Gate: gkvcache.PinnedMatSpec{SrcOff: lay.WgateOffset, RowBytes: gkvcache.QuantRowBytes(hd, gq), Rows: gRows},
 					Up:   gkvcache.PinnedMatSpec{SrcOff: lay.WupOffset, RowBytes: gkvcache.QuantRowBytes(hd, uq), Rows: uRows},
 					Down: gkvcache.PinnedMatSpec{SrcOff: lay.WdownOffset, RowBytes: gkvcache.QuantRowBytes(inter, dq), Rows: dRows},
 				})
+			}
+			if len(specs) == 0 {
+				fmt.Fprintln(os.Stderr, "[pinned-ratio] has no effect: every streamed layer routes to experts, which have their own VRAM cache")
 			}
 			hs, hsErr := gkvcache.NewPinnedRows(g.Driver, specs)
 			if hsErr != nil {
@@ -1105,7 +916,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 				cs, csErr = gkvcache.NewColdStoreLazyPersistent(g.Driver, len(packedLayers), rplan.NumResident, coldFile, persistKey,
 					func(layer int) int64 { return layouts[layer].TotalBytes },
 					func(layer int) ([]byte, error) {
-						return packLayerData(extractor, layer, layouts[layer], quantization)
+						return packLayerData(extractor, layer, layouts[layer], quant)
 					})
 			} else {
 				cs, csErr = gkvcache.NewColdStore(g.Driver, packedLayers, rplan.NumResident, coldFile)
@@ -1170,7 +981,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 	dLogits, _ := g.Driver.Alloc(int64(vocabSize * 4))
 
 	var pleEmbedder *PerLayerEmbedder
-	if _, okPLE := extractor.GetTensorInfo("per_layer_token_embd.weight"); okPLE {
+	if hasPerLayerEmbeddings(extractor, cfg) {
 		plDim := int(cfg.EmbeddingLengthPerLayerInput)
 		if plDim <= 0 {
 			plDim = 256
@@ -1198,21 +1009,15 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 
 	vmRunner := gengine.NewVMRunner(g.Driver, g.Engine)
 	if residencePlan.Streaming(int(cfg.BlockCount)) {
-		vmRunner.SetGraphCacheLimit(int(cfg.BlockCount)*2 + 16)
-	}
-	kvQuantMode, kvQuantNote := resolveKVQuantMode(kvQuant, g.Engine)
-	if kvQuantNote != "" {
-		fmt.Fprintln(os.Stderr, "[KV] "+kvQuantNote)
+		vmRunner.SetGraphCacheLimit(len(cfg.Visits())*2 + 16)
 	}
 	hadamard, herr := loadHadamardRuntime(reader, g.Driver, int(cfg.EmbeddingDim))
-	if herr == nil && hadamard != nil {
-		if a := strings.ToLower(cfg.Architecture); !strings.Contains(a, "qwen35") && !strings.Contains(a, "qwen3.5") && !strings.Contains(a, "qwen3_5") {
-			hadamard.close(g.Driver)
-			herr = fmt.Errorf("hadamard: Hadamard-folded checkpoints are only wired for the qwen35 graph (architecture %q)", cfg.Architecture)
-		}
-	}
 	if herr == nil && expertFold != nil {
 		hadamard, herr = newHadamardRuntime(expertFold, g.Driver)
+	}
+	if herr == nil && hadamard != nil && !familyOf(cfg, pleEmbedder != nil).rotations {
+		hadamard.close(g.Driver)
+		herr = fmt.Errorf("hadamard: this architecture's graph cannot run Hadamard-folded checkpoints (%q)", cfg.Architecture)
 	}
 	if herr != nil {
 		if reader != nil {
@@ -1237,18 +1042,24 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 				return nil, fmt.Errorf("layer %d: the MoE router weight must be F32 (got quant %v); quantised routers are not supported", li, lay.RouterQuant)
 			}
 		}
-		experts, eerr = newExpertStore(g.Driver, extractor, cfg, verbose, func() {
+		var promoted int64 // dense layers that will move into VRAM after the load
+		if promoteCeiling == 0 {
+			for _, lay := range layouts[residencePlan.NumResident:] {
+				promoted += lay.TotalBytes
+			}
+		}
+		mem := expertBudget(g.Driver, o.Experts, gpuLimitMB, residencePlan.ResidentBytes, kvDeviceBytes+promoted, pinnableHostBytes(g.Driver)-kvPinnedBytes)
+		experts, eerr = newExpertStore(g.Driver, extractor, cfg, expertLoad{Options: o.Experts, Quant: quant, Memory: mem, Checkpoint: modelPath, Verbose: verbose, Release: func() {
 			if mappedSource != nil {
 				_ = mappedSource.ReleasePageCache()
 			}
-		})
+		}})
 		if eerr != nil {
 			if reader != nil {
 				reader.Close()
 			}
 			return nil, eerr
 		}
-		experts.autoCache(verbose, gpuLimitMB)
 	}
 	var qwen4Tables []*qwen4PLETable
 	if cfg.Qwen4 != nil {
@@ -1278,7 +1089,6 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		tokenEmbdHost:      tokenEmbdHost,
 		tokenEmbdQuantType: tokenEmbdQuantType,
 		lmHeadPtr:          lmHeadPtr,
-		lmHeadQuantized:    lmHeadQuantized,
 		lmHeadQuantType:    lmHeadQuantType,
 		finalNormPtr:       finalNormPtr,
 		pleEmbedder:        pleEmbedder,
@@ -1295,6 +1105,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		vmRunner:           vmRunner,
 
 		packedLayers:      packedLayers,
+		streamed:          streamed,
 		residencePlan:     residencePlan,
 		minResidentLayers: minResidentLayers,
 		promoteCeiling:    promoteCeiling,
@@ -1312,20 +1123,16 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 		dLogits:           dLogits,
 		Platform:          platform,
 		EmbeddingScale:    defaultEmbScale,
+		DraftHead:         true,
 		Verbose:           verbose,
 
 		RequestedContextLength: o.ContextLength,
-		KVBudgetBytes: func() int64 {
-			if o.KVOffloadDisk {
-				return FlashKVBudget(g.Driver, os.TempDir())
-			}
-			return resolveKVBudgetBytes(o.KVBudgetBytes, gpuLimitMB)
-		}(),
-		KVOffloadDisk: o.KVOffloadDisk,
-		kvCacheSeqs:   o.KVCacheSeqs,
-		prefixKV:      prefixCache{parked: o.ParkedKV},
+		KVBudgetBytes:          kvBudget,
+		KVOffload:              o.KVOffload,
+		kvCacheSeqs:            o.KVCacheSeqs,
+		prefixKV:               prefixCache{parked: o.ParkedKV},
 	}
-	mr.initPools()
+	mr.initPools(kvMem)
 	mr.initChunkStore(modelPath, o)
 
 	if allLayersResident && coldStore == nil && pinnedStore == nil && mappedSource != nil {
@@ -1363,7 +1170,7 @@ func NewModelRunner(modelPath string, o RunnerOptions) (_ *ModelRunner, retErr e
 // blk.0.attn_q.weight: hybrid architectures (qwen35's Gated-DeltaNet layers)
 // have no attn_q in their first block, so that single probe missed them, and a
 // natively quantized checkpoint (Ternary Bonsai's PQ2_0) was then treated as
-// unquantized and offered for re-quantization.
+// unquantized.
 func detectWeightQuant(getInfo func(name string) (formats.TensorInfo, bool)) string {
 	byType := map[uint32]string{2: "q4_0", 8: "q8_0", 12: "q4_k", 14: "q6_k", 142: "pq2_0"}
 	for layer := 0; layer < 8; layer++ {
@@ -1381,28 +1188,4 @@ func detectWeightQuant(getInfo func(name string) (formats.TensorInfo, bool)) str
 		}
 	}
 	return "none"
-}
-
-// tiedHeadSharesEmbedding reports that the output head of a model without an output.weight tensor can read the token embedding buffer as it is: the tensor is stored in a
-// quantization whose head kernel type is the one of the embedding lookup (Q4_0, Q8_0, Q4_K of the exact size, Q6_K, PQ2_0, F16, BF16). Anything else keeps its own upload
-// (F32, Q4_1, a head that is converted on load).
-func tiedHeadSharesEmbedding(info formats.TensorInfo, cfg formats.ModelConfig) bool {
-	switch info.Type {
-	case 2, 8, 14, 142, 1, 30:
-		return len(info.Data) > 0
-	case 12:
-		return len(info.Data) == int(cfg.VocabularySize)*((int(cfg.EmbeddingDim)+255)/256)*144
-	}
-	return false
-}
-
-// qwen4ExpCloser closes the ternary Qwen4 view and then the file it was opened on.
-type qwen4ExpCloser struct {
-	view *gguf.Qwen4Exp
-	file *gguf.Reader
-}
-
-// Close implements io.Closer.
-func (c qwen4ExpCloser) Close() error {
-	return errors.Join(c.view.Close(), c.file.Close())
 }

@@ -189,3 +189,49 @@ func TestLoadQwen25VLVisionConfigFromHF(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
+
+func TestReadMRoPESectionsFromHFConfig(t *testing.T) {
+	t.Run("valid config returns the first two sections", func(t *testing.T) {
+		dir := t.TempDir()
+		writeConfigJSON(t, dir, `{"rope_scaling": {"mrope_section": [16, 24, 24]}}`)
+		got, err := readMRoPESectionsFromHFConfig(dir)
+		require.NoError(t, err)
+		assert.Equal(t, [2]int{16, 24}, got)
+	})
+	t.Run("exactly two sections is accepted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeConfigJSON(t, dir, `{"rope_scaling": {"mrope_section": [8, 12]}}`)
+		got, err := readMRoPESectionsFromHFConfig(dir)
+		require.NoError(t, err)
+		assert.Equal(t, [2]int{8, 12}, got)
+	})
+	t.Run("missing file", func(t *testing.T) {
+		_, err := readMRoPESectionsFromHFConfig(filepath.Join(t.TempDir(), "nonexistent"))
+		assert.Error(t, err)
+	})
+	t.Run("malformed json", func(t *testing.T) {
+		dir := t.TempDir()
+		writeConfigJSON(t, dir, `{ not json `)
+		_, err := readMRoPESectionsFromHFConfig(dir)
+		assert.Error(t, err)
+	})
+	t.Run("in the text part, as Qwen 4 has it", func(t *testing.T) {
+		dir := t.TempDir()
+		writeConfigJSON(t, dir, `{"text_config": {"rope_parameters": {"mrope_section": [24, 20, 20]}}}`)
+		got, err := readMRoPESectionsFromHFConfig(dir)
+		require.NoError(t, err)
+		assert.Equal(t, [2]int{24, 20}, got)
+	})
+	t.Run("missing rope scaling", func(t *testing.T) {
+		dir := t.TempDir()
+		writeConfigJSON(t, dir, `{"hidden_size": 1280}`)
+		_, err := readMRoPESectionsFromHFConfig(dir)
+		assert.Error(t, err)
+	})
+	t.Run("fewer than two sections", func(t *testing.T) {
+		dir := t.TempDir()
+		writeConfigJSON(t, dir, `{"rope_scaling": {"mrope_section": [16]}}`)
+		_, err := readMRoPESectionsFromHFConfig(dir)
+		assert.Error(t, err)
+	})
+}

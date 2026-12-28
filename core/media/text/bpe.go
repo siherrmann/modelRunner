@@ -140,9 +140,9 @@ type BPETokenizer struct {
 	eosID               int32
 	stopIDs             map[int32]bool
 	mergeRanks          map[string]int
-	splitRegexp         *regexp.Regexp
-	splitFunc           func(string) []string // replaces splitRegexp when set (pre-tokenizers Go's regexp cannot express)
-	ignoreMerges        bool                  // a pre-token that is itself a vocabulary entry is one token (no merges)
+	splitRegexp         *regexp.Regexp   // how splitWords cuts the text of a byte-level model
+	ignoreMerges        bool             // a pre-token that is itself a vocabulary entry is one token (no merges)
+	texts               map[int32]string // see SetTokenText
 	AddBosToken         bool
 	AddEosToken         bool
 }
@@ -232,7 +232,7 @@ func (t *BPETokenizer) InitFromGGUF(vocab []string, scores []float32, specialTok
 	}
 
 	if t.hasRawByteTokens && !t.isSentencePiece {
-		t.splitRegexp = regexp.MustCompile(`(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+`)
+		t.splitRegexp = splitLlama3
 	}
 
 	fallbackCount := 0
@@ -296,23 +296,34 @@ func (t *BPETokenizer) InitFromGGUF(vocab []string, scores []float32, specialTok
 	return nil
 }
 
-// qwen35Split is the Qwen3.5 pre-tokenizer regex (single digits, combining marks kept with their letters). Like the
-// default split it ends in \s+ instead of \s+(?!\S)|\s+, which Go's regexp cannot express.
-var qwen35Split = regexp.MustCompile(`(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+`)
-
 // SetPreTokenizer selects the pre-tokenizer of a GGUF tokenizer.ggml.pre value that needs more than the default
-// split; it reports whether pre was recognised. "inkling2" is the GPT-4o split with ignore_merges (and no BOS, which
-// the caller sets); "qwen4" is the Qwen3.5 split with ignore_merges (the tiktoken encoding of Qwen4).
+// split, the one of Llama 3; it reports whether pre was recognised. "gpt-4o" and "inkling2" are the GPT-4o split,
+// "qwen4" is the Qwen3.5 split and "tekken-num3" Mistral's; all of them ignore merges for a piece that is itself in
+// the vocabulary. A SentencePiece model has no pre-tokenizer.
 func (t *BPETokenizer) SetPreTokenizer(pre string) bool {
-	switch pre {
-	case "inkling2":
-		t.splitFunc, t.ignoreMerges = splitGPT4o, true
-		return true
-	case "qwen4":
-		t.splitFunc, t.splitRegexp, t.ignoreMerges = nil, qwen35Split, true
-		return true
+	if t.isSentencePiece {
+		return false
 	}
-	return false
+	switch pre {
+	case "gpt-4o", "inkling2":
+		t.splitRegexp = splitO200k
+	case "qwen4":
+		t.splitRegexp = splitQwen35
+	case "tekken-num3":
+		t.splitRegexp = splitTekken
+	default:
+		return false
+	}
+	t.ignoreMerges = true
+	return true
+}
+
+// SetTokenText makes Decode write text for a token instead of its vocabulary entry.
+func (t *BPETokenizer) SetTokenText(id int32, text string) {
+	if t.texts == nil {
+		t.texts = map[int32]string{}
+	}
+	t.texts[id] = text
 }
 
 // TODO: add comment
@@ -458,14 +469,8 @@ func (t *BPETokenizer) Encode(text string, addBos, parseSpecial bool) ([]int32, 
 				addPrefix = false
 			}
 
-			if t.splitFunc != nil || t.splitRegexp != nil {
-				var subChunks []string
-				if t.splitFunc != nil {
-					subChunks = t.splitFunc(seg.text)
-				} else {
-					subChunks = t.splitRegexp.FindAllString(seg.text, -1)
-				}
-				for subIdx, sub := range subChunks {
+			if t.splitRegexp != nil {
+				for subIdx, sub := range splitWords(t.splitRegexp, seg.text) {
 					chunkTokens := t.encodeChunkWithPrefix(sub, addPrefix && subIdx == 0)
 					finalTokens = append(finalTokens, chunkTokens...)
 				}
@@ -660,6 +665,10 @@ func (t *BPETokenizer) Decode(tokens []int32) (string, error) {
 			continue
 		}
 
+		if own, ok := t.texts[tokenID]; ok {
+			outBytes = append(outBytes, own...)
+			continue
+		}
 		tokenStr := t.vocab[tokenID]
 		if tokenStr == "<s>" || tokenStr == "</s>" || tokenStr == "<pad>" || tokenStr == "<|end_of_text|>" || tokenStr == "<|eot_id|>" || tokenStr == "<|im_end|>" || tokenStr == "<end_of_utterance>" || tokenStr == "<|im_start|>" || tokenStr == "<bos>" || tokenStr == "<eos>" || tokenStr == "<turn|>" || tokenStr == "<|turn>" || tokenStr == "<start_of_turn>" || tokenStr == "<end_of_turn>" {
 			continue

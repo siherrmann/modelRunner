@@ -16,7 +16,7 @@ func q4eLoad(v ...float32) func() ([]float32, error) {
 	return func() ([]float32, error) { return append([]float32(nil), v...), nil }
 }
 
-// q4eView is a view over a first file of the given tensors and metadata, without the n-gram file.
+// q4eView is a view over a first file of the given tensors and metadata.
 func q4eView(t *testing.T, meta map[string]any, tensors ...syntheticTensor) *Qwen4Exp {
 	t.Helper()
 	if meta == nil {
@@ -36,19 +36,11 @@ func TestIsQwen4Exp(t *testing.T) {
 
 func TestOpenQwen4Exp(t *testing.T) {
 	t.Run("refuses another architecture", func(t *testing.T) {
-		_, err := OpenQwen4Exp(parseSynthetic(t, map[string]any{"general.architecture": "llama"}, nil), false)
+		_, err := OpenQwen4Exp(parseSynthetic(t, map[string]any{"general.architecture": "llama"}, nil))
 		assert.ErrorContains(t, err, "not the qwen4exp architecture")
 	})
-	t.Run("refuses a file that is not the first of a split", func(t *testing.T) {
-		_, err := OpenQwen4Exp(parseSynthetic(t, map[string]any{"general.architecture": "qwen4exp"}, nil), false)
-		assert.ErrorContains(t, err, "two-file split")
-	})
-}
-
-func TestNewQwen4Exp(t *testing.T) {
 	t.Run("refuses metadata without the model shape", func(t *testing.T) {
-		r := parseSynthetic(t, map[string]any{"general.architecture": "qwen4exp"}, nil)
-		_, err := newQwen4Exp(r, r)
+		_, err := OpenQwen4Exp(parseSynthetic(t, map[string]any{"general.architecture": "qwen4exp"}, nil))
 		assert.ErrorContains(t, err, "metadata")
 	})
 }
@@ -85,6 +77,19 @@ func TestQwen4ExpConfig(t *testing.T) {
 		m["qwen4exp.ple.layers"] = []uint32{2}
 		_, err := qwen4ExpConfig(parseSynthetic(t, m, nil))
 		assert.ErrorContains(t, err, "outside")
+	})
+	t.Run("takes a compression ratio only once", func(t *testing.T) {
+		m := meta()
+		m["qwen4exp.attention.compress_ratios"] = []uint32{4, 8}
+		_, err := qwen4ExpConfig(parseSynthetic(t, m, nil))
+		assert.ErrorContains(t, err, "another layer by 4")
+	})
+	t.Run("refuses an indexer without a compression ratio", func(t *testing.T) {
+		m := meta()
+		m["qwen4exp.attention.compress_ratios"] = []uint32{0, 0}
+		m["qwen4exp.attention.indexer.head_count"] = uint32(2)
+		_, err := qwen4ExpConfig(parseSynthetic(t, m, nil))
+		assert.ErrorContains(t, err, "no compression ratio")
 	})
 	t.Run("refuses value heads that do not group", func(t *testing.T) {
 		m := meta()
@@ -158,6 +163,41 @@ func TestQwen4Exp_need(t *testing.T) {
 		q.rot = &formats.Hadamard{Folded: map[string]bool{"a": true}, Blocks: map[string]int{"a": 4}, Signs: map[int][]float32{}}
 		t.Cleanup(func() { q.rot = nil })
 		assert.ErrorContains(t, q.need("a", 0, 8), "sign vector")
+	})
+}
+
+func TestQwen4Exp_stored(t *testing.T) {
+	q := q4eView(t, nil, syntheticTensor{Name: "a", Dims: []uint64{2, 1}, Type: 0, Data: f32Bytes(3, 1)})
+	t.Run("keeps the type and the bytes", func(t *testing.T) {
+		ti, err := q.stored("a")()
+		require.NoError(t, err)
+		assert.Equal(t, uint32(0), ti.Type)
+		assert.Equal(t, f32Bytes(3, 1), ti.Data)
+	})
+	t.Run("refuses a folded tensor, which nobody would turn back", func(t *testing.T) {
+		q.rot = &formats.Hadamard{Folded: map[string]bool{"a": true}}
+		t.Cleanup(func() { q.rot = nil })
+		_, err := q.stored("a")()
+		assert.ErrorContains(t, err, "folded")
+	})
+}
+
+func TestQwen4Exp_Reader(t *testing.T) {
+	t.Run("is the parsed file", func(t *testing.T) {
+		q := q4eView(t, nil)
+		assert.Same(t, q.main, q.Reader())
+	})
+}
+
+func TestQwen4Exp_Tiered(t *testing.T) {
+	stack := func(typ uint32, size int) *Qwen4Exp {
+		return q4eView(t, nil, syntheticTensor{Name: "blk.0.ffn_down_exps.weight", Dims: []uint64{512, 1, 1}, Type: typ, Data: make([]byte, size)})
+	}
+	t.Run("ternary stacks are", func(t *testing.T) {
+		assert.True(t, stack(formats.GGML_TYPE_T3_2, 108).Tiered())
+	})
+	t.Run("ordinary stacks are not", func(t *testing.T) {
+		assert.False(t, stack(0, 2048).Tiered())
 	})
 }
 
@@ -258,10 +298,9 @@ func TestMetadataInt64s(t *testing.T) {
 
 func TestQwen4Exp_pleTable(t *testing.T) {
 	meta := map[string]any{"qwen4exp.ple.layer_multipliers": []int64{3}, "qwen4exp.ple.head_vocab_sizes": []int64{5}, "qwen4exp.ple.head_offsets": []int64{0}}
-	q := q4eView(t, meta)
 	table := syntheticTensor{Name: "per_layer_token_embd.weight", Dims: []uint64{32, 2}, Type: 8, Data: make([]byte, 68)}
 	t.Run("serves the hash constants, a unit scale and the Q8_0 table", func(t *testing.T) {
-		q.ple = parseSynthetic(t, map[string]any{}, []syntheticTensor{table})
+		q := q4eView(t, meta, table)
 		require.NoError(t, q.pleTable("p."))
 		ti, ok := q.GetTensorInfo("p.layer_multipliers")
 		require.True(t, ok)
@@ -275,10 +314,14 @@ func TestQwen4Exp_pleTable(t *testing.T) {
 		assert.Equal(t, []uint64{2, 32}, ti.Dims, "rows first, as the safetensors shards")
 		assert.Equal(t, uint32(8), ti.Type)
 	})
-	t.Run("refuses a table of another type", func(t *testing.T) {
+	t.Run("serves a table of any type as stored", func(t *testing.T) {
 		table.Type, table.Data = 0, make([]byte, 256)
-		q.ple = parseSynthetic(t, map[string]any{}, []syntheticTensor{table})
-		assert.ErrorContains(t, q.pleTable("p."), "Q8_0")
+		q := q4eView(t, meta, table)
+		require.NoError(t, q.pleTable("p."))
+		ti, ok := q.GetTensorInfo("p.ngram_embedding.shard_0.weight")
+		require.True(t, ok)
+		assert.Equal(t, uint32(0), ti.Type)
+		assert.Len(t, ti.Data, 256)
 	})
 }
 

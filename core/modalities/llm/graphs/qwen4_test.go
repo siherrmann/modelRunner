@@ -1,6 +1,7 @@
 package graphs
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,12 +21,17 @@ func q4Config(B, rps int) Qwen4Config {
 		HiddenDim: 32, Streams: 4, LowRank: 8,
 		NHeads: 4, NKVHeads: 2, HeadDim: 32, RotaryDim: 16, RopeTheta: 1e7,
 		NumVHeads: 4, NumKHeads: 2, DeltaHeadDim: 16,
-		NumExperts: 8, TopK: 2, ExpertInter: 16, SharedInter: 16, ExpertMatBytes: 1024, ExpertQuant: gprogram.QUANT_Q_4_1,
+		NumExperts: 8, TopK: 2, ExpertInter: 16, SharedInter: 16, Experts: q4Experts(gprogram.QUANT_Q_4_1),
 		PLELayers: []int{1}, PLEEmbedDim: 32, ConvTaps: 10,
 		IndexerHeads: 2, IndexerHeadDim: 32, IndexerBudget: 16, IndexerCompress: 4,
 		RMSNormEPS: 1e-6, LayerIsLinearAttn: []bool{true, true, true, false},
 		FallbackQuant: gprogram.QUANT_FP_32, BatchB: B, RowsPerSeq: rps, KVSlots: 256,
 	}
+}
+
+// q4Experts are experts of one format in each of the four layers.
+func q4Experts(quant gprogram.VMQuantType) []blocks.ExpertFormat {
+	return slices.Repeat([]blocks.ExpertFormat{{MatBytes: 1024, GateUp: quant, Down: quant}}, 4)
 }
 
 // q4Roles are every weight role the Qwen4 builder reads.
@@ -57,7 +63,7 @@ func q4Layouts(n int, drop ...string) []gkvcache.TransformerWeightsLayout {
 // q4Mem is the memory plan of c's dispatch with its MoE regions.
 func q4Mem(c Qwen4Config) gengine.ActivationMemoryPlan {
 	rows := c.rows()
-	return gengine.CreateActivationMemoryPlan(c.HiddenDim, c.SharedInter, c.NHeads, c.NKVHeads, c.HeadDim, rows, 1).
+	return gengine.CreateActivationMemoryPlan(c.HiddenDim, c.SharedInter, c.NHeads, c.NKVHeads, c.HeadDim, 0, rows).
 		WithMoE(rows, c.NumExperts, c.TopK, c.ExpertInter, c.HiddenDim)
 }
 
@@ -139,6 +145,21 @@ func TestQwen4KVSpec(t *testing.T) {
 		assert.Equal(t, [2]int{1, 32}, [2]int{l.HeadsOf[7], l.DimOf[7]})
 		assert.Equal(t, uint64(256*(2*32+32)), l.TotalKFloats)
 		assert.Equal(t, 2*l.PerSeqFloats, l.TotalFloats)
+	})
+}
+
+func TestIndexedKVSpec(t *testing.T) {
+	l := kvlayout.Build(indexedKVSpec([]bool{false, true}, 128, 1, 2, 16, 8))
+
+	t.Run("layer L+l is the index layer of attention layer l", func(t *testing.T) {
+		assert.Len(t, l.KOffsetMap, 2)
+		assert.Equal(t, [2]int{2, 16}, [2]int{l.HeadsOf[0], l.DimOf[0]})
+		assert.Equal(t, [2]int{1, 8}, [2]int{l.HeadsOf[2], l.DimOf[2]})
+	})
+
+	t.Run("a linear layer has neither", func(t *testing.T) {
+		assert.NotContains(t, l.KOffsetMap, 1)
+		assert.NotContains(t, l.KOffsetMap, 3)
 	})
 }
 
@@ -356,7 +377,7 @@ func TestQwen4Builder_moe(t *testing.T) {
 
 	t.Run("folded experts read rotated inputs, the router the plain rows", func(t *testing.T) {
 		c := q4Config(1, 2)
-		c.ExpertQuant = gprogram.QUANT_MOE_TIER
+		c.Experts = q4Experts(gprogram.QUANT_MOE_TIER)
 		c.ExpertRotation = &blocks.ActivationRotation{Block: 16, SignOffsets: map[int]uint32{32: 0, 16: 32}}
 		qb, w := q4Builder(c)
 		ops := qb.moe(gprogram.NewProgramBuilder(), w, 0).Bytecode()
@@ -388,66 +409,59 @@ func TestQwen4Builder_moe(t *testing.T) {
 func TestQwen4Stack(t *testing.T) {
 	t.Run("one step per layer", func(t *testing.T) {
 		c := q4Config(1, 1)
-		_, _, steps, _, err := qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
+		s, err := Qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
 		require.NoError(t, err)
-		assert.Len(t, steps, 4)
+		assert.Equal(t, 4, s.NumLayers)
 	})
 
-	t.Run("refuses an expert format without kernels", func(t *testing.T) {
+	t.Run("refuses fewer expert formats than layers", func(t *testing.T) {
 		c := q4Config(1, 1)
-		c.ExpertQuant = gprogram.QUANT_Q_8_0
-		_, _, _, _, err := qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
+		c.Experts = c.Experts[:2]
+		_, err := Qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
 		require.Error(t, err)
 	})
 
 	t.Run("refuses a config without the indexer", func(t *testing.T) {
 		c := q4Config(1, 1)
 		c.IndexerHeads = 0
-		_, _, _, _, err := qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
+		_, err := Qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
 		require.Error(t, err)
 	})
 
 	t.Run("refuses fewer layouts than layers", func(t *testing.T) {
 		c := q4Config(1, 1)
-		_, _, _, _, err := qwen4Stack(q4Mem(c), c, q4Layouts(2), nil, nil)
+		_, err := Qwen4Stack(q4Mem(c), c, q4Layouts(2), nil, nil)
 		require.Error(t, err)
 	})
 
 	t.Run("refuses PLE and DeltaNet convolutions of different widths", func(t *testing.T) {
 		c := q4Config(1, 1)
 		c.Streams = 3
-		_, _, _, _, err := qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
+		_, err := Qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
 		require.Error(t, err)
 	})
-}
 
-func TestBuildQwen4BatchedKernel(t *testing.T) {
-	t.Run("builds the whole pass", func(t *testing.T) {
-		c := q4Config(2, 1)
-		b, err := BuildQwen4BatchedKernel(gprogram.NewProgramBuilder(), q4Mem(c), c, q4Layouts(4), nil, nil)
-		require.NoError(t, err)
-		assert.Positive(t, b.Len())
-	})
-
-	t.Run("a missing role is an error", func(t *testing.T) {
+	t.Run("a missing role is an error of the emitted pass", func(t *testing.T) {
 		c := q4Config(1, 1)
-		_, err := BuildQwen4BatchedKernel(gprogram.NewProgramBuilder(), q4Mem(c), c, q4Layouts(4, "idx_k_norm"), nil, nil)
-		require.Error(t, err)
+		s, err := Qwen4Stack(q4Mem(c), c, q4Layouts(4, "idx_k_norm"), nil, nil)
+		require.NoError(t, err)
+		_, err = s.Emit(gprogram.NewProgramBuilder())
+		require.ErrorContains(t, err, "idx_k_norm")
+		_, err = s.Layered()
+		require.ErrorContains(t, err, "idx_k_norm")
 	})
-}
 
-func TestBuildQwen4LayeredKernel(t *testing.T) {
 	t.Run("the layered programs hold the fused pass", func(t *testing.T) {
 		c := q4Config(1, 4)
-		fused, err := BuildQwen4BatchedKernel(gprogram.NewProgramBuilder(), q4Mem(c), c, q4Layouts(4), nil, nil)
+		s, err := Qwen4Stack(q4Mem(c), c, q4Layouts(4), nil, nil)
 		require.NoError(t, err)
-		lp, err := BuildQwen4LayeredKernel(q4Mem(c), c, q4Layouts(4), nil, nil)
+		lp, err := s.Layered()
 		require.NoError(t, err)
 		require.NotNil(t, lp.Pre)
 		n := lp.Pre.Len() + lp.Tail.Len()
 		for _, p := range lp.Layers {
 			n += p.Len()
 		}
-		assert.Equal(t, fused.Len(), n)
+		assert.Equal(t, emitStack(t, s).Len(), n)
 	})
 }

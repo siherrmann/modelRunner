@@ -126,7 +126,7 @@ func (t *Table) entry(h string) *Entry {
 	return t.Atoms[h]
 }
 
-// needsHead reports whether a live atom has places (so that head.bin must exist).
+// needsHead reports whether a live atom has places (so that there is a head to use and head.bin must exist).
 func (t *Table) needsHead() bool {
 	for _, e := range t.Atoms {
 		if e.Live && e.Tag != 0 {
@@ -279,7 +279,7 @@ func Open(mr *llm.ModelRunner, o Options) (*Store, error) {
 
 // Head returns the head to hand to llm.BatchedExtras.MemHead (nil when the store holds no live place: a model without places is exactly the model).
 func (s *Store) Head() backend.MemoryHead {
-	if a, _ := s.t.Live(); a == 0 {
+	if !s.t.needsHead() {
 		return nil
 	}
 	return s.h
@@ -330,7 +330,7 @@ func (s *Store) Sync(ctx context.Context, want []Atom) (Stats, error) {
 	st.Wanted = len(wantSet)
 	d := Diff(s.t, wantSet)
 	st.Kept = len(wantSet) - len(d.Add) - len(d.Restore)
-	for _, h := range d.Remove { // retract first: it frees the room an addition may need
+	for _, h := range d.Remove { // retract first: write can then free the room an addition needs
 		e := s.t.Atoms[h]
 		if e.Tag != 0 {
 			if err := s.h.Retract(s.ctx, e.Tag); err != nil {
@@ -484,7 +484,20 @@ func (s *Store) write(ctx context.Context, atoms []Atom, st *Stats) error {
 	}
 	// similar lengths together: the batch pads to its longest sequence
 	sort.SliceStable(runs, func(i, j int) bool { return len(runs[i].toks) < len(runs[j].toks) })
-	d := s.mr.HeadInfo().Dim
+	need := 0
+	for _, r := range runs {
+		need += r.rows
+	}
+	// retracted places still take room on the device: drop them when the new ones do not fit beside them
+	if dead, _ := s.h.Dead(); dead > 0 {
+		if live, _ := s.h.Len(); int(live)+dead+need > s.o.MaxPlaces {
+			if err := s.compact(); err != nil {
+				return err
+			}
+			st.Compacted = true
+		}
+	}
+	d, added := s.mr.HeadInfo().Dim, st.Added
 	for lo := 0; lo < len(runs); lo += s.o.BatchAtoms {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -503,8 +516,9 @@ func (s *Store) write(ctx context.Context, atoms []Atom, st *Stats) error {
 		_ = s.drv.Free(buf)
 		if errors.Is(err, memhead.ErrFull) {
 			s.full = true
-			st.LeftOut += len(runs) - lo
-			fmt.Fprintf(os.Stderr, "memory head: full at %d places; %d atoms are left out\n", s.o.MaxPlaces, len(runs)-lo)
+			left := len(runs) - (st.Added - added) // the head may fill up inside a batch
+			st.LeftOut += left
+			fmt.Fprintf(os.Stderr, "memory head: full at %d places; %d atoms are left out\n", s.o.MaxPlaces, left)
 			return nil
 		}
 		if err != nil {
@@ -514,7 +528,8 @@ func (s *Store) write(ctx context.Context, atoms []Atom, st *Stats) error {
 	return nil
 }
 
-func (s *Store) writeBatch(ctx context.Context, batch []atomRun, buf backend.DevicePtr, total, d int, st *Stats) error {
+// prefill runs the atoms through the model and stores their head inputs in buf, each at its offset.
+func (s *Store) prefill(ctx context.Context, batch []atomRun, buf backend.DevicePtr, d int) error {
 	prompts := make([][]int32, len(batch))
 	for i := range batch {
 		prompts[i] = batch[i].toks
@@ -529,8 +544,47 @@ func (s *Store) writeBatch(ctx context.Context, batch []atomRun, buf backend.Dev
 			return fmt.Errorf("headstore: the prefill delivered %d of %d rows of atom %s", sink.next[i], batch[i].rows, batch[i].a.Hash)
 		}
 	}
+	return nil
+}
+
+// minCentreRows is the number of rows memhead needs to fix the centring vector.
+const minCentreRows = 32
+
+// centreText fills up the sample of the centring vector when the first batch is too small; it is never stored in the head.
+const centreText = "the head compares states of the model after their common part is taken away and this plain text only helps to find that common part " +
+	"when the first notes are very short so that one small note alone does not decide what all later notes are compared with"
+
+// fixCentre fixes the centring vector from the total rows of the first batch in buf.
+func (s *Store) fixCentre(ctx context.Context, buf backend.DevicePtr, total, d int) error {
+	if total >= minCentreRows {
+		return s.h.FixCentre(s.ctx, buf, total)
+	}
+	toks, err := s.mr.Tokenizer.Encode(centreText, true, false)
+	if err != nil {
+		return err
+	}
+	fill := atomRun{a: Atom{Hash: "centre"}, toks: toks, off: total, rows: len(toks) - 1}
+	sample, err := s.drv.Alloc(int64(total+fill.rows) * int64(d) * 4)
+	if err != nil {
+		return err
+	}
+	defer s.drv.Free(sample)
+	if err := s.drv.MemcpyD2D(sample, 0, buf, 0, int64(total)*int64(d)*4); err != nil {
+		return err
+	}
+	if err := s.prefill(ctx, []atomRun{fill}, sample, d); err != nil {
+		return err
+	}
+	return s.h.FixCentre(s.ctx, sample, total+fill.rows)
+}
+
+// writeBatch runs one batch (total rows) through the model and writes each atom under its tag.
+func (s *Store) writeBatch(ctx context.Context, batch []atomRun, buf backend.DevicePtr, total, d int, st *Stats) error {
+	if err := s.prefill(ctx, batch, buf, d); err != nil {
+		return err
+	}
 	if !s.h.CentreFixed() {
-		if err := s.h.FixCentre(s.ctx, buf, total); err != nil {
+		if err := s.fixCentre(ctx, buf, total, d); err != nil {
 			return fmt.Errorf("headstore: fix the centring vector from the first batch: %w", err)
 		}
 	}

@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -79,6 +77,13 @@ func createTestGGUF(t *testing.T, meta map[string]any, tensors []struct {
 		case []uint32:
 			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(9))
 			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(4))
+			_ = binary.Write(headerBuf, binary.LittleEndian, uint64(len(val)))
+			for _, u := range val {
+				_ = binary.Write(headerBuf, binary.LittleEndian, u)
+			}
+		case []uint64:
+			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(9))
+			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(10))
 			_ = binary.Write(headerBuf, binary.LittleEndian, uint64(len(val)))
 			for _, u := range val {
 				_ = binary.Write(headerBuf, binary.LittleEndian, u)
@@ -236,19 +241,18 @@ func Test_boundedGroupCount(t *testing.T) {
 func TestModelRunner_initPools(t *testing.T) {
 	t.Run("names the pools and marks the KV pool zero-once", func(t *testing.T) {
 		var mr ModelRunner
-		mr.initPools()
+		mr.initPools(hostKVMemory{})
 		assert.Equal(t, "KV", mr.kvPool.name)
 		assert.True(t, mr.kvPool.zeroOnlyWhenFresh)
 		assert.Equal(t, "KV (chunked)", mr.kvChunkPool.name)
 		assert.Equal(t, "DeltaNet state", mr.deltaStatePool.name)
 		assert.Equal(t, "DeltaNet conv history", mr.deltaHistPool.name)
 		assert.False(t, mr.deltaStatePool.zeroOnlyWhenFresh, "recurrent state must start at zero for every generation")
-		assert.Empty(t, mr.kvPool.filePath)
 	})
-	t.Run("flash offload puts the KV pool in a per-process scratch file", func(t *testing.T) {
-		mr := ModelRunner{KVOffloadDisk: true}
-		mr.initPools()
-		assert.Equal(t, filepath.Join(os.TempDir(), fmt.Sprintf("gpuer-kv-%d.bin", os.Getpid())), mr.kvPool.filePath)
-		assert.True(t, mr.kvPool.useFile())
+	t.Run("only the KV pools go where the option says", func(t *testing.T) {
+		var mr ModelRunner
+		mr.initPools(hostKVMemory{})
+		assert.Equal(t, []kvMemory{hostKVMemory{}, hostKVMemory{}, deviceKVMemory{}, deviceKVMemory{}},
+			[]kvMemory{mr.kvPool.mem, mr.kvChunkPool.mem, mr.deltaStatePool.mem, mr.deltaHistPool.mem})
 	})
 }

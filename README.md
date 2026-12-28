@@ -4,6 +4,8 @@
 [![Go Coverage](https://github.com/siherrmann/modelrunner/wiki/coverage.svg)](https://raw.githack.com/wiki/siherrmann/modelrunner/coverage.html)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/siherrmann/modelrunner/blob/master/LICENSE)
 
+<p align="center"><img src=".github/assets/modelRunner.svg" alt="modelRunner" width="320"></p>
+
 Run AI models locally on the GPU of the machine, in pure Go, on the [`gpuer`](https://github.com/siherrmann/gpuer) compute engine.
 
 ## 💡 Goal of this package
@@ -97,7 +99,7 @@ that streams takes an `emit` that may be nil and returns the final result as wel
 | `Offload` | where the weights that do not fit live: `core.OFFLOAD_RAM` or `core.OFFLOAD_DISK` | RAM |
 | `QoS` | priority of the device work (`backend.QO_S_BACKGROUND` keeps the desktop responsive) | background |
 | `GPULimitMB` | the most device memory the models may take; the layers beyond it stream | all there is |
-| `KVOffloadDisk` | back the KV cache with a memory-mapped file, so the context is bounded by the disk | device memory |
+| `KVOffload` | where the KV cache lives: `core.KV_OFFLOAD_NONE`, `core.KV_OFFLOAD_RAM` (host memory the device works on in place) or `core.KV_OFFLOAD_DISK` (a memory-mapped file, so the context is bounded by the disk) | device memory |
 | `ChunkStoreDir`, `ChunkStoreMaxBytes`, `ChunkStoreHostBytes`, `ChunkStoreDirect` | the persistent KV chunk store, its bound on disk, its host-RAM tier, unbuffered reads | off |
 | `MemoryDir` | the folder of the endless memory | no memory |
 | `Verbose` | progress of the loaders and trainers on stderr | quiet |
@@ -118,13 +120,38 @@ CountToken(ctx, id, text string) (int, error)
 `CreateModel` loads the checkpoint at `Path` as a model of `Kind` (`KIND_COMPLETION`, `KIND_IMAGE`,
 `KIND_TRANSCRIPTION`, `KIND_SPEECH`, `KIND_EMBEDDING`, `KIND_RANKING`, `KIND_EXTRACTION`,
 `KIND_SEGMENTATION`, `KIND_PREDICTION`, `KIND_ADAPTER`) and keeps it under `ID` (default: the base
-name of the path). What belongs to one model is a field of it: `Projector` (the mmproj of a
-vision-language model), `RelationPath` (a GLiREL checkpoint), `ControlNet`, `Adapter` and
-`AdapterScale`, `WeightQuant` (`q4_k` quantizes a full-precision checkpoint on load), `KVQuant`,
+name of the path). What belongs to one model is a field of it: `Projector` (the image or audio
+tower of a language model; empty: the towers that lie next to it, see [Images and audio](#images-and-audio)),
+`DraftHead` (the multi-token-prediction head; empty: the file `mtp-<model file>` next to the model,
+`model.DRAFT_HEAD_NONE`: none), `KVOffload` (overrides the option of the runner for this model),
+`RelationPath` (a GLiREL checkpoint), `ControlNet`, `Adapter` and
+`AdapterScale`, `WeightQuant` (the format of all weights, see [Weight formats](#weight-formats)), `KVQuant`,
 `PinnedRatio`, `ContextLength`, `KVBudgetBytes`, `MaxBatch`, the `LoRA*` branch and `BlockSize` and
 `BlockSteps` of a block-diffusion checkpoint, which does not store them. `UpdateModel`
 swaps the adapter without a reload. `Get` and `List` fill the status (`Architecture`, `Active`,
 `Loading`, `Err`). `DeleteModel` waits for the calls running on the model.
+
+#### Weight formats
+
+Every weight keeps the format it is stored in, whatever the architecture. `WeightQuant` (`--weight-quant`, `-w`)
+names a smaller one, `q8_0`, `q6_k`, `q4_1` or `q4_k`: every matrix of the model that gets smaller by it is converted on
+load, the routed experts, the token embedding and the output layer included, from any stored format. Nothing ever gets
+larger, and norms and other small tables stay as they are. Smaller weights are read faster, and more experts fit into
+the memory of the device; the price is accuracy. By default the experts of a model that does not fit into memory move to
+smaller formats as far as necessary; `native` forbids that too.
+
+| Decode tok/s, ROCm, prompt of about 400 tokens | as stored | `q8_0` | `q6_k` | `q4_1` | `q4_k` |
+| --- | --- | --- | --- | --- | --- |
+| Inkling 2 Mini (Q8_0) | 27.2 | as stored | 30.4 | 45.7 | 43.4 |
+| Qwen4 35B-A3B (FP8) | 37.7 | 38.7 | TODO | 63.9 | 63.7 |
+
+#### Mistral 5 Nano
+
+The GGUF architecture `nemochonk` (`NemoChonk-Nano-95B-A7B-Preview`, 95B parameters, 6.7B active per
+token) mixes gated delta product layers with sparse attention layers and carries three residual
+streams. Its experts run in the stored MXFP4 format. Two more files of the same repository are used
+when they lie next to the model: `mmproj-*.gguf` lets it read images, and `mtp-*.gguf` drafts up to
+three tokens which the model then checks in one pass, so the answer stays the same.
 
 [`core/modelmanager`](core/modelmanager) is the catalogue a host keeps of several language models with one
 active at a time: `ListModel`, `GetModel` and `ActivateModel`, which parks the KV cache of the
@@ -139,9 +166,26 @@ CreateCompletion(ctx, *model.CompletionSet, emit func(model.Token)) (*model.Comp
 The items of a set run as one batch; each comes back with its `Text`, the set with its `Stats`
 (prompt, cached and output tokens, prefill and decode time). `System`, `MaxTokens` and `Sampling`
 apply to every item that sets none; an item brings its `History`, its `Images` and `Audio` (for a
-vision-language model) and its own budget and sampling. `Speculative` picks the decode strategies
+model with such a tower) and its own budget and sampling; the messages of a history may carry images
+and audio too. The text of a Qwen or Mistral model that thinks starts with its reasoning between `<think>` and
+`</think>`. `Speculative` picks the decode strategies
 (`auto`, `brain`, `jacobi`, `off`). With `User` set the completion reads and extends that user's
 endless memory. Grammar-constrained generation stays in `core/modalities/llm` (`llm.Command`).
+
+#### Images and audio
+
+A language model sees or hears when a tower for it is found: tensors inside its own checkpoint, a file
+`mmproj*.gguf` or a checkpoint folder of the same model next to it, or the checkpoint named by `Projector` (a GGUF, a
+safetensors file or a checkpoint folder). The marks in the prompt come from the tower, so every family
+works alike:
+
+| Language model | Tower |
+| :--- | :--- |
+| Gemma 4 | SigLIP or the unified patch embedder for images, the conformer for audio |
+| SmolVLM | SigLIP with the pixel-shuffle connector |
+| Qwen2.5-VL, olmOCR 2 | the window-attention vision transformer |
+| Qwen 4 | the Qwen3-VL vision transformer; it comes from the Hugging Face checkpoint, a GGUF of the text model borrows it with `Projector` |
+| Mistral 5 Nano | the Pixtral vision transformer |
 
 ### Image, Transcription, Speech and Voice
 
@@ -292,7 +336,7 @@ verb: `runner --help`, `runner create --help`, `runner create completion --help`
 | `--offload` | where the weights that do not fit live: `ram`, or `disk` for a scratch file the system pages in | `ram` |
 | `--gpu-qos` | `background`, `default`, `high` (`high` only on a headless machine) | `background` |
 | `--gpu-limit-mb` | most device memory the models may take | all |
-| `--kv-offload` | `memory` or `disk` (a scratch file the system pages in) | `memory` |
+| `--kv-offload` | `memory`, `ram` (host memory the device works on in place: more room for weights and context, slower) or `disk` (a scratch file the system pages in) | `memory` |
 | `--chunk-store`, `--chunk-store-max-gb`, `--chunk-store-host-mb`, `--chunk-store-direct` | the persistent KV chunk store | off |
 | `--memory-dir` | the folder of the endless memory | none |
 | `-v, --verbose` | progress on stderr | off |
@@ -304,7 +348,11 @@ verb: `runner --help`, `runner create --help`, `runner create completion --help`
 # Text, streamed; a batch of prompts; a vision-language model
 runner create completion -m gemma.gguf -t "Explain the KV cache in one sentence."
 runner create completion -m gemma.gguf -t "Hello" -t "Bonjour" -n 32 -o json
-runner create completion -m gemma.gguf --projector mmproj.gguf --image photo.jpg -t "What is in the picture?"
+runner create completion -m gemma.gguf --image photo.jpg -t "What is in the picture?"   # mmproj*.gguf lies next to the model
+runner create completion -m qwen4.gguf --projector ./Qwen4-checkpoint --image a.png --image b.png -t "Compare them."
+
+# A chat; /image PATH and /audio PATH attach a file to the next turn
+runner chat -m gemma.gguf
 
 # Chat, with the endless memory of a user
 runner chat -m gemma.gguf --memory-dir ./mem --user alice
@@ -347,8 +395,9 @@ with `runner bench completion --batches 1 -n 64`, in tokens per second.
 | Completion | `google/gemma-4-E2B-it`, `google/gemma-4-E4B-it` | GGUF, safetensors (`q4_k` on load) | E2B: TODO / 126.1 / 18.7<br>E4B: 35.0 / 94.0 / 10.8 |
 | Completion | `HuggingFaceTB/SmolLM2-360M-Instruct`, `Qwen/Qwen3-0.6B` | GGUF, safetensors | SmolLM2: TODO / 250.2 / 61.1<br>Qwen3: TODO / 269.6 / 47.3 |
 | Completion | `Qwen/Qwen3.8-27B`, `prism-ml/Ternary-Bonsai-2-27B-gguf` | GGUF | Qwen3.8: TODO / 4.8 / 2.3<br>Bonsai: TODO / 53.4 / 2.7 |
-| Completion | `thinkingmachines/Inkling-2-Mini` | GGUF | TODO / 47.2 / 5.0 |
-| Completion | `Qwen/Qwen4-35B-A3B-FP8`, `TernaryNet/T-Qwen4-35B-A3B-GGUF` | safetensors (FP8; experts `q4_1` on load), GGUF (two-file split) | Qwen4 FP8: TODO / 44.6 / 6.7<br>T-Qwen4: TODO / 49.1 / 4.9 |
+| Completion | `thinkingmachines/Inkling-2-Mini` | GGUF | TODO / 27.2 / TODO; with `-w q4_1`: TODO / 45.7 / TODO |
+| Completion + image | `NemoChonk-Nano-95B-A7B-Preview` (Mistral 5 Nano) | GGUF (MXFP4) | TODO / 18.3 / TODO |
+| Completion | `Qwen/Qwen4-35B-A3B-FP8`, `TernaryNet/T-Qwen4-35B-A3B-GGUF` | safetensors (FP8; the experts stay in it), GGUF (two-file split) | Qwen4 FP8: TODO / 37.7 / TODO, with `-w q4_k`: TODO / 63.7 / TODO<br>T-Qwen4: TODO / 49.1 / 4.9 |
 | Completion | `dllm-hub/Qwen3-0.6B-diffusion-bd3lm-v0.1` | safetensors (`BlockSize`, `BlockSteps`) | TODO / 42.2 / 20.5 (8 passes per block of 32) |
 | Completion + image | `HuggingFaceTB/SmolVLM-256M-Instruct` | GGUF | TODO / 328.2 / 123.0 |
 | Completion + image | `allenai/olmOCR-2-7B-1025` | GGUF, safetensors | TODO / 93.1 / 7.9 |
@@ -506,8 +555,10 @@ the numbers on purpose, gave a coherent answer with the same content.
 
 The one exception is **pinned rows on Inkling 2 Mini** (and Flint). Pinned rows keep the leading
 rows of a dense FFN on the device, the rows every token reads. These models route every token
-through a few of 128 experts, so there are no such rows; they refuse `--pinned-ratio` at load and
-stream their layers whole.
+through a few of 128 experts, so there are no such rows; they refuse `--pinned-ratio` at load.
+Their experts are placed one by one instead: the ones that are asked for most on the device, the
+next in host RAM, which the device reads in place, and the rest in the model file, from which they
+are fetched when a token is routed to them. The answer does not depend on where an expert lies.
 
 The 4-bit KV formats rotate queries, keys and values by a 32-wide Hadamard transform before the
 cache is written, and rotate the attention output back. That changes nothing in exact arithmetic
@@ -535,8 +586,11 @@ and still produce incoherent output.
 
 - **One API for every model kind**: load with `CreateModel`, run with `Create<Result>`, the same
   verbs on the command line.
-- **Language and vision-language models**: Gemma, Llama, Qwen, SmolLM, SmolVLM, olmOCR, from GGUF
-  or safetensors, with speculative decoding and grammar-constrained generation.
+- **Language and vision-language models**: Gemma, Llama, Qwen (up to Qwen 4), Inkling 2, Mistral 5
+  Nano, SmolLM, SmolVLM, olmOCR, from GGUF or safetensors, with speculative decoding and
+  grammar-constrained generation.
+- **Images and audio in every completion and chat** of a model that has a tower for them, found next
+  to the model.
 - **Images, speech, embeddings, rankings, extraction, segmentation and tabular models** on the same
   device engine.
 - **Built for small devices**: streaming of the layers that do not fit, from RAM or straight from

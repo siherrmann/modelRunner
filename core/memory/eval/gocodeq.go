@@ -19,12 +19,17 @@ type CodeQuestion struct {
 // CodeQuestions builds the question set from the repository.
 func CodeQuestions(c *GoCorpus, perKind int, seed int64) []CodeQuestion {
 	rng := rand.New(rand.NewSource(seed))
-	edges := c.CallEdges()
 	callers := map[*GoDecl][]*GoDecl{}
 	callees := map[*GoDecl][]*GoDecl{}
-	for e := range edges {
+	for e := range c.CallEdges() {
 		callers[e[1]] = append(callers[e[1]], e[0])
 		callees[e[0]] = append(callees[e[0]], e[1])
+	}
+	// the edges come from a map: put the functions in corpus order
+	for _, m := range []map[*GoDecl][]*GoDecl{callers, callees} {
+		for _, ds := range m {
+			sort.Slice(ds, func(i, j int) bool { return ds[i].Start < ds[j].Start })
+		}
 	}
 	var funcs []*GoDecl
 	for _, d := range c.Decls {

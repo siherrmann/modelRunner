@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/model"
 )
@@ -33,8 +34,9 @@ type ModelConfig struct {
 	DisplayName string  `json:"displayName"`
 	Path        string  `json:"path"`
 	Quant       string  `json:"quant"`
-	WeightQuant string  `json:"weightQuant,omitempty"` // empty = native quantization as stored (default); "q4_k" only to opt a full-precision checkpoint into on-load quantization
+	WeightQuant string  `json:"weightQuant,omitempty"` // empty = native quantization as stored (default); "q8_0", "q6_k", "q4_1", "q4_k" convert every larger weight, "native" none
 	KVQuant     string  `json:"kvQuant,omitempty"`     // "q8_0" default when empty
+	KVOffload   string  `json:"kvOffload,omitempty"`   // "memory" default when empty; "ram" leaves the VRAM to the weights, "disk" only on devices that map host memory
 	PinnedRatio float64 `json:"pinnedRatio,omitempty"` // 0 (default) = no pinned pinned rows
 	// LoRARank > 0 loads the model with a low-rank adapter branch of that rank compiled in, so a
 	// trained adapter (gpuer/core/learn/adapter) can be installed and swapped without a reload. 0
@@ -109,6 +111,9 @@ func buildModels(cfg Config) (models map[string]model.Model, order []string, def
 		if _, dup := models[c.ID]; dup {
 			return nil, nil, "", fmt.Errorf("modelmanager: duplicate model id %q", c.ID)
 		}
+		if _, err := core.ParseKVOffload(c.KVOffload); err != nil {
+			return nil, nil, "", fmt.Errorf("modelmanager: model %q: %w", c.ID, err)
+		}
 		kvQuant := c.KVQuant
 		if kvQuant == "" {
 			kvQuant = "q8_0"
@@ -125,6 +130,7 @@ func buildModels(cfg Config) (models map[string]model.Model, order []string, def
 			Quant:        c.Quant,
 			WeightQuant:  c.WeightQuant,
 			KVQuant:      kvQuant,
+			KVOffload:    c.KVOffload,
 			PinnedRatio:  c.PinnedRatio,
 			LoRARank:     c.LoRARank,
 			LoRATargets:  c.LoRATargets,

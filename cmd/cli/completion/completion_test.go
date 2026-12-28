@@ -141,6 +141,13 @@ func Test_create(t *testing.T) {
 		assert.NotContains(t, out, "re: \n")
 	})
 
+	t.Run("media need no prompt", func(t *testing.T) {
+		want := &model.CompletionSet{Model: "lm", Items: []model.Completion{{Images: []string{"a.png", "b.png"}}}}
+		out, _, err := clitest.Run(t, answering(t, lm, want), Resource, "", "create", "completion", "-m", "./lm.gguf", "--image", "a.png", "--image", "b.png")
+		require.NoError(t, err)
+		assert.Equal(t, "re: \n", out)
+	})
+
 	t.Run("--stdin reads the prompt", func(t *testing.T) {
 		want := &model.CompletionSet{Model: "lm", Items: []model.Completion{{Prompt: "from stdin"}}}
 		out, _, err := clitest.Run(t, answering(t, lm, want), Resource, "from stdin", "create", "completion", "-m", "./lm.gguf", "--stdin")

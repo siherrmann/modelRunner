@@ -123,7 +123,7 @@ func TestResolveContextSlots(t *testing.T) {
 			_, _, err := ResolveContextSlots(cfg, 32768, 1<<30, e4bSpec(1), 1.0)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "KV cache")
-			assert.Contains(t, strings.ToLower(err.Error()), "kv-offload disk", "the error should point at a lever that actually fixes it")
+			assert.Contains(t, strings.ToLower(err.Error()), "kv-offload ram or disk", "the error should point at a lever that actually fixes it")
 			assert.NotContains(t, strings.ToLower(err.Error()), "q8_0", "and must not send the reader at unimplemented KV quantization")
 		})
 
@@ -162,36 +162,36 @@ type bufferReporter int64
 
 func (b bufferReporter) MaxBufferBytes() int64 { return int64(b) }
 
-func TestFlashKVBudget(t *testing.T) {
+func TestDiskKVBudget(t *testing.T) {
 	dir := t.TempDir()
 	t.Run("never more than the flash ceiling", func(t *testing.T) {
-		got := FlashKVBudget(nil, dir)
+		got := DiskKVBudget(nil, dir)
 		assert.Greater(t, got, int64(0))
-		assert.LessOrEqual(t, got, FLASH_KV_BUDGET_BYTES)
+		assert.LessOrEqual(t, got, DISK_KV_BUDGET_BYTES)
 	})
 	t.Run("a driver with a small buffer limit lowers it", func(t *testing.T) {
-		assert.Equal(t, int64(1<<20), FlashKVBudget(bufferReporter(1<<20), dir))
+		assert.Equal(t, int64(1<<20), DiskKVBudget(bufferReporter(1<<20), dir))
 	})
 	t.Run("a driver reporting more than the ceiling changes nothing", func(t *testing.T) {
-		assert.Equal(t, FlashKVBudget(nil, dir), FlashKVBudget(bufferReporter(FLASH_KV_BUDGET_BYTES*2), dir))
+		assert.Equal(t, DiskKVBudget(nil, dir), DiskKVBudget(bufferReporter(DISK_KV_BUDGET_BYTES*2), dir))
 	})
 	t.Run("a driver reporting no limit changes nothing", func(t *testing.T) {
-		assert.Equal(t, FlashKVBudget(nil, dir), FlashKVBudget(bufferReporter(0), dir))
+		assert.Equal(t, DiskKVBudget(nil, dir), DiskKVBudget(bufferReporter(0), dir))
 	})
 	t.Run("a driver without the capability is ignored", func(t *testing.T) {
-		assert.Equal(t, FlashKVBudget(nil, dir), FlashKVBudget(struct{}{}, dir))
+		assert.Equal(t, DiskKVBudget(nil, dir), DiskKVBudget(struct{}{}, dir))
 	})
 	t.Run("a scratch directory that does not exist still yields a budget", func(t *testing.T) {
-		got := FlashKVBudget(nil, filepath.Join(dir, "missing"))
+		got := DiskKVBudget(nil, filepath.Join(dir, "missing"))
 		assert.Greater(t, got, int64(0))
-		assert.LessOrEqual(t, got, FLASH_KV_BUDGET_BYTES)
+		assert.LessOrEqual(t, got, DISK_KV_BUDGET_BYTES)
 	})
 }
 
 func Test_kvSpecFor(t *testing.T) {
 	t.Run("gemma4 E derives head dim and window per layer", func(t *testing.T) {
-		cfg := formats.ModelConfig{SlidingWindow: 512, LayerIsSWA: gemma4LayerIsSWA(12, 6)}
-		spec := kvSpecFor(cfg, 12, 2, 256, 3, true, false, false)
+		cfg := formats.ModelConfig{BlockCount: 12, SlidingWindow: 512, LayerIsSWA: gemma4LayerIsSWA(12, 6)}
+		spec := kvSpecFor(family{stack: STACK_GEMMA_4_E}, cfg, 2, 256, 3)
 		assert.Equal(t, 12, spec.NumLayers)
 		assert.Equal(t, 3, spec.Batch)
 		assert.Equal(t, 2, spec.NumKVHeads)
@@ -203,15 +203,16 @@ func Test_kvSpecFor(t *testing.T) {
 		assert.Equal(t, 512, spec.HeadDimFor(5))
 	})
 	t.Run("gemma4 E2B is global every fifth layer, as its config states", func(t *testing.T) {
-		cfg := formats.ModelConfig{SlidingWindow: 512, LayerIsSWA: gemma4LayerIsSWA(10, 5)}
-		spec := kvSpecFor(cfg, 10, 1, 256, 1, true, false, false)
+		cfg := formats.ModelConfig{BlockCount: 10, SlidingWindow: 512, LayerIsSWA: gemma4LayerIsSWA(10, 5)}
+		spec := kvSpecFor(family{stack: STACK_GEMMA_4_E}, cfg, 1, 256, 1)
 		assert.Zero(t, spec.WindowFor(4))
 		assert.Equal(t, 512, spec.HeadDimFor(4))
 		assert.Equal(t, 512, spec.WindowFor(5))
 		assert.Equal(t, 256, spec.HeadDimFor(5))
 	})
 	t.Run("gemma4 A keeps the head dim and uses the gemma window", func(t *testing.T) {
-		spec := kvSpecFor(formats.ModelConfig{SlidingWindow: 256, LayerIsSWA: gemma4LayerIsSWA(6, 6)}, 6, 2, 128, 1, false, true, false)
+		cfg := formats.ModelConfig{BlockCount: 6, SlidingWindow: 256, LayerIsSWA: gemma4LayerIsSWA(6, 6)}
+		spec := kvSpecFor(family{stack: STACK_GEMMA_4_A}, cfg, 2, 128, 1)
 		assert.Equal(t, 128, spec.HeadDim)
 		assert.Nil(t, spec.HeadDimFor)
 		require.NotNil(t, spec.WindowFor)
@@ -222,7 +223,7 @@ func Test_kvSpecFor(t *testing.T) {
 		cfg := formats.ModelConfig{EmbeddingDim: 2048, HeadCount: 16, KVHeadCount: 2, HeadDim: 256,
 			LayerIsLinearAttn: []bool{true, false}, LayerRotaryDims: []uint32{64, 64},
 			Qwen4: &formats.Qwen4Config{HCCount: 4, IndexerHeads: 4, IndexerHeadDim: 128, IndexerBudget: 2048, IndexerCompress: 4}}
-		spec := kvSpecFor(cfg, 2, 2, 256, 3, false, false, false)
+		spec := kvSpecFor(familyOf(cfg, false), cfg, 2, 256, 3)
 		assert.Equal(t, 4, spec.NumLayers)
 		assert.Equal(t, 3, spec.Batch)
 		assert.Equal(t, []bool{false, true, false, true}, []bool{spec.HasKV(0), spec.HasKV(1), spec.HasKV(2), spec.HasKV(3)})
@@ -231,7 +232,7 @@ func Test_kvSpecFor(t *testing.T) {
 	})
 	t.Run("a hybrid model counts its linear layers out of the KV", func(t *testing.T) {
 		cfg := formats.ModelConfig{LayerIsLinearAttn: []bool{true, true, false, true, false}}
-		spec := kvSpecFor(cfg, 99, 2, 64, 1, false, false, true)
+		spec := kvSpecFor(family{stack: STACK_QWEN_35}, cfg, 2, 64, 1)
 		assert.Equal(t, 5, spec.NumLayers, "the layer count comes from the layer pattern")
 		require.NotNil(t, spec.HasKV)
 		got := make([]bool, 5)
@@ -241,16 +242,25 @@ func Test_kvSpecFor(t *testing.T) {
 		assert.Equal(t, []bool{false, false, true, false, true}, got)
 	})
 	t.Run("any other model windows only its sliding layers", func(t *testing.T) {
-		cfg := formats.ModelConfig{SlidingWindow: 128, LayerIsSWA: []bool{true, false}}
-		spec := kvSpecFor(cfg, 2, 4, 64, 1, false, false, false)
+		cfg := formats.ModelConfig{BlockCount: 2, SlidingWindow: 128, LayerIsSWA: []bool{true, false}}
+		spec := kvSpecFor(family{stack: STACK_LLAMA}, cfg, 4, 64, 1)
 		assert.Equal(t, 64, spec.HeadDim)
 		require.NotNil(t, spec.WindowFor)
 		assert.Equal(t, 128, spec.WindowFor(0))
 		assert.Zero(t, spec.WindowFor(1))
 	})
 	t.Run("no sliding window means no window anywhere", func(t *testing.T) {
-		spec := kvSpecFor(formats.ModelConfig{}, 2, 4, 64, 1, false, false, false)
+		spec := kvSpecFor(family{stack: STACK_LLAMA}, formats.ModelConfig{BlockCount: 2}, 4, 64, 1)
 		assert.Zero(t, spec.WindowFor(0))
+	})
+}
+
+func TestKvSpecAt(t *testing.T) {
+	t.Run("only the slot count changes", func(t *testing.T) {
+		spec := kvlayout.Spec{NumLayers: 4, Batch: 2, NumKVHeads: 2, HeadDim: 64}
+		got := kvSpecAt(spec, 512)
+		spec.Slots = 512
+		assert.Equal(t, spec, got)
 	})
 }
 
@@ -326,7 +336,7 @@ func TestModelRunner_ContextSlotsForBatch(t *testing.T) {
 		// The synthetic checkpoint reports only the 512-token minimum context; with a longer one the budget, not the model, sets the context.
 		mr.Extractor = contextLengthExtractor{LayerWeightExtractor: mr.Extractor, contextLength: 8192}
 		mr.RequestedContextLength = 0
-		mr.KVBudgetBytes = 16 << 20
+		mr.KVBudgetBytes = 64 << 20
 		one, _, err := mr.ContextSlotsForBatch(1)
 		require.NoError(t, err)
 		many, _, err := mr.ContextSlotsForBatch(8)

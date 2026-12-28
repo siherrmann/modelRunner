@@ -6,7 +6,6 @@ import (
 
 	"github.com/siherrmann/gpuer/backend"
 	gengine "github.com/siherrmann/gpuer/core/engine"
-	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 )
 
 // persistentPool is a device buffer the runner keeps across generation calls.
@@ -30,14 +29,8 @@ type persistentPool struct {
 	bytes int64
 	name  string
 
-	// filePath, when set, backs this pool with an mmap'd scratch file at that
-	// path instead of device memory (see gpuer/gkvcache.KVFileBacking). This is
-	// what lets a context larger than the KV budget run at all: the resident
-	// footprint becomes whatever the page cache keeps, and the ceiling becomes
-	// disk rather than memory. It is a capacity mechanism and costs throughput
-	// on a model that already fits, so it is opt-in.
-	filePath string
-	file     *gkvcache.KVFileBacking
+	mem  kvMemory // where the buffer is allocated
+	free func()   // gives buf back
 
 	// zeroOnlyWhenFresh: clear this pool when it is first allocated, but not on
 	// every later ensure().
@@ -56,45 +49,22 @@ type persistentPool struct {
 	zeroOnlyWhenFresh bool
 }
 
-// TODO: add comment
-func (p *persistentPool) useFile() bool { return p != nil && p.filePath != "" }
-
-// TODO: add comment
+// ensure returns the pool's buffer with room for at least n bytes, zeroed as zeroOnlyWhenFresh says.
 func (p *persistentPool) ensure(ctx backend.DriverContext, eng backend.MathEngine, n int64) (backend.DevicePtr, error) {
 	if n <= 0 {
 		return nil, fmt.Errorf("%s pool: non-positive size %d", p.name, n)
 	}
-	if p.useFile() {
-		if p.file == nil || p.bytes < n {
-			if p.file != nil {
-				p.file.Close()
-				p.file = nil
-			}
-			fb, err := gkvcache.NewKVFileBacking(ctx.Driver, p.filePath, n)
-			if err != nil {
-				return nil, fmt.Errorf("%s pool: file backing: %w", p.name, err)
-			}
-			p.file, p.buf, p.bytes = fb, fb.Buffer(), fb.Bytes()
-		}
-		p.file.Zero()
-		return p.buf, nil
-	}
-
-	fresh := false
+	zero := !p.zeroOnlyWhenFresh
 	if p.buf == nil || p.bytes < n {
-		if p.buf != nil {
-			_ = ctx.Driver.Free(p.buf)
-			p.buf, p.bytes = nil, 0
+		p.release()
+		buf, zeroed, free, err := p.mem.alloc(ctx.Driver, p.name, n)
+		if err != nil {
+			return nil, fmt.Errorf("%s pool: %w", p.name, err)
 		}
-		warnIfOversubscribed(ctx.Driver, p.name+" pool", n)
-		b, err := ctx.Driver.Alloc(n)
-		if err != nil || b == nil {
-			return nil, fmt.Errorf("%s pool: alloc %d bytes: %w", p.name, n, err)
-		}
-		p.buf, p.bytes = b, n
-		fresh = true
+		p.buf, p.bytes, p.free = buf, n, free
+		zero = !zeroed
 	}
-	if fresh || !p.zeroOnlyWhenFresh {
+	if zero {
 		if err := gengine.ZeroDeviceRange(ctx, p.buf, n); err != nil {
 			return nil, fmt.Errorf("%s pool: zero: %w", p.name, err)
 		}
@@ -102,17 +72,12 @@ func (p *persistentPool) ensure(ctx backend.DriverContext, eng backend.MathEngin
 	return p.buf, nil
 }
 
-func (p *persistentPool) release(drv backend.GPUDriver) {
-	if p.file != nil {
-		p.file.Close()
-		p.file = nil
-		p.buf, p.bytes = nil, 0
-		return
+// release gives the buffer back; the pool allocates a new one when it is used again.
+func (p *persistentPool) release() {
+	if p.buf != nil {
+		p.free()
 	}
-	if p.buf != nil && drv != nil {
-		_ = drv.Free(p.buf)
-	}
-	p.buf, p.bytes = nil, 0
+	p.buf, p.bytes, p.free = nil, 0, nil
 }
 
 // warnIfOversubscribed reports, loudly, an allocation the card cannot hold.

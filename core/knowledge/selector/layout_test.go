@@ -34,14 +34,13 @@ func Test_newBuilder(t *testing.T) {
 		name string
 		tok  failTok
 	}{
-		{"EmptyBOS", failTok{empty: "", emptyBOS: true, fail: "-"}},
 		{"EmptySeparator", failTok{empty: SepText, fail: "-"}},
 		{"EmptyNewline", failTok{empty: NLText, fail: "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := newBuilder(tc.tok, 4)
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "empty BOS / separator / newline")
+			assert.Contains(t, err.Error(), "empty separator / newline")
 		})
 	}
 }
@@ -90,6 +89,15 @@ func Test_builder_layout(t *testing.T) {
 		assert.Equal(t, 11, l.qStart)
 		assert.Equal(t, len(l.tokens)-1, l.qEnd)
 		assert.Equal(t, int32(1), l.tokens[0], "BOS first")
+	})
+	t.Run("WithoutBOS", func(t *testing.T) {
+		b, err := newBuilder(failTok{emptyBOS: true, fail: "-"}, 4)
+		require.NoError(t, err)
+		l, err := b.layout("q?", []Candidate{{ID: "a", Text: "abcdefgh"}})
+		require.NoError(t, err)
+		assert.Equal(t, []int{0, 4, 6}, l.segStart[:3], "candidate, separator, question")
+		assert.Equal(t, []int{0, 1, 2}, l.segBucket[:3])
+		assert.Equal(t, 6, l.qStart)
 	})
 	t.Run("RejectsEmptyCandidateAndQuestion", func(t *testing.T) {
 		b, err := newBuilder(fakeTok{}, 8)

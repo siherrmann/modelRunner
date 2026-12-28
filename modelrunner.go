@@ -36,8 +36,10 @@ var _ API = (*ModelRunner)(nil)
 //   - QoS: the priority of the device work (QO_S_BACKGROUND keeps the desktop
 //     responsive).
 //   - GPULimitMB: the most device memory the models may take (0: all there is).
-//   - KVOffloadDisk: back the KV cache with a memory-mapped file instead of
-//     device memory, so the context is bounded by the disk.
+//   - KVOffload: where the KV cache lives: device memory (KV_OFFLOAD_NONE), host
+//     memory the device works on in place (KV_OFFLOAD_RAM: more room for weights
+//     and context, slower) or a mapped scratch file (KV_OFFLOAD_DISK: only on
+//     devices that map host memory).
 //   - ChunkStoreDir, ChunkStoreMaxBytes, ChunkStoreHostBytes, ChunkStoreDirect:
 //     the persistent KV chunk store of the language models ("" = off), its
 //     size on disk (0 = unbounded), its host-RAM tier and whether it reads
@@ -50,7 +52,7 @@ type Options struct {
 	Offload             core.OffloadStorage
 	QoS                 backend.GPUQoS
 	GPULimitMB          int
-	KVOffloadDisk       bool
+	KVOffload           core.KVOffload
 	ChunkStoreDir       string
 	ChunkStoreMaxBytes  int64
 	ChunkStoreHostBytes int64

@@ -2,7 +2,6 @@ package llm
 
 import (
 	"fmt"
-	"strings"
 
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
@@ -11,19 +10,19 @@ import (
 )
 
 const (
-	MIN_CONTEXT_SLOTS             = 512       // TODO: add info
-	FLASH_KV_BUDGET_BYTES   int64 = 128 << 30 // TODO: add info
-	DEFAULT_KV_BUDGET_BYTES int64 = 2 << 30   // TODO: add info
+	MIN_CONTEXT_SLOTS             = 512       // positions of the smallest context, see MinContextSlots
+	DISK_KV_BUDGET_BYTES    int64 = 128 << 30 // most the KV cache may take in a scratch file, see DiskKVBudget
+	DEFAULT_KV_BUDGET_BYTES int64 = 2 << 30   // what the KV cache may take in memory when nothing else is asked for
 )
 
 // MinContextSlots is the smallest context this engine will configure. Below
 // this a chat template's own system prompt does not fit, so a budget that
 // cannot afford it is an error rather than a clamp.
 
-// FlashKVBudgetBytes is the budget used when the KV cache is backed by a
+// DiskKVBudgetBytes is the budget used when the KV cache is backed by a
 // scratch file (--kv-offload disk) rather than device memory.
 //
-// The point of the flash backing is that the cache no longer has to fit in
+// The point of the file backing is that the cache no longer has to fit in
 // memory: the resident footprint is whatever the OS page cache keeps, and the
 // real ceiling is disk. So the budget that normally caps context length stops
 // being the binding constraint, and the model's own reported context length
@@ -37,8 +36,8 @@ const (
 type maxBufferReporter interface{ MaxBufferBytes() int64 }
 
 // TODO: add comment
-func FlashKVBudget(drv any, scratchDir string) int64 {
-	budget := FLASH_KV_BUDGET_BYTES
+func DiskKVBudget(drv any, scratchDir string) int64 {
+	budget := DISK_KV_BUDGET_BYTES
 	if r, ok := drv.(maxBufferReporter); ok {
 		if n := r.MaxBufferBytes(); n > 0 && n < budget {
 			budget = n
@@ -86,7 +85,7 @@ func ResolveContextSlots(cfg formats.ModelConfig, requested int, budgetBytes int
 			return 0, "", fmt.Errorf("requested context length %d exceeds what this checkpoint reports it was trained for (%d) -- raising it past the model's own limit produces degraded output, not more context", requested, modelMax)
 		}
 		if need := bytesAt(requested); need > budgetBytes {
-			return 0, "", fmt.Errorf("requested context length %d needs %.2f GB of KV cache but the budget is %.2f GB -- lower --context-length, raise --gpu-limit, or use --kv-offload disk to back the cache with a scratch file",
+			return 0, "", fmt.Errorf("requested context length %d needs %.2f GB of KV cache but the budget is %.2f GB -- lower --context-length, raise --gpu-limit, choose a 4-bit --kv-quant, or move the cache out of device memory with --kv-offload ram or disk",
 				requested, float64(need)/(1<<30), float64(budgetBytes)/(1<<30))
 		}
 		why := fmt.Sprintf("%d (explicitly requested; model supports %d, KV cache %.2f GB)", requested, modelMax, float64(bytesAt(requested))/(1<<30))
@@ -101,24 +100,24 @@ func ResolveContextSlots(cfg formats.ModelConfig, requested int, budgetBytes int
 		n /= 2
 	}
 	if n < MIN_CONTEXT_SLOTS {
-		return 0, "", fmt.Errorf("even the %d-token minimum context needs %.2f GB of KV cache, over the %.2f GB budget -- raise --gpu-limit or use --kv-offload disk to back the cache with a scratch file",
+		return 0, "", fmt.Errorf("even the %d-token minimum context needs %.2f GB of KV cache, over the %.2f GB budget -- raise --gpu-limit choose a 4-bit --kv-quant, or move the cache out of device memory with --kv-offload ram or disk",
 			MIN_CONTEXT_SLOTS, float64(bytesAt(MIN_CONTEXT_SLOTS))/(1<<30), float64(budgetBytes)/(1<<30))
 	}
 	got := bytesAt(n)
 	if n >= modelMax {
 		return graphs.KVSlots(n), fmt.Sprintf("%d (the model's full reported context; KV cache %.2f GB of %.2f GB budget)", n, float64(got)/(1<<30), float64(budgetBytes)/(1<<30)), nil
 	}
-	return graphs.KVSlots(n), fmt.Sprintf("%d (capped by the %.2f GB KV budget, using %.2f GB; model supports %d -- raise --gpu-limit or use --kv-offload disk for more)",
+	return graphs.KVSlots(n), fmt.Sprintf("%d (capped by the %.2f GB KV budget, using %.2f GB; model supports %d -- raise --gpu-limit or use --kv-offload ram or disk for more)",
 		n, float64(budgetBytes)/(1<<30), float64(got)/(1<<30), modelMax), nil
 }
 
-// TODO: add comment
-func kvSpecFor(cfg formats.ModelConfig, numLayers, nKVHeads, headDim, batch int, gemma4E, gemma4A, qwen35Hybrid bool) kvlayout.Spec {
-	spec := kvlayout.Spec{NumLayers: numLayers, Batch: batch, NumKVHeads: nKVHeads, HeadDim: headDim}
+// kvSpecFor describes the KV pool of a model without its slot count.
+func kvSpecFor(fam family, cfg formats.ModelConfig, nKVHeads, headDim, batch int) kvlayout.Spec {
+	spec := kvlayout.Spec{NumLayers: cfg.Trunk(), Batch: batch, NumKVHeads: nKVHeads, HeadDim: headDim}
 	// The window of each layer has to be the one the graph of that architecture
 	// builds its attention with, or the budget and the real pool disagree.
-	switch {
-	case cfg.Inkling != nil:
+	switch fam.stack {
+	case STACK_INKLING:
 		// one region per layer visit (looped layers run several times), windowed slots keep a ring
 		ic := inklingGraphConfig(cfg)
 		phys := ic.SlotPhys()
@@ -129,15 +128,17 @@ func kvSpecFor(cfg formats.ModelConfig, numLayers, nKVHeads, headDim, batch int,
 			}
 			return 0
 		}
-	case gemma4E:
+	case STACK_GEMMA_4_E:
 		spec.HeadDim = 0
 		spec.HeadDimFor = graphs.Gemma4ELayerHeadDim(cfg.LayerIsSWA, headDim)
 		spec.WindowFor = graphs.Gemma4EWindowFor(cfg.LayerIsSWA, int(cfg.SlidingWindow))
-	case gemma4A:
+	case STACK_GEMMA_4_A:
 		spec.WindowFor = graphs.Gemma4EWindowFor(cfg.LayerIsSWA, int(cfg.SlidingWindow))
-	case cfg.Qwen4 != nil:
+	case STACK_QWEN_4:
 		spec = graphs.Qwen4KVSpec(qwen4GraphConfig(cfg), 0, batch)
-	case qwen35Hybrid:
+	case STACK_NEMO_CHONK:
+		spec = graphs.NemoChonkKVSpec(nemoChonkGraphConfig(cfg), 0, batch)
+	case STACK_QWEN_35:
 		isLinear := cfg.LayerIsLinearAttn
 		spec.NumLayers = len(isLinear)
 		spec.HasKV = func(l int) bool { return !isLinear[l] }
@@ -147,11 +148,16 @@ func kvSpecFor(cfg formats.ModelConfig, numLayers, nKVHeads, headDim, batch int,
 	return spec
 }
 
+// kvSpecAt is spec with its slot count.
+func kvSpecAt(spec kvlayout.Spec, slots graphs.KVSlots) kvlayout.Spec {
+	spec.Slots = int(slots)
+	return spec
+}
+
 // ringSlackOf is kvlayout.RING_SLACK_SLOTS when some layer of the spec keeps only
 // a ring of its K/V at this context ceiling, 0 when every layer keeps every position.
 func ringSlackOf(spec kvlayout.Spec, slots graphs.KVSlots) int {
-	spec.Slots = int(slots)
-	l := kvlayout.Build(spec)
+	l := kvlayout.Build(kvSpecAt(spec, slots))
 	for j := 0; j < spec.NumLayers; j++ {
 		if l.RingOf(j) > 0 {
 			return kvlayout.RING_SLACK_SLOTS
@@ -174,10 +180,6 @@ func (mr *ModelRunner) ContextSlotsForBatch(batch int) (graphs.KVSlots, string, 
 		batch = 1
 	}
 	cfg := mr.Extractor.GetModelConfig()
-	arch := strings.ToLower(cfg.Architecture)
-	gemma4E := (strings.Contains(arch, "gemma4") || strings.Contains(arch, "gemma-4")) && mr.pleEmbedder != nil
-	qwen35Hybrid := len(cfg.LayerIsLinearAttn) > 0
-
 	nKVHeads := int(cfg.KVHeadCount)
 	if nKVHeads <= 0 {
 		nKVHeads = int(cfg.HeadCount)
@@ -191,10 +193,7 @@ func (mr *ModelRunner) ContextSlotsForBatch(batch int) (graphs.KVSlots, string, 
 		// slots whatever this call's batch size, which is budget / kvCacheSeqs.
 		batch = mr.kvCacheSeqs
 	}
-	gemma4A := !gemma4E && mr.pleEmbedder == nil &&
-		(strings.Contains(arch, "gemma4a") || strings.Contains(arch, "gemma-4-a") ||
-			((strings.Contains(arch, "gemma4") || strings.Contains(arch, "gemma-4")) && cfg.ExpertCount > 0))
-	spec := kvSpecFor(cfg, int(cfg.BlockCount), nKVHeads, headDim, batch, gemma4E, gemma4A, qwen35Hybrid)
+	spec := kvSpecFor(mr.family(), cfg, nKVHeads, headDim, batch)
 	return ResolveContextSlots(cfg, mr.RequestedContextLength, mr.KVBudgetBytes, spec, kvBytesPerFP32Byte(mr.kvQuantMode))
 }
 

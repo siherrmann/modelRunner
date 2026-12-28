@@ -123,7 +123,7 @@ func (c *CLI) addFlags(f *pflag.FlagSet) {
 	f.StringVar(&c.Offload, "offload", "ram", "where the weights that do not fit on the device live: ram, or disk for a scratch file the system pages in")
 	f.StringVar(&c.QoS, "gpu-qos", "background", "priority of the device work: background, default, high (high can starve the window server: only on a headless machine)")
 	f.IntVar(&c.GPULimitMB, "gpu-limit-mb", 0, "most device memory the models may take in MB (0: all there is); the layers beyond it stream")
-	f.StringVar(&c.KVOffload, "kv-offload", "memory", "where the KV cache lives: memory (device memory) or disk (a scratch file the system pages in)")
+	f.StringVar(&c.KVOffload, "kv-offload", "memory", "where the KV cache lives: memory (device memory), ram (host memory the device works on in place: more room for weights and context, slower) or disk (a scratch file the system pages in, only on devices that map host memory)")
 	f.StringVar(&c.ChunkStore, "chunk-store", "", "folder of the persistent KV chunk store: a later run whose prompt shares a prefix loads it instead of prefilling (default off)")
 	f.Float64Var(&c.ChunkStoreMaxGB, "chunk-store-max-gb", 0, "bound of the chunk store on disk in GB (0: unbounded)")
 	f.IntVar(&c.ChunkStoreHostMB, "chunk-store-host-mb", 0, "host-RAM tier of the chunk store in MB")
@@ -156,15 +156,16 @@ func (c *CLI) options() (modelrunner.Options, error) {
 	if err != nil {
 		return modelrunner.Options{}, fmt.Errorf("%w: --gpu-qos %q: %w", model.ErrInvalid, c.QoS, err)
 	}
-	if c.KVOffload != "memory" && c.KVOffload != "disk" {
-		return modelrunner.Options{}, fmt.Errorf("%w: --kv-offload %q: want memory or disk", model.ErrInvalid, c.KVOffload)
+	kvOffload, err := core.ParseKVOffload(c.KVOffload)
+	if err != nil {
+		return modelrunner.Options{}, fmt.Errorf("%w: --kv-offload: %w", model.ErrInvalid, err)
 	}
 	return modelrunner.Options{
 		Platform:            plat,
 		Offload:             offload,
 		QoS:                 qos,
 		GPULimitMB:          c.GPULimitMB,
-		KVOffloadDisk:       c.KVOffload == "disk",
+		KVOffload:           kvOffload,
 		ChunkStoreDir:       c.ChunkStore,
 		ChunkStoreMaxBytes:  int64(c.ChunkStoreMaxGB * (1 << 30)),
 		ChunkStoreHostBytes: int64(c.ChunkStoreHostMB) << 20,
@@ -258,8 +259,9 @@ func ModelFlags(f *pflag.FlagSet, m *model.Model) {
 
 // CompletionFlags registers on f the load flags of a language model into m.
 func CompletionFlags(f *pflag.FlagSet, m *model.Model) {
-	f.StringVar(&m.Projector, "projector", "", "the multimodal projector GGUF (mmproj) of a vision-language model")
-	f.StringVarP(&m.WeightQuant, "weight-quant", "w", "", "quantize a full-precision checkpoint on load: q4_k (default: keep the stored format)")
+	f.StringVar(&m.Projector, "projector", "", "the vision and audio towers of the model, an mmproj GGUF or a checkpoint folder (default: those next to the model)")
+	f.StringVar(&m.DraftHead, "draft-head", "", "GGUF with the multi-token-prediction head of the model, which drafts the next tokens; none loads none (default: the file mtp-<model file> next to the model)")
+	f.StringVarP(&m.WeightQuant, "weight-quant", "w", "", "format of all weights: native, q8_0, q6_k, q4_1, q4_k; smaller is faster and less accurate, weights that are smaller already stay (default: as stored, experts as far as the memory allows)")
 	f.StringVarP(&m.KVQuant, "kv-quant", "k", "", "KV cache format: q8_0 (default), q4_0, q4_1, fp32")
 	f.Float64Var(&m.PinnedRatio, "pinned-ratio", 0, "share of rows pinned on the device (0 to 1)")
 	f.IntVar(&m.ContextLength, "context-length", 0, "context window of one sequence in tokens (0: the largest the KV budget allows)")

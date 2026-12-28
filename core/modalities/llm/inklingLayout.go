@@ -5,38 +5,23 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/siherrmann/gpuer/backend"
 	gkvcache "github.com/siherrmann/gpuer/core/engine/kvcache"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/modalities/llm/graphs"
 )
 
-// Layer blobs of the Inkling 2 family (formats.InklingConfig). The projections keep their checkpoint format when the
-// GEMM kernels read it (else they are requantized to Q8_0); every small vector and table (norms, clip scales, the
+// Layer blobs of the Inkling 2 family (formats.InklingConfig). The projections are kept by the
+// rule of weightQuant.go; every small vector and table (norms, clip scales, the
 // relative-bias table, the convolution taps, the residual queries, the loop controllers) is stored as fp32. Layer 0
 // also carries the two model-level vectors the layer program reads (token_embd_norm, output_res_query).
-
-// inklingAlign is the byte alignment of every tensor in an Inkling layer blob.
-const inklingAlign = 256
-
-type inklingStore int
-
-const (
-	inklingKeep   inklingStore = iota // native GEMM format, copied as is
-	inklingQ8     inklingStore = iota // requantized to Q8_0
-	inklingQ4K    inklingStore = iota // requantized to Q4_K (unquantized checkpoint, q4_k weight quant)
-	inklingF32    inklingStore = iota // dequantized to fp32
-	inklingNoData inklingStore = iota // placeholder of a missing optional tensor
-)
 
 // inklingPlacement is one tensor of a layer blob.
 type inklingPlacement struct {
 	role   string // layout role (Extra key, or one of the standard roles below)
 	tensor string // GGUF tensor name
 	offset int64
-	bytes  int64
-	store  inklingStore
-	quant  backend.QuantType
+	cols   int // values per row
+	deviceWeight
 }
 
 // inklingRole describes one tensor of an Inkling layer: GGUF suffix, whether it is a GEMM weight and whether it must exist.
@@ -76,41 +61,8 @@ var inklingLoopControllers = func() []inklingRole {
 // inklingGlobalRoles are the model-level vectors packed into layer 0.
 var inklingGlobalRoles = []inklingRole{{"token_embd_norm", "token_embd_norm.weight", false}, {"output_res_query", "output_res_query.weight", false}}
 
-func tensorElems(t formats.TensorInfo) int {
-	n := 1
-	for _, d := range t.Dims {
-		n *= int(d)
-	}
-	return n
-}
-
-// inklingGEMMQuant maps a GGUF type to the backend format the GEMM kernels read natively (ok=false: needs a requant).
-func inklingGEMMQuant(ggmlType uint32) (backend.QuantType, bool) {
-	switch ggmlType {
-	case 0:
-		return backend.QUANT_FP_32, true
-	case 1:
-		return backend.QUANT_FP_16, true
-	case 2:
-		return backend.QUANT_Q_4_0, true
-	case 3:
-		return backend.QUANT_Q_4_1, true
-	case 8:
-		return backend.QUANT_Q_8_0, true
-	case 12:
-		return backend.QUANT_Q_4_K, true
-	case 13:
-		return backend.QUANT_Q_5_K, true
-	case 14:
-		return backend.QUANT_Q_6_K, true
-	case 30:
-		return backend.QUANT_BF_16, true
-	}
-	return 0, false
-}
-
 // inklingLayerPlan places every tensor of layer blockIdx; the same plan drives the layout and the packing.
-func inklingLayerPlan(ex formats.LayerWeightExtractor, blockIdx int, quantType string) ([]inklingPlacement, int64, error) {
+func inklingLayerPlan(ex formats.LayerWeightExtractor, blockIdx int, quant weightQuant) ([]inklingPlacement, int64, error) {
 	var out []inklingPlacement
 	var cur int64
 	place := func(r inklingRole, name string) error {
@@ -118,27 +70,15 @@ func inklingLayerPlan(ex formats.LayerWeightExtractor, blockIdx int, quantType s
 		if !ok {
 			return nil
 		}
-		p := inklingPlacement{role: r.role, tensor: name, offset: cur}
-		n := tensorElems(t)
-		switch {
-		case !r.weight:
-			p.store, p.quant, p.bytes = inklingF32, backend.QUANT_FP_32, int64(n)*4
-		default:
-			if k, requant := q4KRequantPlan(quantType, t, t.Data, true); requant {
-				p.store, p.quant, p.bytes = inklingQ4K, backend.QUANT_Q_4_K, formats.Q4_KBytesForElemCount(k)
-			} else if q, native := inklingGEMMQuant(t.Type); native {
-				p.store, p.quant, p.bytes = inklingKeep, q, int64(len(t.Data))
-			} else if n%32 == 0 {
-				p.store, p.quant, p.bytes = inklingQ8, backend.QUANT_Q_8_0, formats.Q8_0BytesForElemCount(n)
-			} else {
-				return fmt.Errorf("layer %d: %s has ggml type %d, which no GEMM kernel reads and which cannot be requantized (%d values)", blockIdx, name, t.Type, n)
-			}
+		p := inklingPlacement{role: r.role, tensor: name, offset: cur, cols: rowWidth(ex, t), deviceWeight: newDeviceWeight(0, tensorElems(t))}
+		if r.weight {
+			p.deviceWeight = quant.weight(t, p.cols)
 		}
-		if p.store == inklingKeep && p.bytes == 0 {
+		if p.bytes == 0 {
 			return fmt.Errorf("layer %d: tensor %s has no data", blockIdx, name)
 		}
 		out = append(out, p)
-		cur += (p.bytes + inklingAlign - 1) / inklingAlign * inklingAlign
+		cur += alignBlob(p.bytes)
 		return nil
 	}
 	roles := append(append([]inklingRole(nil), inklingLayerRoles...), inklingLoopControllers...)
@@ -159,8 +99,8 @@ func inklingLayerPlan(ex formats.LayerWeightExtractor, blockIdx int, quantType s
 
 // computeInklingLayerLayout is computeLayerLayout for the Inkling 2 family: standard roles where they exist (Q/K/V/O,
 // the SWA input norm, the FFN norm, the fp32 router), every other tensor as an Extra role.
-func computeInklingLayerLayout(ex formats.LayerWeightExtractor, blockIdx int, cfg formats.ModelConfig, quantType string) (gkvcache.TransformerWeightsLayout, error) {
-	plan, total, err := inklingLayerPlan(ex, blockIdx, quantType)
+func computeInklingLayerLayout(ex formats.LayerWeightExtractor, blockIdx int, cfg formats.ModelConfig, quant weightQuant) (gkvcache.TransformerWeightsLayout, error) {
+	plan, total, err := inklingLayerPlan(ex, blockIdx, quant)
 	if err != nil {
 		return gkvcache.TransformerWeightsLayout{}, err
 	}
@@ -172,18 +112,10 @@ func computeInklingLayerLayout(ex formats.LayerWeightExtractor, blockIdx int, cf
 	if blockIdx < len(cfg.LayerKVHeadCounts) && cfg.LayerKVHeadCounts[blockIdx] > 0 {
 		nKV = int(cfg.LayerKVHeadCounts[blockIdx])
 	}
-	lay := gkvcache.TransformerWeightsLayout{
-		HiddenDim: int(cfg.EmbeddingDim), NumHeads: nHeads, NumKVHeads: nKV, HeadDim: headDim, IntermediateDim: int(cfg.RoutedExpertFF),
-		InputRMSNormOffset: -1, WqOffset: -1, WqBiasOffset: -1, WkOffset: -1, WkBiasOffset: -1, WvOffset: -1, WvBiasOffset: -1, WoOffset: -1,
-		PostRMSNormOffset: -1, PostAttnRMSNormOffset: -1, FFNRMSNormOffset: -1, PostFFWRMSNormOffset: -1, PostLayerNormOffset: -1, PostNormOffset: -1,
-		WgateOffset: -1, WupOffset: -1, WdownOffset: -1, InpGateOffset: -1, ProjOffset: -1, WqNormOffset: -1, WkNormOffset: -1,
-		RouterOffset: -1, SinksOffset: -1, SSMConv1DOffset: -1, SSMQKVOffset: -1, SSMGateOffset: -1, SSMAlphaOffset: -1, SSMBetaOffset: -1,
-		SSMAOffset: -1, SSMDtBiasOffset: -1, SSMNormOffset: -1, SSMOutOffset: -1,
-		TotalBytes: total, LayerOutputScale: 1, RMSNormEPS: cfg.RMSNormEPS, NormType: 1, RefKVLayer: blockIdx, NoRoPE: true,
-		IsSWA: blockIdx < len(cfg.LayerIsSWA) && cfg.LayerIsSWA[blockIdx], SlidingWindow: int(cfg.SlidingWindow),
-		IsMoE: true, NumExperts: int(cfg.RoutedExperts), ExpertsUsed: int(cfg.RoutedExpertsUsed), RouterQuant: backend.QUANT_FP_32,
-		Extra: map[string]gkvcache.ExtraTensor{},
-	}
+	lay := newRoleLayout(cfg, blockIdx, total)
+	lay.NumHeads, lay.NumKVHeads, lay.HeadDim = nHeads, nKV, headDim
+	lay.NormType, lay.NoRoPE, lay.IsMoE = 1, true, true
+	lay.IsSWA, lay.SlidingWindow = blockIdx < len(cfg.LayerIsSWA) && cfg.LayerIsSWA[blockIdx], int(cfg.SlidingWindow)
 	if lay.RMSNormEPS <= 0 {
 		lay.RMSNormEPS = 1e-6
 	}
@@ -216,8 +148,8 @@ func computeInklingLayerLayout(ex formats.LayerWeightExtractor, blockIdx int, cf
 }
 
 // packInklingLayerData builds the layer blob of computeInklingLayerLayout.
-func packInklingLayerData(ex formats.LayerWeightExtractor, blockIdx int, layout gkvcache.TransformerWeightsLayout, quantType string) ([]byte, error) {
-	plan, total, err := inklingLayerPlan(ex, blockIdx, quantType)
+func packInklingLayerData(ex formats.LayerWeightExtractor, blockIdx int, layout gkvcache.TransformerWeightsLayout, quant weightQuant) ([]byte, error) {
+	plan, total, err := inklingLayerPlan(ex, blockIdx, quant)
 	if err != nil {
 		return nil, err
 	}
@@ -230,29 +162,8 @@ func packInklingLayerData(ex formats.LayerWeightExtractor, blockIdx int, layout 
 		if !ok {
 			return nil, fmt.Errorf("inkling2: tensor %s vanished", p.tensor)
 		}
-		dst := buf[p.offset : p.offset+p.bytes]
-		switch p.store {
-		case inklingKeep:
-			copy(dst, t.Data)
-		case inklingF32:
-			if t.Type == 0 {
-				copy(dst, t.Data)
-			} else if err := formats.DequantizeTensor(t, dst); err != nil {
-				return nil, fmt.Errorf("inkling2: %s: %w", p.tensor, err)
-			}
-		case inklingQ8, inklingQ4K:
-			f32 := make([]byte, tensorElems(t)*4)
-			if err := formats.DequantizeTensor(t, f32); err != nil {
-				return nil, fmt.Errorf("inkling2: %s: %w", p.tensor, err)
-			}
-			if p.store == inklingQ8 {
-				err = formats.QuantizeF32ToQ8_0Bytes(f32, dst)
-			} else {
-				err = formats.QuantizeF32ToQ4_KBytes(f32, dst)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("inkling2: requantizing %s: %w", p.tensor, err)
-			}
+		if err := convertTensor(t, p.cols, p.typ, buf[p.offset:][:p.bytes]); err != nil {
+			return nil, fmt.Errorf("inkling2: %s: %w", p.tensor, err)
 		}
 	}
 	return buf, nil

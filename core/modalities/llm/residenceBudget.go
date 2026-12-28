@@ -1,8 +1,7 @@
 package llm
 
 import (
-	"strings"
-
+	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats"
 	"github.com/siherrmann/modelrunner/core/graph/kvlayout"
 )
@@ -23,19 +22,13 @@ const (
 // prefill scratch (measured ~0.35 GB on Qwen3.5-27B, rounded up).
 
 // TODO: add comment
-func estimateKVPoolBytes(cfg formats.ModelConfig, requested int, budget int64, kvQuantMode string, fileBacked bool) int64 {
-	return estimateKVPoolBytesBatch(cfg, requested, budget, kvQuantMode, fileBacked, 1)
+func estimateKVPoolBytes(fam family, cfg formats.ModelConfig, requested int, budget int64, kvQuantMode string) int64 {
+	return estimateKVPoolBytesBatch(fam, cfg, requested, budget, kvQuantMode, 1)
 }
 
 // estimateKVPoolBytesBatch is estimateKVPoolBytes for batch sequences sharing the pool.
-func estimateKVPoolBytesBatch(cfg formats.ModelConfig, requested int, budget int64, kvQuantMode string, fileBacked bool, batch int) int64 {
+func estimateKVPoolBytesBatch(fam family, cfg formats.ModelConfig, requested int, budget int64, kvQuantMode string, batch int) int64 {
 	batch = max(batch, 1)
-	if fileBacked {
-		return 0
-	}
-	arch := strings.ToLower(cfg.Architecture)
-	gemma4E := strings.Contains(arch, "gemma4") || strings.Contains(arch, "gemma-4")
-	qwen35Hybrid := len(cfg.LayerIsLinearAttn) > 0
 	nKVHeads := int(cfg.KVHeadCount)
 	if nKVHeads <= 0 {
 		nKVHeads = int(cfg.HeadCount)
@@ -44,7 +37,7 @@ func estimateKVPoolBytesBatch(cfg formats.ModelConfig, requested int, budget int
 	if headDim <= 0 {
 		headDim = 256
 	}
-	spec := kvSpecFor(cfg, int(cfg.BlockCount), nKVHeads, headDim, batch, gemma4E, false, qwen35Hybrid)
+	spec := kvSpecFor(fam, cfg, nKVHeads, headDim, batch)
 	slots, _, err := ResolveContextSlots(cfg, requested, budget, spec, kvBytesPerFP32Byte(kvQuantMode))
 	if err != nil {
 		return budget
@@ -53,11 +46,12 @@ func estimateKVPoolBytesBatch(cfg formats.ModelConfig, requested int, budget int
 	return int64(float64(kvlayout.Build(spec).BytesFP32()) * kvBytesPerFP32Byte(kvQuantMode))
 }
 
-// KVPoolBytes is the KV pool this runner allocates for batch sequences: the context it will run with (RequestedContextLength, else the largest the budget affords) times
-// batch, in the pool's format -- never more than the KV budget, which is only the ceiling. The VRAM plan reserves this, not the ceiling.
+// KVPoolBytes is the device memory the KV pool of this runner takes for batch sequences: the context it will run with (RequestedContextLength, else the largest the budget
+// affords) times batch, in the pool's format -- never more than the KV budget, which is only the ceiling, and nothing for a cache that lives elsewhere (KVOffload).
+// The VRAM plan reserves this, not the ceiling.
 func (mr *ModelRunner) KVPoolBytes(batch int) int64 {
-	if mr == nil || mr.Extractor == nil {
+	if mr == nil || mr.Extractor == nil || mr.KVOffload != core.KV_OFFLOAD_NONE {
 		return 0
 	}
-	return estimateKVPoolBytesBatch(mr.Extractor.GetModelConfig(), mr.RequestedContextLength, mr.KVBudgetBytes, mr.kvQuantMode, false, batch)
+	return estimateKVPoolBytesBatch(mr.family(), mr.Extractor.GetModelConfig(), mr.RequestedContextLength, mr.KVBudgetBytes, mr.kvQuantMode, batch)
 }

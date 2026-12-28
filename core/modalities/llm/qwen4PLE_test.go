@@ -74,7 +74,7 @@ func qwen4TinyPLEQ8(t *testing.T) (formats.ModelConfig, map[string]formats.Tenso
 			b = append(b, blk...)
 		}
 		name := fmt.Sprintf("%sngram_embedding.shard_%d.weight", p, i)
-		tensors[name] = formats.TensorInfo{Name: name, Type: qwen4Q8_0, Dims: []uint64{5, 32}, Data: b}
+		tensors[name] = formats.TensorInfo{Name: name, Type: 8, Dims: []uint64{5, 32}, Data: b}
 	}
 	return cfg, tensors
 }
@@ -96,7 +96,8 @@ func TestNewQwen4PLETable(t *testing.T) {
 		cfg, tensors := qwen4TinyPLEQ8(t)
 		tb, err := newQwen4PLETable(extractorMock(t, cfg, tensors), cfg, 1)
 		require.NoError(t, err)
-		assert.True(t, tb.q8)
+		assert.Equal(t, uint32(8), tb.typ)
+		assert.Equal(t, 34, tb.rowBytes)
 		assert.Equal(t, 32, tb.dim)
 	})
 	t.Run("refuses shards of mixed types", func(t *testing.T) {
@@ -106,7 +107,7 @@ func TestNewQwen4PLETable(t *testing.T) {
 		sh.Type = safetensors.TYPE_F_8_E_4_M_3
 		tensors[name] = sh
 		_, err := newQwen4PLETable(extractorMock(t, cfg, tensors), cfg, 1)
-		assert.ErrorContains(t, err, "want FP8 or Q8_0 rows")
+		assert.ErrorContains(t, err, "shard 0 of type")
 	})
 	t.Run("refuses a table shorter than the hash heads address", func(t *testing.T) {
 		cfg, tensors := qwen4TinyPLE(t, 0x3F00)
@@ -173,7 +174,7 @@ func TestQwen4PLETable_embed(t *testing.T) {
 		require.NoError(t, err)
 		// head 0 (bigram): (2*3 ^ 1*5) mod 5 = 3; head 1 (trigram): (6 ^ 5 ^ 4*7) mod 5 + 5 = 31 mod 5 + 5 = 6
 		dst := make([]float32, 4)
-		tb.embed([]int64{2, 1, 4}, dst)
+		require.NoError(t, tb.embed([]int64{2, 1, 4}, dst))
 		assert.Equal(t, []float32{1.5, -1.5, 3, -3}, dst)
 	})
 	t.Run("decodes Q8_0 rows with their block scale", func(t *testing.T) {
@@ -181,9 +182,31 @@ func TestQwen4PLETable_embed(t *testing.T) {
 		tb, err := newQwen4PLETable(extractorMock(t, cfg, tensors), cfg, 1)
 		require.NoError(t, err)
 		dst := make([]float32, 64)
-		tb.embed([]int64{2, 1, 4}, dst) // rows 3 and 6, as above
+		require.NoError(t, tb.embed([]int64{2, 1, 4}, dst)) // rows 3 and 6, as above
 		assert.Equal(t, []float32{1.5, -1.5}, dst[:2])
 		assert.Equal(t, []float32{3, -3}, dst[32:34])
+	})
+}
+
+func TestQwen4PLETable_decode(t *testing.T) {
+	t.Run("a row of a ggml type", func(t *testing.T) {
+		row := make([]byte, 20) // Q4_1: scale 2, minimum -1, the codes 1 and 0 in turn
+		binary.LittleEndian.PutUint16(row, 0x4000)
+		binary.LittleEndian.PutUint16(row[2:], 0xBC00)
+		for i := 4; i < 20; i += 2 {
+			row[i] = 0x11
+		}
+		dst := make([]float32, 32)
+		require.NoError(t, (&qwen4PLETable{typ: 3, scale: 0.5}).decode(row, dst))
+		assert.Equal(t, []float32{0.5, -0.5, 0.5, -0.5}, dst[:4])
+	})
+	t.Run("a row of FP8 values", func(t *testing.T) {
+		dst := make([]float32, 2)
+		require.NoError(t, (&qwen4PLETable{typ: safetensors.TYPE_F_8_E_4_M_3, scale: 2}).decode([]byte{0x38, 0xB8}, dst))
+		assert.Equal(t, []float32{2, -2}, dst)
+	})
+	t.Run("refuses a row of another size", func(t *testing.T) {
+		assert.ErrorContains(t, (&qwen4PLETable{typ: safetensors.TYPE_F_8_E_4_M_3}).decode(make([]byte, 3), make([]float32, 2)), "3 bytes")
 	})
 }
 

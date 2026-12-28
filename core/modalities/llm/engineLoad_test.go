@@ -618,6 +618,11 @@ func TestNewModelRunner(t *testing.T) {
 		assert.Error(t, err)
 	})
 
+	t.Run("an unknown weight format fails before the file is looked at", func(t *testing.T) {
+		_, err := NewModelRunner("none.gguf", RunnerOptions{Platform: gpuer.PLATFORM_CPU, WeightQuant: "q3_k"})
+		assert.ErrorContains(t, err, "unknown weight format")
+	})
+
 	t.Run("quantizes an unquantized checkpoint to the requested format", func(t *testing.T) {
 		path := writeValidLlamaGGUF(t)
 		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0, WeightQuant: "q4_k"})
@@ -625,12 +630,12 @@ func TestNewModelRunner(t *testing.T) {
 		require.NotNil(t, mr)
 		defer mr.Close()
 
-		assert.Equal(t, "q4_k", mr.quantization, "the synthetic checkpoint's attn_q tensor is fp32, so a requested q4_k is applied as it loads")
+		assert.Equal(t, "none as q4_k", mr.quantization)
 	})
 
 	t.Run("leaves an unquantized checkpoint alone when nothing is requested", func(t *testing.T) {
 		path := writeValidLlamaGGUF(t)
-		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0, WeightQuant: "none"})
+		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0, WeightQuant: "native"})
 		require.NoError(t, err)
 		require.NotNil(t, mr)
 		defer mr.Close()
@@ -644,7 +649,7 @@ func TestNewModelRunner(t *testing.T) {
 	})
 
 	t.Run("the KV cache is quantized to q8_0 by default, with no env opt-in", func(t *testing.T) {
-		path := writeValidLlamaGGUF(t)
+		path := writeMultiLayerLlamaGGUFSeeded(t, 1, 0)
 		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0, WeightQuant: "q4_k", KVQuant: "q8_0", QoS: backend.QO_S_BACKGROUND})
 		require.NoError(t, err)
 		require.NotNil(t, mr)
@@ -654,7 +659,7 @@ func TestNewModelRunner(t *testing.T) {
 	})
 
 	t.Run("an empty KV format means the default, q8_0", func(t *testing.T) {
-		path := writeValidLlamaGGUF(t)
+		path := writeMultiLayerLlamaGGUFSeeded(t, 1, 0)
 		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0})
 		require.NoError(t, err)
 		require.NotNil(t, mr)
@@ -664,7 +669,7 @@ func TestNewModelRunner(t *testing.T) {
 	})
 
 	t.Run("q4_0 selects the 24-byte block_q4_1 format", func(t *testing.T) {
-		path := writeValidLlamaGGUF(t)
+		path := writeMultiLayerLlamaGGUFSeeded(t, 1, 0)
 		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0, WeightQuant: "q4_k", KVQuant: "q4_0", QoS: backend.QO_S_BACKGROUND})
 		require.NoError(t, err)
 		require.NotNil(t, mr)
@@ -685,47 +690,11 @@ func TestNewModelRunner(t *testing.T) {
 
 	t.Run("accepts a QoS override without error", func(t *testing.T) {
 		path := writeValidLlamaGGUF(t)
-		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0, WeightQuant: "none", QoS: backend.QO_S_HIGH})
+		mr, err := NewModelRunner(path, RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0, WeightQuant: "native", QoS: backend.QO_S_HIGH})
 		require.NoError(t, err)
 		require.NotNil(t, mr)
 		mr.Close()
 	})
-}
-
-// TODO: add comment
-func TestResolveWeightQuant(t *testing.T) {
-	cases := []struct {
-		name     string
-		detected string
-		request  string
-		explicit bool
-		want     string
-		wantErr  bool
-	}{
-		{name: "unquantized file, q4_k requested", detected: "none", request: "q4_k", explicit: true, want: "q4_k"},
-		{name: "unquantized file, q4_k by default", detected: "none", request: "q4_k", want: "q4_k"},
-		{name: "the _m and _s spellings mean the same thing", detected: "none", request: "Q4_K_M", explicit: true, want: "q4_k"},
-		{name: "unquantized file, nothing requested", detected: "none", request: "none", explicit: true, want: "none"},
-
-		{name: "q4_k file is left as q4_k", detected: "q4_k", request: "q4_k", explicit: true, want: "q4_k"},
-		{name: "q8_0 file is not touched by the q4_k DEFAULT", detected: "q8_0", request: "q4_k", want: "q8_0"},
-		{name: "q8_0 file is not touched by an explicit none", detected: "q8_0", request: "none", explicit: true, want: "q8_0"},
-
-		{name: "q8_0 file, q4_k explicitly demanded", detected: "q8_0", request: "q4_k", explicit: true, wantErr: true},
-		{name: "unquantized file, unimplemented format demanded", detected: "none", request: "q3_k", explicit: true, wantErr: true},
-		{name: "unimplemented format merely defaulted is not an error", detected: "none", request: "q3_k", want: "none"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := resolveWeightQuant(c.detected, c.request, c.explicit)
-			if c.wantErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
-		})
-	}
 }
 
 func TestResolveKVBudgetBytes(t *testing.T) {
@@ -772,7 +741,7 @@ func TestResolveKVQuantMode(t *testing.T) {
 	both := kvQuantKernels("q8_0", "q4_1")
 
 	t.Run("q8_0 is honoured when the backend has its kernels", func(t *testing.T) {
-		mode, note := resolveKVQuantMode("q8_0", both)
+		mode, note := resolveKVQuantMode("q8_0", 64, both)
 		assert.Equal(t, "q8_0", mode)
 		assert.Empty(t, note)
 		assert.InDelta(t, 36.0/128.0, kvBytesPerFP32Byte(mode), 1e-9, "a quantized pool shrinks the context-slot budget's bytes per token")
@@ -780,7 +749,7 @@ func TestResolveKVQuantMode(t *testing.T) {
 
 	t.Run("q4_0 and q4_1 both resolve onto the 24-byte block_q4_1", func(t *testing.T) {
 		for _, format := range []string{"q4_0", "q4_1", "Q4_0"} {
-			mode, note := resolveKVQuantMode(format, both)
+			mode, note := resolveKVQuantMode(format, 64, both)
 			assert.Equal(t, "q4_1", mode, format)
 			assert.Empty(t, note, format)
 		}
@@ -790,7 +759,7 @@ func TestResolveKVQuantMode(t *testing.T) {
 
 	t.Run("fp32 and its spellings keep the full-precision pool, silently", func(t *testing.T) {
 		for _, format := range []string{"", "fp32", "f32", "none", "off"} {
-			mode, note := resolveKVQuantMode(format, both)
+			mode, note := resolveKVQuantMode(format, 64, both)
 			assert.Empty(t, mode, format)
 			assert.Empty(t, note, format)
 			assert.Equal(t, 1.0, kvBytesPerFP32Byte(mode))
@@ -799,7 +768,7 @@ func TestResolveKVQuantMode(t *testing.T) {
 
 	t.Run("formats this engine does not implement fall back to fp32 with a note", func(t *testing.T) {
 		for _, format := range []string{"fp16", "fp8", "fp4", "turbo4"} {
-			mode, note := resolveKVQuantMode(format, both)
+			mode, note := resolveKVQuantMode(format, 64, both)
 			assert.Empty(t, mode, format)
 			assert.Contains(t, note, "not implemented", format)
 		}
@@ -807,15 +776,21 @@ func TestResolveKVQuantMode(t *testing.T) {
 
 	t.Run("a backend without the kernels falls back to fp32 and says so", func(t *testing.T) {
 		for _, engine := range []any{nil, struct{}{}, kvQuantKernels(), kvQuantKernels("q4_1")} {
-			mode, note := resolveKVQuantMode("q8_0", engine)
+			mode, note := resolveKVQuantMode("q8_0", 64, engine)
 			assert.Empty(t, mode)
 			assert.Contains(t, note, "no q8_0 KV-cache kernels")
 		}
 	})
 
+	t.Run("rows that are no whole blocks keep fp32", func(t *testing.T) {
+		mode, note := resolveKVQuantMode("q8_0", 48, both)
+		assert.Empty(t, mode)
+		assert.Contains(t, note, "blocks of 32 values")
+	})
+
 	t.Run("the batched decode kernel alone is not enough: the quantizing store is needed too", func(t *testing.T) {
 		e := fakeKVQuantEngine{string(backend.FlashDecodePartialQuantKernel("q8_0")): true}
-		mode, _ := resolveKVQuantMode("q8_0", e)
+		mode, _ := resolveKVQuantMode("q8_0", 64, e)
 		assert.Empty(t, mode)
 	})
 
@@ -881,22 +856,19 @@ type pointerArgDriver struct {
 
 func (d pointerArgDriver) NeedsPointerArgICBKernels() bool { return d.pointerArgs }
 
-func Test_weightChunkSafetyBytesFor(t *testing.T) {
+func TestBufferLimitFor(t *testing.T) {
 	g, _ := newCPUCtx(t)
 	t.Run("a driver that binds raw pointers has no offset limit", func(t *testing.T) {
-		assert.Equal(t, int64(1)<<60, weightChunkSafetyBytesFor(pointerArgDriver{GPUDriver: g.Driver, pointerArgs: true}))
+		assert.Equal(t, int64(1)<<60, bufferLimitFor(pointerArgDriver{GPUDriver: g.Driver, pointerArgs: true}))
 	})
 	t.Run("a driver that does not keeps the buffer offset limit", func(t *testing.T) {
-		assert.Equal(t, gkvcache.WEIGHT_CHUNK_SAFETY_BYTES, weightChunkSafetyBytesFor(pointerArgDriver{GPUDriver: g.Driver, pointerArgs: false}))
+		assert.Equal(t, gkvcache.WEIGHT_CHUNK_SAFETY_BYTES, bufferLimitFor(pointerArgDriver{GPUDriver: g.Driver, pointerArgs: false}))
 	})
 	t.Run("a driver without the capability keeps the limit", func(t *testing.T) {
-		assert.Equal(t, gkvcache.WEIGHT_CHUNK_SAFETY_BYTES, weightChunkSafetyBytesFor(struct{ backend.GPUDriver }{g.Driver}))
+		assert.Equal(t, gkvcache.WEIGHT_CHUNK_SAFETY_BYTES, bufferLimitFor(struct{ backend.GPUDriver }{g.Driver}))
 	})
 	t.Run("the CPU backend counts as a raw pointer one", func(t *testing.T) {
-		if _, ok := g.Driver.(interface{ NeedsPointerArgICBKernels() bool }); !ok {
-			t.Skip("the CPU driver does not declare pointer argument kernels")
-		}
-		assert.Equal(t, int64(1)<<60, weightChunkSafetyBytesFor(g.Driver))
+		assert.Equal(t, int64(1)<<60, bufferLimitFor(g.Driver))
 	})
 }
 
@@ -913,52 +885,4 @@ func Test_canonicalKVQuantMode(t *testing.T) {
 	} {
 		assert.Equal(t, want, canonicalKVQuantMode(in), "%q", in)
 	}
-}
-
-func Test_quantizeWholeTensorToQ4_K(t *testing.T) {
-	f32 := func(rows, cols int) formats.TensorInfo {
-		vals := make([]float32, rows*cols)
-		for i := range vals {
-			vals[i] = float32(i%11) - 5
-		}
-		return formats.TensorInfo{Type: 0, Dims: []uint64{uint64(cols), uint64(rows)}, Data: sliceAsBytes(vals)}
-	}
-	t.Run("quantizes a matrix of whole super-blocks", func(t *testing.T) {
-		info := f32(256, 256)
-		out, ok := quantizeWholeTensorToQ4_K("q4_k", info)
-		require.True(t, ok)
-		assert.Len(t, out, int(formats.Q4_KBytesForElemCount(256*256)))
-	})
-	t.Run("matches quantizing the whole matrix in one go", func(t *testing.T) {
-		info := f32(256, 512)
-		out, ok := quantizeWholeTensorToQ4_K("q4_k", info)
-		require.True(t, ok)
-		want := make([]byte, formats.Q4_KBytesForElemCount(256*512))
-		require.NoError(t, formats.QuantizeF32ToQ4_KBytes(info.Data, want))
-		assert.Equal(t, want, out)
-	})
-	t.Run("a matrix taller than the working chunk is processed in row chunks", func(t *testing.T) {
-		info := f32(2304, 256)
-		out, ok := quantizeWholeTensorToQ4_K("q4_k", info)
-		require.True(t, ok)
-		want := make([]byte, formats.Q4_KBytesForElemCount(2304*256))
-		require.NoError(t, formats.QuantizeF32ToQ4_KBytes(info.Data, want))
-		assert.Equal(t, want, out)
-	})
-	t.Run("fp16 sources are widened first", func(t *testing.T) {
-		vals := make([]byte, 256*2*2)
-		_, ok := quantizeWholeTensorToQ4_K("q4_k", formats.TensorInfo{Type: 1, Dims: []uint64{256, 2}, Data: vals})
-		assert.False(t, ok, "the second dimension is not a multiple of 256, which the plan requires")
-	})
-	t.Run("other target formats and ineligible tensors are declined", func(t *testing.T) {
-		info := f32(256, 256)
-		_, ok := quantizeWholeTensorToQ4_K("q8_0", info)
-		assert.False(t, ok)
-		_, ok = quantizeWholeTensorToQ4_K("q4_k", formats.TensorInfo{Type: 12, Dims: []uint64{256, 2}, Data: make([]byte, 288)})
-		assert.False(t, ok, "already quantized")
-		_, ok = quantizeWholeTensorToQ4_K("q4_k", formats.TensorInfo{Type: 0, Dims: []uint64{256}, Data: info.Data[:1024]})
-		assert.False(t, ok, "a vector has no rows to chunk")
-		_, ok = quantizeWholeTensorToQ4_K("q4_k", formats.TensorInfo{Type: 0, Dims: []uint64{256, 256}})
-		assert.False(t, ok, "no data")
-	})
 }

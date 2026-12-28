@@ -56,10 +56,10 @@ func TestOpen(t *testing.T) {
 		require.Error(t, err)
 	})
 	t.Run("OwnRunnerWithoutBOS", func(t *testing.T) {
-		// the toy tokenizer has no BOS token: the layout cannot be built and the runner opened here is closed again
-		_, err := Open(Options{Model: tinyModel(t), Platform: "cpu", KVBudgetBytes: 64 << 20, Config: tinyConfig()})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "empty BOS")
+		s, err := Open(Options{Model: tinyModel(t), Platform: "cpu", KVBudgetBytes: 64 << 20, Config: tinyConfig()})
+		require.NoError(t, err)
+		assert.Empty(t, s.b.bos, "the toy tokenizer has no BOS token")
+		assert.NoError(t, s.Close())
 	})
 	t.Run("BorrowedRunnerWithSignature", func(t *testing.T) {
 		model := tinyModel(t)
@@ -73,12 +73,15 @@ func TestOpen(t *testing.T) {
 		assert.Same(t, c, s.Config())
 		assert.NoError(t, s.Close())
 	})
-	t.Run("BorrowedRunnerBadTokenizerStaysOpen", func(t *testing.T) {
+	t.Run("BorrowedRunnerWithoutBOSStaysOpen", func(t *testing.T) {
 		model := tinyModel(t)
 		mr := tinyRunner(t, model)
 		mr.Tokenizer.SetBOS(-1)
-		_, err := Open(Options{Model: model, Runner: mr, Config: tinyConfig()})
-		require.Error(t, err)
+		s, err := Open(Options{Model: model, Runner: mr, Config: tinyConfig()})
+		require.NoError(t, err)
+		assert.Empty(t, s.b.bos)
+		require.NoError(t, s.Close())
+		assert.NotNil(t, mr.Gpuer, "the runner belongs to the caller")
 		_, err = mr.Tokenizer.Encode("abc", true, false)
 		assert.NoError(t, err)
 	})

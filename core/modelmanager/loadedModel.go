@@ -3,6 +3,7 @@ package modelmanager
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync"
 
 	"github.com/siherrmann/gpuer"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
+	"github.com/siherrmann/modelrunner/core/modalities/vlm"
 	"github.com/siherrmann/modelrunner/model"
 )
 
@@ -114,6 +116,10 @@ func LoadModelAtFloor(ctx context.Context, md model.Model, arena *llm.SharedWeig
 	if maxBatch <= 0 {
 		maxBatch = DEFAULT_MAX_BATCH
 	}
+	kvOffload, err := core.ParseKVOffload(md.KVOffload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load %s: %w", md.Path, err)
+	}
 	pipe, err := llm.NewModelRunner(md.Path, llm.RunnerOptions{
 		Platform:       gpuer.PLATFORM_AUTO,
 		OffloadStorage: core.OFFLOAD_DISK,
@@ -130,12 +136,15 @@ func LoadModelAtFloor(ctx context.Context, md model.Model, arena *llm.SharedWeig
 		ParkedKV:       parked,
 		PackedCacheDir: packedCacheDir,
 		QoS:            backend.QO_S_DEFAULT,
-		KVOffloadDisk:  false,
+		KVOffload:      kvOffload,
 		MinimalFloor:   true,
 		Arena:          arena,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to load %s: %w", md.Path, err)
+	}
+	if err := vlm.GiveSenses(pipe, md.Path); err != nil {
+		slog.Warn("the model cannot see or hear", "model", md.ID, "error", err)
 	}
 	return NewLoadedModel(ctx, md, pipe, maxBatch), nil
 }

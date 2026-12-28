@@ -8,6 +8,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/siherrmann/gpuer"
+	"github.com/siherrmann/gpuer/backend"
 )
 
 // TODO: add comment
@@ -262,4 +265,28 @@ func TestChoosePrefillTileFixedPrefersBigTilesForDense(t *testing.T) {
 	require.Equal(t, 64, choosePrefillTile(3355, 512), "price 0 keeps the least-padding rule (flint overrides)")
 	require.Equal(t, 128, choosePrefillTileFixed(100, denseTileMaxRows, denseTileFixedRows))
 	require.Equal(t, 64, choosePrefillTileFixed(40, denseTileMaxRows, denseTileFixedRows))
+}
+
+func TestRowVisual_ropePosition(t *testing.T) {
+	v := &RowVisual{MRoPETPos: []int32{0, 1}, MRoPEHPos: []int32{0, 2}, MRoPEWPos: []int32{0, 3}, MRoPEPositionDelta: 5}
+	t.Run("a token of the prompt", func(t *testing.T) { assert.Equal(t, [3]int32{1, 2, 3}, v.ropePosition(1)) })
+	t.Run("a decoded token", func(t *testing.T) { assert.Equal(t, [3]int32{7, 7, 7}, v.ropePosition(2)) })
+	t.Run("a row of text", func(t *testing.T) { assert.Equal(t, [3]int32{4, 4, 4}, (&RowVisual{}).ropePosition(4)) })
+}
+
+func TestShiftPtr(t *testing.T) {
+	g, err := gpuer.New(gpuer.PLATFORM_CPU)
+	require.NoError(t, err)
+	p, err := g.Driver.Alloc(64)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = g.Driver.Free(p) })
+	t.Run("the rest behind the offset", func(t *testing.T) {
+		got := shiftPtr(p, 16)
+		assert.EqualValues(t, 48, got.Size())
+		assert.EqualValues(t, 16, backend.PtrOffsetBytes(got)-backend.PtrOffsetBytes(p)+int64(got.Uintptr()-p.Uintptr()))
+	})
+	t.Run("nothing to shift", func(t *testing.T) {
+		assert.Equal(t, p, shiftPtr(p, 0))
+		assert.Nil(t, shiftPtr(nil, 16))
+	})
 }

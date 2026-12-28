@@ -3,6 +3,7 @@ package gguf
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -345,6 +346,19 @@ func TestReader_parseHeaders(t *testing.T) {
 		assert.Equal(t, MetadataValue{Type: 4, Value: uint32(1)}, r.metadata["a"])
 		assert.Equal(t, f32Bytes(1, 2, 3, 4), r.tensors["t"].Data)
 		assert.Equal(t, uint64(16), r.tensors["t"].SizeInBytes)
+	})
+	t.Run("shapes filled up to four dimensions lose the ones at the end", func(t *testing.T) {
+		data := f32Bytes(1, 2, 3, 4)
+		r := parseSynthetic(t, nil, []syntheticTensor{
+			{Name: "matrix", Dims: []uint64{2, 2, 1, 1}, Data: data},
+			{Name: "ones", Dims: []uint64{1, 1, 1, 1}, Data: data[:4]},
+			{Name: "inner", Dims: []uint64{2, 1, 1, 2}, Data: data},
+			{Name: "three", Dims: []uint64{2, 2, 1}, Data: data},
+		})
+		assert.Equal(t, []uint64{2, 2}, r.tensors["matrix"].Dims)
+		assert.Equal(t, []uint64{1}, r.tensors["ones"].Dims)
+		assert.Equal(t, []uint64{2, 1, 1, 2}, r.tensors["inner"].Dims)
+		assert.Equal(t, []uint64{2, 2, 1}, r.tensors["three"].Dims)
 	})
 	t.Run("empty file with zero counts", func(t *testing.T) {
 		r := &Reader{data: rawHeader(3, 0, 0).Bytes(), metadata: map[string]MetadataValue{}, tensors: map[string]TensorInfo{}}
@@ -969,15 +983,6 @@ func TestReader_ReadTensorAt(t *testing.T) {
 		assert.True(t, ok)
 		assert.ErrorContains(t, err, "outside tensor")
 	})
-	t.Run("file offsets are increasing and point at the data", func(t *testing.T) {
-		off, ok := r.TensorFileOffset("token_embd.weight")
-		require.True(t, ok)
-		raw, err := os.ReadFile(p)
-		require.NoError(t, err)
-		assert.Equal(t, r.Tensors()["token_embd.weight"].Data, raw[off:off+16])
-		_, ok = r.TensorFileOffset("nope")
-		assert.False(t, ok)
-	})
 	t.Run("a reader without a file reports not-ok", func(t *testing.T) {
 		rb, err := ParseBytes(sampleGGUF(t))
 		require.NoError(t, err)
@@ -1002,4 +1007,93 @@ func TestReader_GetMetadataBoolSlice(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = r.GetMetadataBoolSlice("missing")
 	assert.False(t, ok)
+}
+
+func TestReader_TensorFileOffset(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "model.gguf")
+	require.NoError(t, os.WriteFile(p, sampleGGUF(t), 0644))
+	r, err := ParseFile(p)
+	require.NoError(t, err)
+	defer r.Close()
+
+	t.Run("file offsets are increasing and point at the data", func(t *testing.T) {
+		off, ok := r.TensorFileOffset("token_embd.weight")
+		require.True(t, ok)
+		raw, err := os.ReadFile(p)
+		require.NoError(t, err)
+		assert.Equal(t, r.Tensors()["token_embd.weight"].Data, raw[off:off+16])
+		_, ok = r.TensorFileOffset("nope")
+		assert.False(t, ok)
+	})
+}
+
+func TestReader_Path(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "model.gguf")
+	require.NoError(t, os.WriteFile(p, sampleGGUF(t), 0644))
+	t.Run("the file the reader was parsed from", func(t *testing.T) {
+		r, err := ParseFile(p)
+		require.NoError(t, err)
+		defer r.Close()
+		assert.Equal(t, p, r.Path())
+	})
+	t.Run("empty without a file or reader", func(t *testing.T) {
+		rb, err := ParseBytes(sampleGGUF(t))
+		require.NoError(t, err)
+		assert.Empty(t, rb.Path())
+		var none *Reader
+		assert.Empty(t, none.Path())
+	})
+}
+
+func TestOpenFile(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "model.gguf")
+	require.NoError(t, os.WriteFile(good, sampleGGUF(t), 0644))
+	broken := filepath.Join(dir, "broken.gguf")
+	require.NoError(t, os.WriteFile(broken, []byte("not a gguf file at all, just text"), 0644))
+
+	for _, direct := range []bool{false, true} {
+		t.Run(fmt.Sprintf("parses the headers, direct disk %v", direct), func(t *testing.T) {
+			r, err := openFile(good, direct)
+			require.NoError(t, err)
+			defer r.Close()
+			assert.True(t, r.HasTensor("token_embd.weight"))
+		})
+	}
+	t.Run("missing file", func(t *testing.T) {
+		_, err := openFile(filepath.Join(dir, "none"), false)
+		assert.ErrorContains(t, err, "open")
+	})
+	t.Run("invalid header", func(t *testing.T) {
+		_, err := openFile(broken, false)
+		assert.Error(t, err)
+		assert.NoError(t, os.Remove(broken), "the file is closed again")
+	})
+}
+
+func FuzzParseBytes(f *testing.F) {
+	valid := createSyntheticGGUF(&testing.T{}, map[string]any{"general.architecture": "llama", "general.alignment": uint32(32)},
+		[]syntheticTensor{{Name: "a", Dims: []uint64{2, 2}, Type: 0, Data: f32Bytes(1, 2, 3, 4)}})
+	f.Add(valid)
+	f.Add(valid[:len(valid)-5])
+	// A tensor whose offset plus size wraps around, and an array that says it has a million elements.
+	wrapped := bytes.Clone(valid)
+	at := bytes.Index(wrapped, []byte("a\x02\x00\x00\x00"))
+	binary.LittleEndian.PutUint64(wrapped[at+25:], math.MaxUint64-31)
+	f.Add(wrapped)
+	array := bytes.NewBuffer(nil)
+	for _, v := range []any{uint32(0x46554747), uint32(3), uint64(0), uint64(1), uint64(1), byte('k'), uint32(9), uint32(9), uint64(1000000)} {
+		_ = binary.Write(array, binary.LittleEndian, v)
+	}
+	f.Add(array.Bytes())
+	f.Fuzz(func(t *testing.T, data []byte) {
+		r, err := ParseBytes(data)
+		if err != nil {
+			return
+		}
+		for name, info := range r.Tensors() {
+			assert.Equal(t, info.SizeInBytes, uint64(len(info.Data)), name)
+		}
+		require.NoError(t, r.Close())
+	})
 }

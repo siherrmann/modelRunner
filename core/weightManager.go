@@ -556,7 +556,11 @@ func (wm *ModelLoader) Close() {
 				driver.Free(ptr)
 			}
 		}
+		for _, w := range wm.formatted {
+			FreeWeight(driver, w)
+		}
 	}
+	wm.formatted = nil
 	wm.gpuWeights = make(map[string]backend.DevicePtr)
 	wm.cpuTensors = make(map[string][]float32)
 	wm.lazy = make(map[string]*LazyWeight)

@@ -3,8 +3,8 @@ package model
 // The kinds of Model.Kind: what a model creates, the result resource it
 // runs for.
 const (
-	// KIND_COMPLETION is a language model (GGUF or safetensors); with Projector
-	// set, a vision-language model that also reads images and audio.
+	// KIND_COMPLETION is a language model (GGUF or safetensors); with a
+	// vision or audio tower it also reads images and audio (see Projector).
 	KIND_COMPLETION = "completion"
 	// KIND_IMAGE is a text-to-image diffusion checkpoint (Stable Diffusion,
 	// SDXL, FLUX, DiT).
@@ -30,6 +30,10 @@ const (
 	KIND_ADAPTER = "adapter"
 )
 
+// DRAFT_HEAD_NONE as Model.DraftHead leaves the draft head of a model on the
+// disk: it takes device memory.
+const DRAFT_HEAD_NONE = "none"
+
 // Model is a loaded model: CreateModel loads the checkpoint at Path and every
 // call that runs it names its ID. Get and List fill the state below Status.
 //
@@ -40,8 +44,13 @@ const (
 //   - ID: the key of the model ("" on create: the base name of Path).
 //   - Kind: what the model creates (KIND_COMPLETION, ...).
 //   - Path: the checkpoint file or folder.
-//   - Projector (completion): the multimodal projector GGUF (mmproj) of a
-//     vision-language model; its projector type picks the pipeline.
+//   - Projector (completion): the vision and audio towers of the model, a
+//     projector GGUF (mmproj) or a checkpoint folder. Empty takes those of Path
+//     itself or that lie next to it, if there are any.
+//   - DraftHead (completion): the GGUF with the multi-token-prediction head of the
+//     model, which drafts for SPECULATIVE_AUTO. Empty takes the file
+//     mtp-<file name of the model> next to the model, if there is one;
+//     DRAFT_HEAD_NONE loads none.
 //   - RelationPath (extraction): a GLiREL checkpoint for the relations; without
 //     it relations come from GLiNER's own relation prompting.
 //   - ControlNet (image): a ControlNet checkpoint the generations are
@@ -49,9 +58,13 @@ const (
 //   - Adapter, AdapterScale (completion, image, adapter): the low-rank adapter
 //     file the model runs with and its strength (0 = 1); an empty Adapter on
 //     update removes it.
-//   - WeightQuant (completion): "q4_k" quantizes a full-precision checkpoint on
-//     load; empty keeps the format as stored.
+//   - WeightQuant (completion): the format of all weights, routed experts
+//     included: "q8_0", "q6_k", "q4_1" or "q4_k" converts every weight that
+//     gets smaller by it. Empty keeps the formats as stored and converts only
+//     as many layers of experts as the memory requires, "native" not even those.
 //   - KVQuant (completion): the format of the KV cache ("q8_0" when empty).
+//   - KVOffload (completion): where the KV cache of this model lives ("memory",
+//     "ram", "disk"); empty takes the KVOffload of the options.
 //   - PinnedRatio (completion): the share of rows pinned on the device (0: none).
 //   - ContextLength, KVBudgetBytes, MaxBatch (completion): the context window
 //     of one sequence (0: the largest the budget allows), the KV cache budget
@@ -72,13 +85,15 @@ type Model struct {
 	Kind         string  `json:"kind" cre:"frmcompletion,image,transcription,speech,embedding,ranking,extraction,segmentation,prediction,adapter"`
 	Path         string  `json:"path" cre:"min1"`
 	Projector    string  `json:"projector,omitempty"`
+	DraftHead    string  `json:"draftHead,omitempty"`
 	RelationPath string  `json:"relationPath,omitempty"`
 	ControlNet   string  `json:"controlNet,omitempty"`
 	Adapter      string  `json:"adapter,omitempty" upd:"-"`
 	AdapterScale float32 `json:"adapterScale,omitempty" cre:"min0" upd:"min0"`
 
-	WeightQuant   string   `json:"weightQuant,omitempty" cre:"max0 || frmq4_k"`
+	WeightQuant   string   `json:"weightQuant,omitempty" cre:"max0 || frmnative,q8_0,q6_k,q4_1,q4_k"`
 	KVQuant       string   `json:"kvQuant,omitempty" cre:"max0 || frmfp32,q8_0,q4_0,q4_1"`
+	KVOffload     string   `json:"kvOffload,omitempty" cre:"max0 || frmmemory,ram,disk"`
 	PinnedRatio   float64  `json:"pinnedRatio,omitempty" cre:"min0"`
 	ContextLength int      `json:"contextLength,omitempty" cre:"min0"`
 	KVBudgetBytes int64    `json:"kvBudgetBytes,omitempty" cre:"min0"`

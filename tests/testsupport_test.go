@@ -5,14 +5,17 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/siherrmann/gpuer"
 	"github.com/siherrmann/gpuer/backend"
 	mediaAudio "github.com/siherrmann/modelrunner/core/media/audio"
+	"github.com/siherrmann/modelrunner/core/media/image"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/modalities/llm"
+	"github.com/siherrmann/modelrunner/core/modalities/vlm"
 )
 
 // requireE2E skips the calling test unless CODER_E2E=1. Every test in this
@@ -73,4 +76,43 @@ func newMelProcessor(t *testing.T, nMels int) *mediaAudio.AudioProcessor {
 	ap := mediaAudio.NewAudioProcessor(16000, nMels, 512, 160)
 	ap.UseGPU(g.Engine, backend.DriverContext{Driver: g.Driver, Stream: stream})
 	return ap
+}
+
+// sensing loads the model at path with its towers: those of tower, or with ""
+// those that lie next to it.
+func sensing(t *testing.T, path, tower string, o llm.RunnerOptions) *llm.ModelRunner {
+	t.Helper()
+	r, err := llm.NewModelRunner(path, o)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = r.Close() })
+	if tower == "" {
+		require.NoError(t, vlm.GiveSenses(r, path))
+	} else {
+		require.NoError(t, vlm.GiveSensesFrom(r, tower))
+	}
+	return r
+}
+
+// ask is what r greedily answers to prompt about an image and an audio clip
+// ("" for none).
+func ask(t *testing.T, r *llm.ModelRunner, img, clip, prompt string, maxTokens int) (string, llm.BatchedStats) {
+	t.Helper()
+	row := llm.Row{Prompt: prompt}
+	if img != "" {
+		f, err := image.OpenFile(img)
+		require.NoError(t, err)
+		row.Images = []*image.File{f}
+	}
+	if clip != "" {
+		c, err := mediaAudio.OpenClip(clip)
+		require.NoError(t, err)
+		row.Audio = []*mediaAudio.Clip{c}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	var st llm.BatchedStats
+	out, _, err := r.CreateCompletion(ctx, []llm.Row{row}, llm.CompletionOptions{MaxTokens: maxTokens, Config: greedy}, nil, &st)
+	require.NoError(t, err)
+	t.Logf("answer: %q", out[0])
+	return out[0], st
 }

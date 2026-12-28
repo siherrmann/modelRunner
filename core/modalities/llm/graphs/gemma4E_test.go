@@ -214,110 +214,15 @@ func TestBuildSingleGemma4ELayerKernel(t *testing.T) {
 	})
 }
 
-func TestBuildGemma4ELayered(t *testing.T) {
+func TestGemma4EStack(t *testing.T) {
 	mem := gemma4EMem()
 	layouts := gemma4ELayouts(6)
-	build := func(pleDim, numLayers int) (layersLen int, pre bool, tail bool, err error) {
-		layered, e := BuildGemma4ELayered(
-			mem, numLayers,
+	build := func(pleDim, numLayers int) *gprogram.ProgramBuilder {
+		return emitStack(t, Gemma4EStack(mem, numLayers,
 			64, 128, 4, 2, 16, pleDim,
 			nil, nil, nil, nil,
 			layouts, nil, nil,
-			gprogram.QUANT_FP_32, 1,
-			gprogram.QUANT_FP_32, gprogram.QUANT_FP_32,
-			0, 0, 0, 0,
-			gprogram.QUANT_FP_32, 0, 0,
-			nil, DEFAULT_KV_SLOTS,
-		)
-		return len(layered.Layers), layered.Pre != nil, layered.Tail != nil, e
-	}
-
-	t.Run("PLE dim produces a Pre program and one program per layer", func(t *testing.T) {
-		layered, err := BuildGemma4ELayered(
-			mem, 6,
-			64, 128, 4, 2, 16, 16,
-			nil, nil, nil, nil,
-			layouts, nil, nil,
-			gprogram.QUANT_FP_32, 1,
-			gprogram.QUANT_FP_32, gprogram.QUANT_FP_32,
-			0, 0, 0, 0,
-			gprogram.QUANT_FP_32, 0, 0,
-			nil, DEFAULT_KV_SLOTS,
-		)
-		require.NoError(t, err)
-		require.NotNil(t, layered.Pre, "pleDim=16>0 must produce a Pre program")
-		assert.Nil(t, layered.Tail, "headVocab=0 must produce no Tail")
-		require.Len(t, layered.Layers, 6)
-		for l, p := range layered.Layers {
-			require.NotNil(t, p, "layer=%d", l)
-			assert.Greater(t, p.Len(), 0, "layer=%d", l)
-		}
-	})
-
-	t.Run("no PLE dim means no Pre program", func(t *testing.T) {
-		n, pre, tail, err := build(0, 6)
-		require.NoError(t, err)
-		assert.Equal(t, 6, n)
-		assert.False(t, pre)
-		assert.False(t, tail)
-	})
-
-	t.Run("zero layers means no Pre program even with a PLE dim", func(t *testing.T) {
-		n, pre, _, err := build(16, 0)
-		require.NoError(t, err)
-		assert.Equal(t, 0, n)
-		assert.False(t, pre)
-	})
-
-	t.Run("layered programs together match the fused kernel length", func(t *testing.T) {
-		fused := BuildGemma4EKernel(
-			gprogram.NewProgramBuilder(), mem, 6, 64, 128, 4, 2, 16, 16,
-			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS,
-		)
-		layered, err := BuildGemma4ELayered(
-			mem, 6, 64, 128, 4, 2, 16, 16,
-			nil, nil, nil, nil, layouts, nil, nil,
-			gprogram.QUANT_FP_32, 1,
-			gprogram.QUANT_FP_32, gprogram.QUANT_FP_32,
-			0, 0, 0, 0, gprogram.QUANT_FP_32, 0, 0,
-			nil, DEFAULT_KV_SLOTS,
-		)
-		require.NoError(t, err)
-		total := layered.Pre.Len()
-		for _, p := range layered.Layers {
-			total += p.Len()
-		}
-		assert.Equal(t, gemma4EBuildLen(t, fused), total)
-	})
-
-	t.Run("pinned rows route only their layer's FFN through the pinned split", func(t *testing.T) {
-		layered, err := BuildGemma4ELayered(
-			mem, 3,
-			64, 128, 4, 2, 16, 0,
-			nil, nil, nil, nil,
-			layouts, nil, nil,
-			gprogram.QUANT_FP_32, 1,
-			gprogram.QUANT_FP_32, gprogram.QUANT_FP_32,
-			0, 0, 0, 0,
-			gprogram.QUANT_FP_32, 0, 0,
-			testPinned, DEFAULT_KV_SLOTS,
-		)
-		require.NoError(t, err)
-		assert.Equal(t, []int{0, 3, 0}, pinnedSplitOps(layered))
-	})
-}
-
-func TestBuildGemma4EKernel(t *testing.T) {
-	mem := gemma4EMem()
-	layouts := gemma4ELayouts(6)
-	build := func(pleDim, numLayers int, opts ...any) *gprogram.ProgramBuilder {
-		return BuildGemma4EKernel(
-			gprogram.NewProgramBuilder(), mem, numLayers,
-			64, 128, 4, 2, 16, pleDim,
-			nil, nil, nil, nil,
-			layouts, nil, nil,
-			gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS, opts...,
-		)
+			gprogram.QUANT_FP_32, 1, gprogram.QUANT_FP_32, DEFAULT_KV_SLOTS, nil))
 	}
 
 	t.Run("builds a non-empty program", func(t *testing.T) {
@@ -332,29 +237,98 @@ func TestBuildGemma4EKernel(t *testing.T) {
 		assert.Greater(t, gemma4EBuildLen(t, build(16, 6)), gemma4EBuildLen(t, build(0, 6)))
 	})
 
-	t.Run("PLE quant is accepted from the fifth or fourth option", func(t *testing.T) {
-		for _, opts := range [][]any{
-			{1, 2, 3, 4, gprogram.QUANT_FP_32},
-			{1, 2, 3, gprogram.QUANT_FP_32},
-			{1, 2, 3, 4, "not a quant"},
-		} {
-			assert.Greater(t, gemma4EBuildLen(t, build(16, 2, opts...)), 0)
-		}
-	})
-
 	t.Run("per-layer overrides are honoured", func(t *testing.T) {
-		b := BuildGemma4EKernel(
-			gprogram.NewProgramBuilder(), mem, 6,
+		b := emitStack(t, Gemma4EStack(mem, 6,
 			64, 128, 4, 2, 16, 0,
 			[]uint32{128}, []uint32{4}, []uint32{2}, []uint32{16},
 			layouts, nil, nil,
-			gprogram.QUANT_FP_32, 1, DEFAULT_KV_SLOTS,
-		)
+			gprogram.QUANT_FP_32, 1, gprogram.QUANT_FP_32, DEFAULT_KV_SLOTS, nil))
 		assert.Greater(t, gemma4EBuildLen(t, b), 0)
 	})
 
 	t.Run("program length grows with layers", func(t *testing.T) {
 		assert.Greater(t, gemma4EBuildLen(t, build(0, 4)), gemma4EBuildLen(t, build(0, 2)))
+	})
+
+	t.Run("the PLE table is read in its own format", func(t *testing.T) {
+		prog, err := emitStack(t, Gemma4EStack(
+			mem, 1, 64, 128, 4, 2, 16, 16, nil, nil, nil, nil, layouts, nil, nil,
+			gprogram.QUANT_FP_32, 1, gprogram.QUANT_Q_8_0, DEFAULT_KV_SLOTS, nil,
+		)).Build()
+		require.NoError(t, err)
+		assert.Equal(t, uint32(gprogram.QUANT_Q_8_0), prog.Ops()[0].Flags)
+	})
+
+	split := func(pleDim, numLayers int) (layersLen int, pre bool, tail bool, err error) {
+		layered, e := Gemma4EStack(
+			mem, numLayers,
+			64, 128, 4, 2, 16, pleDim,
+			nil, nil, nil, nil,
+			layouts, nil, nil,
+			gprogram.QUANT_FP_32, 1, gprogram.QUANT_FP_32, DEFAULT_KV_SLOTS, nil,
+		).Layered()
+		return len(layered.Layers), layered.Pre != nil, layered.Tail != nil, e
+	}
+
+	t.Run("PLE dim produces a Pre program and one program per layer", func(t *testing.T) {
+		layered, err := Gemma4EStack(
+			mem, 6,
+			64, 128, 4, 2, 16, 16,
+			nil, nil, nil, nil,
+			layouts, nil, nil,
+			gprogram.QUANT_FP_32, 1, gprogram.QUANT_FP_32, DEFAULT_KV_SLOTS, nil,
+		).Layered()
+		require.NoError(t, err)
+		require.NotNil(t, layered.Pre, "pleDim=16>0 must produce a Pre program")
+		assert.Nil(t, layered.Tail, "the head stays on MathEngine")
+		require.Len(t, layered.Layers, 6)
+		for l, p := range layered.Layers {
+			require.NotNil(t, p, "layer=%d", l)
+			assert.Greater(t, p.Len(), 0, "layer=%d", l)
+		}
+	})
+
+	t.Run("no PLE dim means no Pre program", func(t *testing.T) {
+		n, pre, tail, err := split(0, 6)
+		require.NoError(t, err)
+		assert.Equal(t, 6, n)
+		assert.False(t, pre)
+		assert.False(t, tail)
+	})
+
+	t.Run("zero layers means no Pre program even with a PLE dim", func(t *testing.T) {
+		n, pre, _, err := split(16, 0)
+		require.NoError(t, err)
+		assert.Equal(t, 0, n)
+		assert.False(t, pre)
+	})
+
+	t.Run("layered programs together match the fused kernel length", func(t *testing.T) {
+		fused := emitStack(t, Gemma4EStack(mem, 6, 64, 128, 4, 2, 16, 16,
+			nil, nil, nil, nil, layouts, nil, nil, gprogram.QUANT_FP_32, 1, gprogram.QUANT_FP_32, DEFAULT_KV_SLOTS, nil))
+		layered, err := Gemma4EStack(
+			mem, 6, 64, 128, 4, 2, 16, 16,
+			nil, nil, nil, nil, layouts, nil, nil,
+			gprogram.QUANT_FP_32, 1, gprogram.QUANT_FP_32, DEFAULT_KV_SLOTS, nil,
+		).Layered()
+		require.NoError(t, err)
+		total := layered.Pre.Len()
+		for _, p := range layered.Layers {
+			total += p.Len()
+		}
+		assert.Equal(t, gemma4EBuildLen(t, fused), total)
+	})
+
+	t.Run("pinned rows route only their layer's FFN through the pinned split", func(t *testing.T) {
+		layered, err := Gemma4EStack(
+			mem, 3,
+			64, 128, 4, 2, 16, 0,
+			nil, nil, nil, nil,
+			layouts, nil, nil,
+			gprogram.QUANT_FP_32, 1, gprogram.QUANT_FP_32, DEFAULT_KV_SLOTS, testPinned,
+		).Layered()
+		require.NoError(t, err)
+		assert.Equal(t, []int{0, 3, 0}, pinnedSplitOps(layered))
 	})
 }
 

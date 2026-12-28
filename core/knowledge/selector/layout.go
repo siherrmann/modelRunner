@@ -32,7 +32,7 @@ type layout struct {
 // builder tokenises the pieces once and lays prompts out.
 type builder struct {
 	tok          tokenizer
-	bos, sep, nl []int32
+	bos, sep, nl []int32 // bos is empty for a model whose sequences have none
 	cache        map[string][]int32
 	capTokens    int
 }
@@ -49,8 +49,8 @@ func newBuilder(tok tokenizer, capTokens int) (*builder, error) {
 	if b.nl, err = tok.Encode(NLText, false, false); err != nil {
 		return nil, err
 	}
-	if len(b.bos) == 0 || len(b.sep) == 0 || len(b.nl) == 0 {
-		return nil, fmt.Errorf("selector: empty BOS / separator / newline tokenisation (%d/%d/%d)", len(b.bos), len(b.sep), len(b.nl))
+	if len(b.sep) == 0 || len(b.nl) == 0 {
+		return nil, fmt.Errorf("selector: empty separator / newline tokenisation (%d/%d)", len(b.sep), len(b.nl))
 	}
 	return b, nil
 }
@@ -78,8 +78,10 @@ func (b *builder) layout(question string, cands []Candidate) (*layout, error) {
 	}
 	n := len(cands)
 	l := &layout{start: make([]int, n), length: make([]int, n), nBlocks: n}
-	l.tokens = append(l.tokens, b.bos...)
-	l.segStart, l.segBucket = []int{0}, []int{n} // BOS: other
+	if len(b.bos) > 0 { // models without a BOS token start with the first candidate
+		l.tokens = append(l.tokens, b.bos...)
+		l.segStart, l.segBucket = []int{0}, []int{n} // BOS: other
+	}
 	for ci, c := range cands {
 		ct, err := b.text(c.Text)
 		if err != nil {

@@ -45,7 +45,7 @@ type InklingConfig struct {
 	NumExperts, TopK, ExpertInter int
 	RouterScale                   float32
 	SituBeta, SituLinBeta         float32
-	ExpertMatBytes                uint32
+	Experts                       []blocks.ExpertFormat // per layer
 
 	FallbackQuant gprogram.VMQuantType
 	BatchB        int // sequences of the dispatch
@@ -254,6 +254,13 @@ type inklingBuilder struct {
 	err     error
 }
 
+// project emits one projection of role and its adapter branch.
+func (ib *inklingBuilder) project(b *gprogram.ProgramBuilder, w inklingLayerWeights, role string, in, out uint64, k, n int) *gprogram.ProgramBuilder {
+	b = inklingGEMM(b, in, w.off(role), out, ib.rows, k, n, w.quant(role))
+	return blocks.AddLoRA(b, ib.mem, w.layout, role, in, out, ib.rows)
+}
+
+// copyRows copies one hidden row block; nothing when it is there already.
 func (ib *inklingBuilder) copyRows(b *gprogram.ProgramBuilder, src, dst uint64) *gprogram.ProgramBuilder {
 	if src == dst {
 		return b
@@ -266,9 +273,9 @@ func (ib *inklingBuilder) copyRows(b *gprogram.ProgramBuilder, src, dst uint64) 
 func (ib *inklingBuilder) control(b *gprogram.ProgramBuilder, w inklingLayerWeights, ctrl string, x, m, out uint64) *gprogram.ProgramBuilder {
 	c, s, H := ib.c, ib.s, ib.c.HiddenDim
 	b = b.InklingLoopPrep(x, m, s.Prep, ib.rows, H, 1e-6)
-	b = inklingGEMM(b, s.Prep, w.off("loop_"+ctrl+"_ctrl_down"), s.Down, ib.rows, 2*H, c.GateRank, w.quant("loop_"+ctrl+"_ctrl_down"))
-	b = inklingGEMM(b, s.Down, w.off("loop_"+ctrl+"_ctrl_gain"), s.Gain, ib.rows, c.GateRank, H, w.quant("loop_"+ctrl+"_ctrl_gain"))
-	b = inklingGEMM(b, s.Down, w.off("loop_"+ctrl+"_ctrl_forget"), s.Forget, ib.rows, c.GateRank, H, w.quant("loop_"+ctrl+"_ctrl_forget"))
+	b = ib.project(b, w, "loop_"+ctrl+"_ctrl_down", s.Prep, s.Down, 2*H, c.GateRank)
+	b = ib.project(b, w, "loop_"+ctrl+"_ctrl_gain", s.Down, s.Gain, c.GateRank, H)
+	b = ib.project(b, w, "loop_"+ctrl+"_ctrl_forget", s.Down, s.Forget, c.GateRank, H)
 	return b.InklingLoopMix(x, m, s.Gain, s.Forget, out, int(ib.rh))
 }
 
@@ -337,19 +344,19 @@ func (ib *inklingBuilder) layer(b *gprogram.ProgramBuilder, v InklingVisit, ip i
 	}
 
 	// Projections.
-	b = inklingGEMM(b, normed[0], w.off("attn_q"), s.Q, rows, H, nH*hd, w.quant("attn_q"))
-	b = inklingGEMM(b, normed[0], w.off("attn_rel"), s.R, rows, H, nH*c.RelLength, w.quant("attn_rel"))
-	b = inklingGEMM(b, normed[0], w.off("attn_sink_proj"), s.Sinks, rows, H, nH, w.quant("attn_sink_proj"))
-	b = inklingGEMM(b, normed[0], w.off("attn_gate"), s.Gate, rows, H, nH*hd, w.quant("attn_gate"))
-	b = inklingGEMM(b, normed[1], w.off("attn_k"), s.KRaw, rows, H, kvDim, w.quant("attn_k"))
-	b = inklingGEMM(b, normed[2], w.off("attn_v"), s.VRaw, rows, H, kvDim, w.quant("attn_v"))
+	b = ib.project(b, w, "attn_q", normed[0], s.Q, H, nH*hd)
+	b = ib.project(b, w, "attn_rel", normed[0], s.R, H, nH*c.RelLength)
+	b = ib.project(b, w, "attn_sink_proj", normed[0], s.Sinks, H, nH)
+	b = ib.project(b, w, "attn_gate", normed[0], s.Gate, H, nH*hd)
+	b = ib.project(b, w, "attn_k", normed[1], s.KRaw, H, kvDim)
+	b = ib.project(b, w, "attn_v", normed[2], s.VRaw, H, kvDim)
 	dynHeads := 0
 	convScale := float32(1 / math.Sqrt(float64(k+1)))
 	if !swa {
 		dynHeads = nKV
 		convScale = float32(1 / math.Sqrt(float64(2*k+1)))
-		b = inklingGEMM(b, normed[1], w.off("attn_k_conv_proj"), s.DynK, rows, H, nKV*k, w.quant("attn_k_conv_proj"))
-		b = inklingGEMM(b, normed[2], w.off("attn_v_conv_proj"), s.DynV, rows, H, nKV*k, w.quant("attn_v_conv_proj"))
+		b = ib.project(b, w, "attn_k_conv_proj", normed[1], s.DynK, H, nKV*k)
+		b = ib.project(b, w, "attn_v_conv_proj", normed[2], s.DynV, H, nKV*k)
 	}
 	b = b.InklingShortConvState(s.KRaw, w.off("attn_k_conv"), hist[0], s.K, s.DynK, rows, kvDim, k, rps, dynHeads, convScale)
 	b = b.InklingShortConvState(s.VRaw, w.off("attn_v_conv"), hist[1], s.V, s.DynV, rows, kvDim, k, rps, dynHeads, convScale)
@@ -381,10 +388,12 @@ func (ib *inklingBuilder) layer(b *gprogram.ProgramBuilder, v InklingVisit, ip i
 	b = b.KVStoreBatchedDecode(s.K, s.V, kOff, vOff, nKV, hd, storeWindow, circular)
 	b = b.FlashAttentionRelBias(s.Q, kOff, vOff, s.AttnOut, s.Partials, rows, nH, nKV, hd, float32(1/math.Sqrt(float64(hd))), window, ring,
 		s.R, s.Sinks, w.off("attn_rel_bias"), c.RelLength, extent)
+	// The measurement tap weighs keys by their content alone, without the bias on the distance.
+	b = blocks.AttnMassTap(b, s.Q, kOff, rows, nH, nKV, hd, float32(1/math.Sqrt(float64(hd))), 0, window, ring, false, false, 0)
 	b = blocks.RotateForQuantizedKV(b, s.AttnOut, rows, nH, hd)
 	b = b.Sigmoid(s.Gate, s.Gate, rows*nH*hd)
 	b = b.ElementwiseMul(s.AttnOut, s.Gate, s.AttnOut, rows*nH*hd)
-	b = inklingGEMM(b, s.AttnOut, w.off("attn_output"), s.WoOut, rows, nH*hd, H, w.quant("attn_output"))
+	b = ib.project(b, w, "attn_output", s.AttnOut, s.WoOut, nH*hd, H)
 	b = b.InklingShortConv(s.WoOut, w.off("attn_post_conv"), hist[2], s.Ao, 0, rows, H, k, rps, 0, float32(1/math.Sqrt(float64(k+1))))
 
 	// Residual: a block start moves the stream into the bank and restarts it from the attention output.
@@ -408,41 +417,37 @@ func (ib *inklingBuilder) layer(b *gprogram.ProgramBuilder, v InklingVisit, ip i
 		ffnIn = s.In
 	}
 	b = b.RMSNormBatched(ffnIn, w.off("ffn_norm"), s.FfnNorm, H, eps, 1, rows)
+	experts := c.Experts[v.Phys]
 	flags := gprogram.MOE_ROUTE_RENORM
 	if w.has("exp_probs_b") {
 		b = b.MoERouteFromHiddenBias(s.FfnNorm, w.off("ffn_gate_inp"), w.off("exp_probs_b"), ib.mem.MoELogits, ib.mem.MoEScratch, rows, c.NumExperts, H, c.TopK, flags, c.RouterScale, v.Phys)
 	} else {
 		b = b.MoERouteFromHidden(s.FfnNorm, w.off("ffn_gate_inp"), ib.mem.MoELogits, ib.mem.MoEScratch, rows, c.NumExperts, H, c.TopK, flags|gprogram.MOE_ROUTE_SIGMOID, c.RouterScale, v.Phys)
 	}
-	b = b.MoEGateUpSiTU(s.FfnNorm, ib.mem.MoEAct, ib.mem.MoEScratch, rows, H, c.ExpertInter, c.TopK, c.ExpertMatBytes, v.Phys, c.NumExperts, gprogram.QUANT_Q_4_1, c.SituBeta, c.SituLinBeta)
-	b = b.MoEDown(ib.mem.MoEAct, ib.mem.MoEY, ib.mem.MoEScratch, rows, c.ExpertInter, H, c.TopK, c.ExpertMatBytes, v.Phys, c.NumExperts, gprogram.QUANT_Q_4_1)
+	b = b.MoEGateUpSiTU(s.FfnNorm, ib.mem.MoEAct, ib.mem.MoEScratch, rows, H, c.ExpertInter, c.TopK, experts.MatBytes, v.Phys, c.NumExperts, experts.GateUp, c.SituBeta, c.SituLinBeta)
+	b = b.MoEDown(ib.mem.MoEAct, ib.mem.MoEY, ib.mem.MoEScratch, rows, c.ExpertInter, H, c.TopK, experts.MatBytes, v.Phys, c.NumExperts, experts.Down)
 	b = b.MoECombine(ib.mem.MoEY, 0, s.Zero, s.MoEOut, ib.mem.MoEScratch, rows, H, c.TopK, false)
 	b = b.InklingShortConv(s.MoEOut, w.off("ffn_post_conv"), hist[3], s.FfnOut, 0, rows, H, k, rps, 0, float32(1/math.Sqrt(float64(k+1))))
 	return b.ResidualAdd(s.Hidden, s.FfnOut, s.Hidden, int(rh), 1)
 }
 
-// BuildInklingBatchedKernel emits the whole Inkling forward of one dispatch into b: the token-embedding norm, every
-// layer visit, the output depth mix (leaving the stream in mem.HiddenIn for the final norm and the LM head).
-// layouts/residentLayers/layerLogicalOffsets locate the per-layer blobs (layer 0 also carries token_embd_norm and
-// output_res_query).
-// inklingStack is the forward pass as pieces: the prologue, one function per layer VISIT in execution order, and
-// the epilogue, plus the physical layer each visit reads. The pieces share one builder state (the block bank and
-// the loop's message bank move across visits), so they must be run once each, in order.
-// BuildInklingBatchedKernel runs them into one program; BuildInklingLayeredKernel gives each visit its own, which
-// is what a streamed model needs -- a piece per staging of the weights.
-func inklingStack(
+// InklingStack is the forward pass: the token-embedding norm, one application per layer VISIT in execution order, and the output depth mix, which
+// leaves the row for the final norm and the LM head in mem.HiddenIn. Layer 0's blob also carries token_embd_norm and output_res_query. The pieces share one builder state (the block
+// bank and the loop's message bank move across visits). LayerOf names the layer of each visit: a looped layer is visited once per pass,
+// so several applications read the same weights.
+func InklingStack(
 	mem gengine.ActivationMemoryPlan,
 	c InklingConfig,
 	layouts []gkvcache.TransformerWeightsLayout,
 	residentLayers []backend.DevicePtr,
 	layerLogicalOffsets []uint64,
-) (pre, tail func(*gprogram.ProgramBuilder) *gprogram.ProgramBuilder, steps []func(*gprogram.ProgramBuilder) *gprogram.ProgramBuilder, layerOf []int, errp *error, err error) {
+) (Stack, error) {
 	rows := max(c.BatchB, 1) * max(c.RowsPerSeq, 1)
 	if c.BlockSize < 1 || c.ConvKernel < 2 || c.RelLength < 1 || c.NumExperts < 1 || c.GateRank < 0 {
-		return nil, nil, nil, nil, nil, fmt.Errorf("inkling2: incomplete architecture config %+v", c)
+		return Stack{}, fmt.Errorf("inkling2: incomplete architecture config %+v", c)
 	}
-	if len(layouts) < c.NumLayers {
-		return nil, nil, nil, nil, nil, fmt.Errorf("inkling2: %d layer layouts for %d layers", len(layouts), c.NumLayers)
+	if len(layouts) < c.NumLayers || len(c.Experts) < c.NumLayers {
+		return Stack{}, fmt.Errorf("inkling2: %d layer layouts and %d expert formats for %d layers", len(layouts), len(c.Experts), c.NumLayers)
 	}
 	isSWA := make([]bool, c.NumLayers)
 	for l := range isSWA {
@@ -459,7 +464,7 @@ func inklingStack(
 	s := ib.s
 	w0 := ib.weights(0)
 
-	pre = func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
+	pre := func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
 		// the MoE combine adds onto a zero row block: derive it from the (finite) embedded input every dispatch, so no host
 		// zeroing has to track which shape last used the pool
 		b = b.Scale(s.Hidden, s.Zero, int(ib.rh), 0)
@@ -469,7 +474,7 @@ func inklingStack(
 		}
 		return b
 	}
-	tail = func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
+	tail := func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
 		if w0.has("output_res_query") {
 			b = b.InklingDepthMix(s.Bank, s.Hidden, w0.off("output_res_query"), s.FfnIn, rows, c.HiddenDim, ib.nBank, 1, ib.rh, ib.rh, 1e-6)
 			b = ib.copyRows(b, s.FfnIn, s.Hidden)
@@ -479,95 +484,40 @@ func inklingStack(
 
 	preludeBank := -1
 	passBank := 0
-	for _, v := range c.Visits() {
-		v := v
-		layerOf = append(layerOf, v.Phys)
-		steps = append(steps, func(b *gprogram.ProgramBuilder) *gprogram.ProgramBuilder {
-			msgs := uint64(0)
-			if v.InCore && v.Phys == c.LoopStart {
-				if v.Pass == 0 {
-					// every pass starts from the prelude output and the prelude's bank
-					b = ib.copyRows(b, s.Hidden, s.Prelude)
-					preludeBank = ib.nBank
-				} else {
-					// the previous pass's bank after its first core block, then its output, are the message states
-					nMsg := ib.nBank - (preludeBank + 1)
-					for j := 0; j < nMsg; j++ {
-						b = ib.copyRows(b, s.Bank+uint64(preludeBank+1+j)*ib.rh, s.MsgBank+uint64(j)*ib.rh)
-					}
-					b = ib.copyRows(b, s.Hidden, s.MsgBank+uint64(nMsg)*ib.rh)
-					passBank = nMsg
-					b = ib.copyRows(b, s.Prelude, s.Hidden)
-					ib.nBank = preludeBank
+	visits := c.Visits()
+	layerOf := make([]int, len(visits))
+	for i, v := range visits {
+		layerOf[i] = v.Phys
+	}
+	return Stack{NumLayers: len(visits), LayerOf: layerOf, Pre: pre, Tail: tail, Err: func() error { return ib.err }, Layer: func(b *gprogram.ProgramBuilder, i int) *gprogram.ProgramBuilder {
+		v := visits[i]
+		msgs := uint64(0)
+		if v.InCore && v.Phys == c.LoopStart {
+			if v.Pass == 0 {
+				// every pass starts from the prelude output and the prelude's bank
+				b = ib.copyRows(b, s.Hidden, s.Prelude)
+				preludeBank = ib.nBank
+			} else {
+				// the previous pass's bank after its first core block, then its output, are the message states
+				nMsg := ib.nBank - (preludeBank + 1)
+				for j := 0; j < nMsg; j++ {
+					b = ib.copyRows(b, s.Bank+uint64(preludeBank+1+j)*ib.rh, s.MsgBank+uint64(j)*ib.rh)
 				}
+				b = ib.copyRows(b, s.Hidden, s.MsgBank+uint64(nMsg)*ib.rh)
+				passBank = nMsg
+				b = ib.copyRows(b, s.Prelude, s.Hidden)
+				ib.nBank = preludeBank
 			}
-			if v.InCore && v.Pass > 0 {
-				lw := ib.weights(v.Phys)
-				if !lw.has("loop_msg_query") {
-					ib.err = fmt.Errorf("inkling2: looped layer %d has no loop_msg_query", v.Phys)
-					return b
-				}
-				b = b.InklingDepthMix(s.MsgBank, s.MsgBank+uint64(passBank)*ib.rh, lw.off("loop_msg_query"), s.Msg, rows, c.HiddenDim, passBank, 4, ib.rh, ib.rh, 1e-6)
-				msgs = s.Msg
-			}
-			return ib.layer(b, v, v.Phys, msgs)
-		})
-	}
-	return pre, tail, steps, layerOf, &ib.err, nil
-}
-
-// BuildInklingBatchedKernel builds the whole Inkling 2 forward pass into one program.
-func BuildInklingBatchedKernel(
-	b *gprogram.ProgramBuilder,
-	mem gengine.ActivationMemoryPlan,
-	c InklingConfig,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-) (*gprogram.ProgramBuilder, error) {
-	pre, tail, steps, _, errp, err := inklingStack(mem, c, layouts, residentLayers, layerLogicalOffsets)
-	if err != nil {
-		return b, err
-	}
-	b = pre(b)
-	// LayerLimit stops the forward after the first N layer visits, the same way the other batched builders honour
-	// it. With it the program is a prefix of the real one, which is what lets a bisect find the first visit whose
-	// activations diverge from another backend's.
-	if n := layersToBuild(len(steps)); n < len(steps) {
-		steps = steps[:n]
-	}
-	for _, step := range steps {
-		b = step(b)
-		if *errp != nil {
-			return b, *errp
 		}
-	}
-	return tail(b), nil
-}
-
-// BuildInklingLayeredKernel builds one program per layer visit: what a streamed model (RunnerOptions.GPULimitMB)
-// replays, staging the weights of each visit's own physical layer. LayerOf names that layer, since a looped layer
-// is visited once per pass and so several programs read the same weights.
-func BuildInklingLayeredKernel(
-	mem gengine.ActivationMemoryPlan,
-	c InklingConfig,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-) (gengine.LayeredPrograms, error) {
-	pre, tail, steps, layerOf, errp, err := inklingStack(mem, c, layouts, residentLayers, layerLogicalOffsets)
-	if err != nil {
-		return gengine.LayeredPrograms{}, err
-	}
-	lp, err := BuildLayered(len(steps), pre, func(b *gprogram.ProgramBuilder, i int) *gprogram.ProgramBuilder {
-		return steps[i](b)
-	}, tail)
-	if err != nil {
-		return lp, err
-	}
-	if *errp != nil {
-		return lp, *errp
-	}
-	lp.LayerOf = layerOf[:len(lp.Layers)]
-	return lp, nil
+		if v.InCore && v.Pass > 0 {
+			lw := ib.weights(v.Phys)
+			if !lw.has("loop_msg_query") {
+				ib.err = fmt.Errorf("inkling2: looped layer %d has no loop_msg_query", v.Phys)
+				return b
+			}
+			b = b.InklingDepthMix(s.MsgBank, s.MsgBank+uint64(passBank)*ib.rh, lw.off("loop_msg_query"), s.Msg, rows, c.HiddenDim, passBank, 4, ib.rh, ib.rh, 1e-6)
+			msgs = s.Msg
+		}
+		return ib.layer(b, v, v.Phys, msgs)
+	}}, nil
 }

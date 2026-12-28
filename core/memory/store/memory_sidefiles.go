@@ -181,6 +181,9 @@ func (f *titleFile) read(ref uint64) (titleRec, bool) {
 			if n < len(buf) {
 				return titleRec{}, false
 			}
+			if pos == 0 { // all of it lies inside one line
+				pos = n
+			}
 			off += int64(pos)
 			continue
 		}

@@ -3,6 +3,7 @@ package llm
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -126,6 +127,7 @@ func (mr *ModelRunner) initChunkStore(modelPath string, o RunnerOptions) {
 func (mr *ModelRunner) closeChunkStore() {
 	if mr.chunk.stage != nil && mr.Gpuer != nil && mr.Gpuer.Driver != nil {
 		_ = mr.Gpuer.Driver.Free(mr.chunk.stage.dev)
+		mr.chunk.stage.freeHost()
 		mr.chunk.stage = nil
 	}
 	if mr.chunk.store != nil {
@@ -160,6 +162,12 @@ func (mr *ModelRunner) chunkFingerprint(kvq string, cfg formats.ModelConfig) chu
 	b.Float("eps", float64(cfg.RMSNormEPS)).Float("embscale", float64(cfg.EmbeddingScale)).Float("attncap", float64(cfg.AttnSoftcapping))
 	b.Str("wquant", mr.quantization).Str("kv", kvq).Str("platform", mr.Platform.String())
 	b.Int("hadamard", boolInt(mr.hadamard != nil)).Int("ple", int64(mr.pleDim))
+	if slices.Contains(cfg.LayerIsLinearAttn, true) {
+		b.Str("rope-pairs", "leading") // KV of hybrid models stored before they rotated with the leading pairs (gprogram.RO_PE_LEADING) is wrong
+	}
+	if cfg.NemoChonk != nil {
+		b.Str("nemochonk", fmt.Sprint(*cfg.NemoChonk)).Str("sparse-index", fmt.Sprint(cfg.SparseHeads, cfg.SparseKeyDim, cfg.SparseTopK))
+	}
 	return b.Sum()
 }
 

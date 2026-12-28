@@ -25,6 +25,7 @@ type DiaryQuestion struct {
 
 func num(v float64) *float64 { return &v }
 
+// buildQuestions asks only about days the diary covers.
 func buildQuestions(c *Diary) []DiaryQuestion {
 	r := rand.New(rand.NewSource(99))
 	var qs []DiaryQuestion
@@ -43,6 +44,9 @@ func buildQuestions(c *Diary) []DiaryQuestion {
 	}
 	// counts
 	for _, y := range []int{2022, 2023, 2024} {
+		if c.Index(time.Date(y, 1, 1, 0, 0, 0, 0, time.UTC)) < 0 {
+			continue
+		}
 		n, marta := 0, 0
 		for _, e := range c.Entries {
 			if e.Date.Year() == y {
@@ -89,9 +93,11 @@ func buildQuestions(c *Diary) []DiaryQuestion {
 	}
 	add(DiaryQuestion{Kind: "aggregate", Text: "Which month (with year) had my lowest average mood?", Keywords: [][]string{{strings.ToLower(worst)}}, Truth: worst})
 	// trend
-	add(DiaryQuestion{Kind: "trend", Text: "Did my mood trend up or down over July to September of 2023?", Keywords: [][]string{{"down", "declin", "decreas", "worse", "fell", "drop"}}, Truth: "down"})
-	add(DiaryQuestion{Kind: "trend", Text: "How many points did my average mood drop between July 2023 and September 2023 on the 10 scale?",
-		Numeric: num(trendDrop(c)), Tol: 1.2, Truth: fmt.Sprintf("%.1f", trendDrop(c))})
+	if c.Index(time.Date(2023, 9, 30, 0, 0, 0, 0, time.UTC)) >= 0 {
+		add(DiaryQuestion{Kind: "trend", Text: "Did my mood trend up or down over July to September of 2023?", Keywords: [][]string{{"down", "declin", "decreas", "worse", "fell", "drop"}}, Truth: "down"})
+		add(DiaryQuestion{Kind: "trend", Text: "How many points did my average mood drop between July 2023 and September 2023 on the 10 scale?",
+			Numeric: num(trendDrop(c)), Tol: 1.2, Truth: fmt.Sprintf("%.1f", trendDrop(c))})
+	}
 	// periodic
 	add(DiaryQuestion{Kind: "periodic", Text: "In winter (December to February), on which day of the week is my mood usually the lowest?", Keywords: [][]string{{"sunday"}}, Truth: "Sunday"})
 	add(DiaryQuestion{Kind: "periodic", Text: "How many points lower is my mood on winter Sundays than on other winter days?", Numeric: num(winterSundayDiff(c)), Tol: 0.9, Truth: fmt.Sprintf("%.1f", winterSundayDiff(c))})
@@ -101,8 +107,10 @@ func buildQuestions(c *Diary) []DiaryQuestion {
 	// multi-hop
 	moved := c.Index(time.Date(2023, 5, 20, 0, 0, 0, 0, time.UTC))
 	joined := c.Index(time.Date(2022, 9, 5, 0, 0, 0, 0, time.UTC))
-	add(DiaryQuestion{Kind: "multihop", Text: "What did I rate my day on the day after we moved into the Linden Street apartment?", Numeric: num(float64(ratingNear(c, moved+1))), Tol: 1.5, Truth: fmt.Sprint(ratingNear(c, moved+1))})
-	add(DiaryQuestion{Kind: "multihop", Text: "How many days after I joined Orbit Labs did we move to Linden Street?", Numeric: num(float64(moved - joined)), Tol: 3, Truth: fmt.Sprint(moved - joined)})
+	if joined >= 0 && moved >= 0 {
+		add(DiaryQuestion{Kind: "multihop", Text: "What did I rate my day on the day after we moved into the Linden Street apartment?", Numeric: num(float64(ratingNear(c, moved+1))), Tol: 1.5, Truth: fmt.Sprint(ratingNear(c, moved+1))})
+		add(DiaryQuestion{Kind: "multihop", Text: "How many days after I joined Orbit Labs did we move to Linden Street?", Numeric: num(float64(moved - joined)), Tol: 3, Truth: fmt.Sprint(moved - joined)})
+	}
 	return qs
 }
 

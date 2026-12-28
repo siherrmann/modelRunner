@@ -333,29 +333,7 @@ func BF16ToFloat32(u16 uint16) float32 { return formats.BF16ToFloat32(u16) }
 func Float32ToBF16(f float32) uint16 { return formats.Float32ToBF16(f) }
 
 // F8E4M3ToFloat32 decodes one OCP float8 e4m3fn value (bias 7, no infinities, NaN only at S.1111.111).
-func F8E4M3ToFloat32(b byte) float32 {
-	sign := uint32(b>>7) & 0x1
-	exp := uint32(b>>3) & 0xF
-	mant := uint32(b) & 0x7
-
-	if exp == 0 {
-		if mant == 0 {
-			return math.Float32frombits(sign << 31)
-		}
-		val := float32(mant) / 8.0 * math.Float32frombits(0x3C800000) // subnormal: m/8 * 2^-6
-		if sign != 0 {
-			return -val
-		}
-		return val
-	}
-	if exp == 0xF && mant == 0x7 {
-		return float32(math.NaN())
-	}
-	expF32 := exp + 127 - 7
-	mantF32 := mant << 20
-	bits := (sign << 31) | (expF32 << 23) | mantF32
-	return math.Float32frombits(bits)
-}
+func F8E4M3ToFloat32(b byte) float32 { return formats.E4M3Values[b] }
 
 // F8E5M2ToFloat32 decodes one OCP float8 e5m2 value (bias 15, IEEE-style infinities and NaNs).
 func F8E5M2ToFloat32(b byte) float32 {

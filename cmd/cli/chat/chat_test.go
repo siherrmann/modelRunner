@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -96,12 +97,41 @@ func Test_session_command(t *testing.T) {
 		assert.Equal(t, "be brief", s.in.System)
 		assert.Contains(t, errOut.String(), `"be brief"`)
 	})
+	t.Run("/image and /audio attach files to the next turn", func(t *testing.T) {
+		s, _, errOut := testSession(nil, cli.OUTPUT_TABLE)
+		s.command("/image a.png")
+		s.command("/image my cat.png")
+		s.command("/audio b.wav")
+		assert.Equal(t, []string{"a.png", "my cat.png"}, s.images)
+		assert.Equal(t, "b.wav", s.audio)
+		assert.Contains(t, errOut.String(), "my cat.png")
+	})
 	t.Run("/help and unknown commands answer on stderr", func(t *testing.T) {
 		s, _, errOut := testSession(nil, cli.OUTPUT_TABLE)
 		s.command("/help")
 		assert.Contains(t, errOut.String(), "/history")
 		s.command("/nope")
 		assert.Contains(t, errOut.String(), "unknown command /nope")
+	})
+}
+
+func TestSession_attach(t *testing.T) {
+	t.Run("a command without a path attaches nothing", func(t *testing.T) {
+		s, _, errOut := testSession(nil, cli.OUTPUT_TABLE)
+		s.attach("/image", "")
+		s.attach("/audio", "")
+		assert.Empty(t, s.images)
+		assert.Empty(t, s.audio)
+		assert.Contains(t, errOut.String(), "/audio needs the path")
+	})
+	t.Run("one clip and any number of images", func(t *testing.T) {
+		s, _, _ := testSession(nil, cli.OUTPUT_TABLE)
+		s.attach("/audio", "a.wav")
+		s.attach("/audio", "b.wav")
+		s.attach("/image", "a.png")
+		s.attach("/image", "b.png")
+		assert.Equal(t, "b.wav", s.audio)
+		assert.Equal(t, []string{"a.png", "b.png"}, s.images)
 	})
 }
 
@@ -131,6 +161,28 @@ func Test_session_turn(t *testing.T) {
 		s, out, _ := testSession(replying(t, &calls), cli.OUTPUT_JSON)
 		require.NoError(t, s.turn(context.Background(), "a"))
 		assert.Empty(t, out.String())
+	})
+	t.Run("attached media go with one turn and stay in the history", func(t *testing.T) {
+		var calls []model.CompletionSet
+		s, _, _ := testSession(replying(t, &calls), cli.OUTPUT_TABLE)
+		s.images, s.audio = []string{"a.png"}, "a.wav"
+		require.NoError(t, s.turn(context.Background(), "a"))
+		require.NoError(t, s.turn(context.Background(), "b"))
+		assert.Equal(t, model.Completion{Prompt: "a", Images: []string{"a.png"}, Audio: "a.wav"}, calls[0].Items[0])
+		assert.Empty(t, calls[1].Items[0].Images)
+		assert.Empty(t, calls[1].Items[0].Audio)
+		assert.Equal(t, model.Message{Role: model.ROLE_USER, Content: "a", Images: []string{"a.png"}, Audio: "a.wav"}, calls[1].Items[0].History[0])
+	})
+	t.Run("a file the model refuses does not end the chat, another refusal does", func(t *testing.T) {
+		api := clitest.NewAPI(t)
+		api.EXPECT().CreateCompletion(mock.Anything, mock.Anything, mock.Anything).Return(nil, fmt.Errorf("%w: no vision tower", model.ErrInvalid))
+		s, _, errOut := testSession(api, cli.OUTPUT_TABLE)
+		s.images = []string{"a.png"}
+		require.NoError(t, s.turn(context.Background(), "a"))
+		assert.Contains(t, errOut.String(), "no vision tower")
+		assert.Empty(t, s.history)
+		assert.Empty(t, s.images)
+		assert.ErrorIs(t, s.turn(context.Background(), "b"), model.ErrInvalid)
 	})
 	t.Run("an error keeps the history as it was", func(t *testing.T) {
 		api := clitest.NewAPI(t)

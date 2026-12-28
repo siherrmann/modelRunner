@@ -694,3 +694,11 @@ func TestGemma4AudioEncoder_tablesMatchHostOracle(t *testing.T) {
 	assert.Equal(t, sinB, read(enc.melSin, len(sinB)), "DFT sin basis")
 	assert.Equal(t, gemma4AudioMelBankT(), read(enc.melBank, Gemma4AudioMelBins*gemma4AudioBins), "mel bank")
 }
+
+func TestGemma4AudioRows(t *testing.T) {
+	t.Run("counts without the weights of a tower", func(t *testing.T) {
+		assert.Equal(t, 25, gemma4AudioRows(16000, 16000))
+		assert.Equal(t, 13, gemma4AudioRows(24000, 48000))
+		assert.Zero(t, gemma4AudioRows(0, 16000))
+	})
+}

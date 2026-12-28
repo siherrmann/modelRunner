@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/siherrmann/gpuer/backend"
+	"github.com/siherrmann/modelrunner/core/formats"
 )
 
 // memhead.go (W13): the model side of the memory head (backend.MemoryHead). The head itself (gpuer/core/memhead) lives below llm; llm only
@@ -14,10 +15,19 @@ import (
 // HeadInfo describes the LM head of the loaded model: what a memory head must be built for.
 type HeadInfo struct {
 	Dim     int               // head input width (embedding width)
-	Vocab   int               // rows of the logits (the head vocabulary: the tokenizer's, at most 256000)
+	Vocab   int               // rows of the logits (see headVocab)
 	Softcap float32           // final logit softcap of the model (0 = none)
 	Quant   backend.QuantType // quantisation of the LM-head matrix (valid after the first generate call, which resolves a tied head)
 	Ptr     backend.DevicePtr // the LM-head matrix
+}
+
+// headVocab is how many rows of the LM head a call scores for a tokenizer of vocab tokens. A checkpoint that says how many of its rows are tokens is
+// believed; of the others the first 256000 count.
+func headVocab(cfg formats.ModelConfig, vocab int) int {
+	if n := int(cfg.UnpaddedVocab); n > 0 {
+		return min(n, vocab)
+	}
+	return min(vocab, 256000)
 }
 
 // HeadInfo returns the geometry of the model's LM head.
@@ -33,29 +43,15 @@ func (mr *ModelRunner) HeadInfo() HeadInfo {
 	if mr.Tokenizer != nil && mr.Tokenizer.VocabSize() > 0 {
 		hi.Vocab = mr.Tokenizer.VocabSize()
 	}
-	if hi.Vocab > 256000 {
-		hi.Vocab = 256000
-	}
+	hi.Vocab = headVocab(cfg, hi.Vocab)
 	return hi
 }
 
 // prefillSinkTile computes the head input of the prefill tile just run (final RMSNorm, plus the head rotation of Hadamard checkpoints) with the same compiled program shape as the decode
 // head (cached in progs by hidden address and row count) and hands it to the sink. lo is the first batch row of the tile, T the rows per sequence. The sink must not keep the buffer.
 func (mr *ModelRunner) prefillSinkTile(driverCtx backend.DriverContext, eng backend.MathEngine, progs *backend.ProgramCache[headProgKey], hidden backend.DevicePtr, rows, T, lo, embDim int, normType backend.NormType, pos, tok []int32, sink backend.PrefillSink) error {
-	driver := driverCtx.Driver
-	seq := make([]int, rows)
-	for i := range seq {
-		seq[i] = lo + i/max(T, 1)
-	}
-	if mr.finalNormPtr == nil && mr.hadamard == nil {
-		// No final norm (Qwen4: its last hyper-connection mixer ends in the head input): hidden is the head input.
-		if err := driver.CommitDeferred(driverCtx.Stream); err != nil {
-			return err
-		}
-		if err := driver.SynchronizeDevice(); err != nil {
-			return err
-		}
-		return sink.Prefill(driverCtx, hidden, rows, embDim, seq, pos, tok)
+	if mr.finalNormPtr == nil && mr.hadamard == nil { // the stack ends in the head input
+		return deliverSink(driverCtx, hidden, rows, T, lo, embDim, pos, tok, sink)
 	}
 	prog, err := progs.GetOr(headProgKey{hidden: hidden.Uintptr() + uintptr(backend.PtrOffsetBytes(hidden)), rows: rows, part: headSink}, func() (*backend.Program, error) {
 		r := backend.NewRec(eng, driverCtx)
@@ -74,7 +70,16 @@ func (mr *ModelRunner) prefillSinkTile(driverCtx backend.DriverContext, eng back
 	if err := prog.Launch(); err != nil {
 		return err
 	}
-	norm := prog.Ptr(sinkNormSlot)
+	return deliverSink(driverCtx, prog.Ptr(sinkNormSlot), rows, T, lo, embDim, pos, tok, sink)
+}
+
+// deliverSink hands the rows of one prefill tile to the sink once the device is done with them.
+func deliverSink(driverCtx backend.DriverContext, norm backend.DevicePtr, rows, T, lo, embDim int, pos, tok []int32, sink backend.PrefillSink) error {
+	driver := driverCtx.Driver
+	seq := make([]int, rows)
+	for i := range seq {
+		seq[i] = lo + i/max(T, 1)
+	}
 	if err := driver.CommitDeferred(driverCtx.Stream); err != nil {
 		return err
 	}

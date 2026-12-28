@@ -3,7 +3,10 @@ package llm
 import (
 	"context"
 	"fmt"
+	"slices"
 
+	mediaaudio "github.com/siherrmann/modelrunner/core/media/audio"
+	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/templates"
 )
@@ -16,6 +19,10 @@ type Row struct {
 	// model turns); with them the chat template formats the whole conversation
 	// with Prompt as its last user turn. Empty formats Prompt alone.
 	Messages []templates.ChatMessage
+	// Images and Audio are what Prompt is about, for a model that sees or hears (ModelRunner.Sight, Hearing); they come
+	// in front of its text. A turn of Messages can have its own.
+	Images []*mediaimage.File
+	Audio  []*mediaaudio.Clip
 	// MaxTokens is this row's own generation budget; <= 0 takes the call's.
 	MaxTokens int
 	// Config is this row's own sampling configuration; nil takes the call's.
@@ -36,7 +43,8 @@ type Row struct {
 //   - Speculative: the decode strategies ("off", "auto", "brain", "jacobi");
 //     every row speculates for itself and a row whose guesses stop paying off
 //     goes back to plain decoding, so the output is what plain decoding gives.
-//     Empty is "auto": plain decoding, no drafter is switched on silently.
+//     Empty is "auto": the draft head that came with the model (mtp.go), plain
+//     decoding for a model without one; exact under sampling.
 //     "brain" drafts from the endless memory (speculate_brain.go) and needs a
 //     brain attached with AttachBrain; without one the call decodes plainly.
 //     "jacobi" is lookahead self-speculation, for greedy rows only.
@@ -55,9 +63,10 @@ type CompletionOptions struct {
 type specResolution struct {
 	jacobi bool
 	brain  bool // draft from the endless memory (speculate_brain.go)
+	head   bool // draft from the model's own draft head, if it has one (mtp.go)
 }
 
-// resolveSpeculative parses a strategy list. Nothing is switched on by default: "auto" and an empty list decode plainly.
+// resolveSpeculative parses a strategy list. "auto" and an empty list draft with the model's own draft head.
 func resolveSpeculative(list []string) specResolution {
 	var off, jacobi, brain bool
 	for _, s := range list {
@@ -73,7 +82,7 @@ func resolveSpeculative(list []string) specResolution {
 	if off {
 		return specResolution{}
 	}
-	return specResolution{jacobi: jacobi, brain: brain}
+	return specResolution{jacobi: jacobi, brain: brain, head: !jacobi && !brain}
 }
 
 // UseSpeculative switches the strategies of list (off, auto, brain, jacobi) on for the next generations:
@@ -81,7 +90,7 @@ func resolveSpeculative(list []string) specResolution {
 // of 4). A strategy left out of list is switched off, so one call's choice does not outlive the next call's.
 func (mr *ModelRunner) UseSpeculative(list []string, draftTokens, jacobiWindow int) {
 	sr := resolveSpeculative(list)
-	mr.EnableJacobi, mr.SpeculativeBrain = sr.jacobi, sr.brain
+	mr.EnableJacobi, mr.SpeculativeBrain, mr.DraftHead = sr.jacobi, sr.brain, sr.head
 	if sr.brain {
 		mr.DraftTokens = draftTokens
 		if mr.DraftTokens < 2 {
@@ -102,23 +111,31 @@ func (mr *ModelRunner) CountToken(text string) (int, error) {
 	if mr == nil || mr.Tokenizer == nil || mr.Extractor == nil {
 		return 0, fmt.Errorf("count tokens: no model loaded")
 	}
-	toks, err := mr.encodeRow(Row{Prompt: text})
+	row, err := mr.encodeRow(Row{Prompt: text})
 	if err != nil {
 		return 0, fmt.Errorf("count tokens: %w", err)
 	}
-	return len(toks), nil
+	return len(row.tokens), nil
 }
 
 // encodeRow formats the prompt of r with the chat template of the model and
-// tokenises it.
-func (mr *ModelRunner) encodeRow(r Row) ([]int32, error) {
+// tokenises it, with room for its media.
+func (mr *ModelRunner) encodeRow(r Row) (placedRow, error) {
 	tmpl := templates.DetectTemplate(mr.Extractor.GetModelConfig().Architecture, mr.Tokenizer)
-	prompt := tmpl.Format(r.Prompt)
-	if len(r.Messages) > 0 {
-		msgs := append(append([]templates.ChatMessage(nil), r.Messages...), templates.ChatMessage{Role: "user", Content: r.Prompt})
-		prompt = templates.FormatChat(tmpl, msgs)
+	if len(r.Messages)+len(r.Images)+len(r.Audio) == 0 {
+		return mr.placeMedia(tmpl.Format(r.Prompt), templates.Media{})
 	}
-	return mr.Tokenizer.Encode(prompt, true, true)
+	prompt := r.Prompt
+	switch {
+	case prompt != "":
+	case len(r.Images) > 0 && mr.Sight != nil:
+		prompt = mr.Sight.Prompt()
+	case len(r.Audio) > 0 && mr.Hearing != nil:
+		prompt = mr.Hearing.Prompt()
+	}
+	msgs := append(slices.Clone(r.Messages), templates.ChatMessage{Role: "user", Content: prompt, Images: r.Images, Audio: r.Audio})
+	msgs, media := templates.MarkMedia(msgs)
+	return mr.placeMedia(templates.FormatChat(tmpl, msgs), media)
 }
 
 // CreateCompletion runs a batch whose rows differ in length, budget, sampling
@@ -140,16 +157,16 @@ func (mr *ModelRunner) CreateCompletion(ctx context.Context, rows []Row, o Compl
 		maxTokens = 128
 	}
 
-	toks := make([][]int32, len(rows))
+	toks, placed := make([][]int32, len(rows)), make([]placedRow, len(rows))
 	for i, r := range rows {
 		enc, err := mr.encodeRow(r)
 		if err != nil {
 			return nil, ConstrainStats{}, fmt.Errorf("create completion: tokenise prompt %d: %w", i, err)
 		}
-		if len(enc) == 0 {
+		if len(enc.tokens) == 0 {
 			return nil, ConstrainStats{}, fmt.Errorf("create completion: prompt %d is empty after formatting", i)
 		}
-		toks[i] = enc
+		toks[i], placed[i] = enc.tokens, enc
 	}
 
 	order := lengthOrder(toks)
@@ -185,6 +202,12 @@ func (mr *ModelRunner) CreateCompletion(ctx context.Context, rows []Row, o Compl
 			return nil, ConstrainStats{}, fmt.Errorf("create completion: %w", err)
 		}
 	}
+
+	free, err := mr.perceive(inOrder(placed, order), extras)
+	if err != nil {
+		return nil, ConstrainStats{}, fmt.Errorf("create completion: %w", err)
+	}
+	defer free()
 
 	texts, err := mr.GenerateBatched(ctx, inOrder(toks, order), o.Config, maxTokens, orderedOnToken(onToken, order), stats, extras)
 	return restoreOrder(texts, stats, order), extras.Grammar.Stats(), err

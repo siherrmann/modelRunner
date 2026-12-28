@@ -1,6 +1,7 @@
 package image
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -427,4 +428,31 @@ func TestSavePNG(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "missing", "x.png")
 		assert.Error(t, SavePNG(path, NewImageTensor(3, 1, 1)))
 	})
+}
+
+func TestDecode(t *testing.T) {
+	red := color.RGBA{R: 255, A: 255}
+	t.Run("png bytes become a CHW tensor in [0,1]", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, png.Encode(&buf, solidRGBA(3, 2, red)))
+		got, err := Decode(buf.Bytes())
+		require.NoError(t, err)
+		assert.Equal(t, []int{3, 2, 3}, []int{got.Channels, got.Height, got.Width})
+		assert.InDelta(t, 1, got.Data[0], 1e-6)
+		assert.InDelta(t, 0, got.Data[6], 1e-6)
+	})
+	t.Run("jpeg bytes use the exact decoder", func(t *testing.T) {
+		var buf bytes.Buffer
+		require.NoError(t, jpeg.Encode(&buf, solidRGBA(16, 8, red), &jpeg.Options{Quality: 100}))
+		got, err := Decode(buf.Bytes())
+		require.NoError(t, err)
+		assert.Equal(t, []int{3, 8, 16}, []int{got.Channels, got.Height, got.Width})
+		assert.InDelta(t, 1, got.Data[0], 0.02)
+	})
+	for name, data := range map[string][]byte{"empty": nil, "not an image": []byte("hello"), "truncated jpeg": {0xFF, 0xD8, 0xFF}} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Decode(data)
+			assert.Error(t, err)
+		})
+	}
 }

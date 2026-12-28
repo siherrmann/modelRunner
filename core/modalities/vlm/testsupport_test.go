@@ -21,9 +21,6 @@ import (
 	"github.com/siherrmann/modelrunner/core/formats/gguf"
 	"github.com/siherrmann/modelrunner/core/formats/mmproj"
 	"github.com/siherrmann/modelrunner/core/formats/safetensors"
-	"github.com/siherrmann/modelrunner/core/media/text"
-	"github.com/siherrmann/modelrunner/core/modalities/llm"
-	"github.com/siherrmann/modelrunner/model"
 	"github.com/stretchr/testify/require"
 )
 
@@ -243,13 +240,6 @@ func requireGemma4VisionCheckpoint(t *testing.T) *safetensors.Reader {
 	return r
 }
 
-// gemma4TestSpec is the E4B preset with a small soft-token budget.
-func gemma4TestSpec() *model.ModelSpec {
-	spec := model.PresetGemma4E4B()
-	spec.Vision.MaxSoftTokens = 70
-	return spec
-}
-
 // ---- synthetic GGUF builders ----
 
 func writeGGUFStr(buf *bytes.Buffer, s string) {
@@ -299,6 +289,11 @@ func createTestGGUF(t *testing.T, meta map[string]any, tensors []testTensorInfo)
 			for _, s := range val {
 				writeGGUFStr(headerBuf, s)
 			}
+		case []uint32:
+			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(9))
+			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(4))
+			_ = binary.Write(headerBuf, binary.LittleEndian, uint64(len(val)))
+			_ = binary.Write(headerBuf, binary.LittleEndian, val)
 		case []float32:
 			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(9))
 			_ = binary.Write(headerBuf, binary.LittleEndian, uint32(6))
@@ -366,6 +361,12 @@ func createSyntheticVLMLLM(t *testing.T) string {
 // createSyntheticVLMLLMIn is createSyntheticVLMLLM writing into dir.
 func createSyntheticVLMLLMIn(t *testing.T, dir string) string {
 	t.Helper()
+	return createSyntheticVLMLLMWith(t, dir, []string{"<unk>", "<s>", "</s>", "hello", "world"})
+}
+
+// createSyntheticVLMLLMWith is createSyntheticVLMLLMIn with other names for the five tokens. The model always answers with token 0.
+func createSyntheticVLMLLMWith(t *testing.T, dir string, tokens []string) string {
+	t.Helper()
 	meta := map[string]any{
 		"general.architecture":                   "llama",
 		"llama.context_length":                   uint32(512),
@@ -375,7 +376,7 @@ func createSyntheticVLMLLMIn(t *testing.T, dir string) string {
 		"llama.attention.head_count_kv":          uint32(2),
 		"llama.feed_forward_length":              uint32(128),
 		"llama.attention.layer_norm_rms_epsilon": float32(1e-5),
-		"tokenizer.ggml.tokens":                  []string{"<unk>", "<s>", "</s>", "hello", "world"},
+		"tokenizer.ggml.tokens":                  tokens,
 		"tokenizer.ggml.scores":                  []float32{0, 0, 0, 0, 0},
 		"tokenizer.ggml.model":                   "llama",
 		"general.alignment":                      uint64(32),
@@ -460,53 +461,6 @@ func syntheticSigLIPProvider() *mockTensorProvider {
 		"mm.core.fc.weight":       make([]float32, 12288*576),
 		"mm.core.fc.bias":         make([]float32, 576),
 	}}
-}
-
-// newSyntheticVLMRunner builds a fully wired CPU VisionLanguageRunner around a
-// synthetic LLM and zero-weight vision tower. It returns the runner and a PNG path.
-func newSyntheticVLMRunner(t *testing.T) (*VisionLanguageRunner, string) {
-	t.Helper()
-	// the temp dir is created first so it is removed last: the runner holds the GGUF open
-	llmPath := createSyntheticVLMLLM(t)
-	r, err := newVisionLanguageRunner(gpuer.PLATFORM_CPU, core.OFFLOAD_RAM, false)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = r.Close() })
-
-	mr, err := llm.NewModelRunner(llmPath, llm.RunnerOptions{Platform: gpuer.PLATFORM_CPU, OffloadStorage: core.OFFLOAD_RAM, PinnedRatio: 1.0})
-	require.NoError(t, err)
-	r.LLMRunner = mr
-
-	pool := gkvcache.NewBufferPool(r.Driver)
-	t.Cleanup(func() { pool.Clear() })
-	r.BufferPool = pool
-
-	stream, err := r.Driver.CreateStream()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = r.Driver.DestroyStream(stream) })
-	r.Stream = stream
-
-	provider := syntheticSigLIPProvider()
-	enc, err := NewSigLIPVisionEncoderWithProvider(r.Driver, r.Engine, stream, pool, provider)
-	require.NoError(t, err)
-	enc.Engine = r.Engine
-	enc.NumLayers = 1
-	r.VisionEncoder = enc
-
-	proj, err := NewIdefics3ProjectorWithProvider(r.Driver, r.Engine, stream, pool, provider)
-	require.NoError(t, err)
-	proj.Engine = r.Engine
-	r.Projector = proj
-
-	r.UniVocab = &text.UnifiedVocabulary{
-		TokenToID: map[string]int{
-			"<image>":                   49190,
-			"<fake_token_around_image>": 49189,
-			"<global-img>":              49152,
-			"<end_of_utterance>":        49279,
-		},
-		IDToToken: []string{"<unk>", "<s>", "</s>", "hello", "world"},
-	}
-	return r, writeSolidPNG(t, 32, 32)
 }
 
 // ---- synthetic mmproj fixtures ----

@@ -169,7 +169,7 @@ func (l *GoldenLog) Remove(drop func(GoldenEntry) bool) (int, error) {
 
 // ---- implicit signals ----
 
-var correctionRe = regexp.MustCompile(`(?i)^\s*(no[,.!\s]|nope|wrong|incorrect|that'?s (not|wrong|incorrect)|actually[,\s]|not (true|right|correct)|you('re| are) (wrong|mistaken)|i meant|that is not|nein|falsch)`)
+var correctionRe = regexp.MustCompile(`(?i)^\s*(no([,.!\s]|$)|nope|wrong|incorrect|that'?s (not|wrong|incorrect)|actually[,\s]|not (true|right|correct)|you('re| are) (wrong|mistaken)|i meant|that is not|nein|falsch)`)
 
 // ImplicitVerdict derives a weak verdict about the previous exchange from the user's next message: an explicit correction or a
 // near-verbatim repetition of the previous question is implicit-bad, anything else implicit-good. It reports false when there is no
@@ -215,8 +215,8 @@ func Similarity(a, b string) float64 {
 	return 2 * p * r / (p + r)
 }
 
-// Agree reports whether an answer reproduces the accepted answer: equal after normalisation, or similar enough (F1 >= fuzzy; 0 disables
-// the fuzzy match), or -- the answer being short -- the accepted answer's key tokens (numbers and capitalised words) all occur.
+// Agree reports whether an answer reproduces the accepted answer: equal after normalisation, or similar enough (F1 of the words
+// >= fuzzy; 0 disables the fuzzy match).
 func Agree(candidate, accepted string, fuzzy float64) bool {
 	nc, na := strings.TrimSpace(Normalize(candidate)), strings.TrimSpace(Normalize(accepted))
 	if na == "" {

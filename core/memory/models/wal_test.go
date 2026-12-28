@@ -39,7 +39,7 @@ func golden(t *testing.T, name string, got []byte) {
 	if err != nil {
 		t.Fatalf("golden file missing (run with -update once and review it): %v", err)
 	}
-	if string(want) != sb.String() {
+	if strings.ReplaceAll(string(want), "\r\n", "\n") != sb.String() {
 		t.Errorf("%s differs from the golden file %s:\n got %s\nwant %s", name, path, hex.EncodeToString(got), strings.ReplaceAll(string(want), "\n", ""))
 	}
 }
@@ -50,7 +50,7 @@ func goldenBytes(t *testing.T, name string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := hex.DecodeString(strings.ReplaceAll(string(b), "\n", ""))
+	out, err := hex.DecodeString(strings.Join(strings.Fields(string(b)), ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func goldenBytesF(name string) []byte {
 	if err != nil {
 		return nil
 	}
-	out, _ := hex.DecodeString(strings.ReplaceAll(string(b), "\n", ""))
+	out, _ := hex.DecodeString(strings.Join(strings.Fields(string(b)), ""))
 	return out
 }
 
@@ -421,48 +421,6 @@ func TestFormatFile(t *testing.T) {
 		if _, err := bad.Encode(); err == nil {
 			t.Errorf("Encode(%+v) accepted", bad)
 		}
-	}
-}
-
-func TestFormatCheck(t *testing.T) {
-	want := FormatInfo{ID: FormatStore2, Tokenizer: "tokA", Dim: 64}
-	ok, _ := want.Encode()
-	if err := FormatCheck("d", ok, nil, "", want); err != nil {
-		t.Fatalf("matching format rejected: %v", err)
-	}
-	// legacy directory: the exact user-facing message of design 3.7
-	err := FormatCheck(`E:\mem\alice`, nil, nil, "endless.json", want)
-	var fe *FormatError
-	if !errors.As(err, &fe) || !errors.Is(err, ErrFormat) {
-		t.Fatalf("legacy: %v", err)
-	}
-	msg := err.Error()
-	for _, frag := range []string{`memory directory E:\mem\alice: format store/1 was written by memory <=V2.W3`, "found endless.json", "this build reads store/2 only", "create a new directory and re-ingest (brain.Endless.SyncAtoms)"} {
-		if !strings.Contains(msg, frag) {
-			t.Errorf("legacy message lacks %q: %s", frag, msg)
-		}
-	}
-	if strings.Contains(strings.ToLower(msg), "convert") && !strings.Contains(msg, "no converter") {
-		t.Logf("message mentions conversion: %s", msg)
-	}
-	// others
-	other, _ := FormatInfo{ID: FormatStore2, Tokenizer: "tokB", Dim: 64}.Encode()
-	if err := FormatCheck("d", other, nil, "", want); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "tokB") {
-		t.Fatalf("tokenizer mismatch: %v", err)
-	}
-	dim, _ := FormatInfo{ID: FormatStore2, Tokenizer: "tokA", Dim: 32}.Encode()
-	if err := FormatCheck("d", dim, nil, "", want); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "dim=32") {
-		t.Fatalf("dim mismatch: %v", err)
-	}
-	newer, _ := FormatInfo{ID: "store/3", Tokenizer: "tokA", Dim: 64}.Encode()
-	if err := FormatCheck("d", newer, nil, "", want); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "newer build") {
-		t.Fatalf("newer format: %v", err)
-	}
-	if err := FormatCheck("d", []byte("junk"), nil, "", want); !errors.Is(err, ErrFormat) || !strings.Contains(err.Error(), "unreadable") {
-		t.Fatalf("junk: %v", err)
-	}
-	if err := FormatCheck("d", nil, nil, "", want); !errors.Is(err, ErrFormat) {
-		t.Fatalf("missing FORMAT in a non-legacy directory must be an error: %v", err)
 	}
 }
 

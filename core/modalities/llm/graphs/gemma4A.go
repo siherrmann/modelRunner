@@ -34,9 +34,9 @@ func slidingWindowOf(layouts []gkvcache.TransformerWeightsLayout) int {
 	return 0
 }
 
-// TODO: add comment
-func BuildGemma4ABatchedKernel(
-	b *gprogram.ProgramBuilder,
+// Gemma4AStack is the stack of the Gemma 4 models without per-layer embeddings. pinned holds the pinned-row splits of streamed layers
+// (nil = none).
+func Gemma4AStack(
 	mem gengine.ActivationMemoryPlan,
 	numLayers int,
 	hiddenDim, defaultInterDim, defaultNHeads, defaultNKVHeads, defaultHeadDim int,
@@ -47,56 +47,11 @@ func BuildGemma4ABatchedKernel(
 	fallbackQuant gprogram.VMQuantType,
 	batchSize int,
 	kvSlots KVSlots,
-) *gprogram.ProgramBuilder {
-	layerFn := gemma4ALayerBuilder(mem, numLayers, hiddenDim, defaultInterDim, defaultNHeads, defaultNKVHeads, defaultHeadDim,
-		layerInterDims, layerHeadCounts, layerKVHeadCounts, layerHeadDims, layouts, residentLayers, layerLogicalOffsets, fallbackQuant, batchSize, kvSlots, nil)
-	for layerIdx := 0; layerIdx < layersToBuild(numLayers); layerIdx++ {
-		b = layerFn(b, layerIdx)
-	}
-	return b
-}
-
-// TODO: add comment
-func BuildGemma4ALayered(
-	mem gengine.ActivationMemoryPlan,
-	numLayers int,
-	hiddenDim, defaultInterDim, defaultNHeads, defaultNKVHeads, defaultHeadDim int,
-	layerInterDims, layerHeadCounts, layerKVHeadCounts, layerHeadDims []uint32,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-	fallbackQuant gprogram.VMQuantType,
-	batchSize int,
-	kvSlots KVSlots,
-	// pinnedByLayer[l] (when present) routes streamed layer l's FFN decode GEMVs through the pinned-split path.
-	pinnedByLayer map[int]blocks.FFNPinnedSplit,
-) (gengine.LayeredPrograms, error) {
-	layerFn := gemma4ALayerBuilder(mem, numLayers, hiddenDim, defaultInterDim, defaultNHeads, defaultNKVHeads, defaultHeadDim,
-		layerInterDims, layerHeadCounts, layerKVHeadCounts, layerHeadDims, layouts, residentLayers, layerLogicalOffsets, fallbackQuant, batchSize, kvSlots, pinnedByLayer)
-	buildLayer := func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
-		return layerFn(b, l)
-	}
-	return BuildLayered(numLayers, nil, buildLayer, nil)
-}
-
-// TODO: add comment
-func gemma4ALayerBuilder(
-	mem gengine.ActivationMemoryPlan,
-	numLayers int,
-	hiddenDim, defaultInterDim, defaultNHeads, defaultNKVHeads, defaultHeadDim int,
-	layerInterDims, layerHeadCounts, layerKVHeadCounts, layerHeadDims []uint32,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-	fallbackQuant gprogram.VMQuantType,
-	batchSize int,
-	kvSlots KVSlots,
-	// pinnedByLayer[l] (when present) routes streamed layer l's FFN decode GEMVs through the pinned-split path.
-	pinnedByLayer map[int]blocks.FFNPinnedSplit,
-) func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder {
+	pinned map[int]blocks.FFNPinnedSplit,
+) Stack {
 	kvl := Gemma4ABatchedKVLayout(kvSlots, batchSize, numLayers, defaultNKVHeads, defaultHeadDim, slidingWindowOf(layouts), layoutsIsSWA(layouts))
 
-	return func(b *gprogram.ProgramBuilder, layerIdx int) *gprogram.ProgramBuilder {
+	return Stack{NumLayers: numLayers, Layer: func(b *gprogram.ProgramBuilder, layerIdx int) *gprogram.ProgramBuilder {
 		interDim := defaultInterDim
 		if layerIdx < len(layerInterDims) && layerInterDims[layerIdx] > 0 {
 			interDim = int(layerInterDims[layerIdx])
@@ -174,11 +129,9 @@ func gemma4ALayerBuilder(
 			KCacheOffset:  kvl.KOffset(refLayer),
 			VCacheOffset:  kvl.VOffset(refLayer),
 			BatchSize:     batchSize,
+			FFNPinned:     pinnedSplit(pinned, layerIdx),
 		}
 
-		if ps, ok := pinnedByLayer[layerIdx]; ok {
-			cfg.FFNPinned = &ps
-		}
 		return blocks.BuildTransformerLayer(b, mem, layout, layerBase, layerIdx, cfg)
-	}
+	}}
 }

@@ -24,50 +24,35 @@ type FlintConfig struct {
 	KVSlots       KVSlots
 
 	// Routed experts (layers whose layout has IsMoE).
-	NumExperts     int
-	TopK           int
-	ExpertInter    int
-	Sigmoid        bool
-	Renorm         bool
-	RouterScale    float32
-	ExpertMatBytes uint32
-	ExpertQuant    gprogram.VMQuantType
+	NumExperts  int
+	TopK        int
+	ExpertInter int
+	Sigmoid     bool
+	Renorm      bool
+	RouterScale float32
+	Experts     []blocks.ExpertFormat // per layer
+
+	PinnedByLayer map[int]blocks.FFNPinnedSplit // pinned-row splits of streamed dense layers (nil = none)
 }
 
-// BuildFlintBatchedKernel emits all layers of the Flint stack into b: per layer, attention (per-head Q/K RMSNorm,
-// RoPE on the sliding-window layers only, learned attention sink, sliding-window ring or full KV) followed by
-// either a dense SwiGLU MLP (leading dense layers) or the routed-expert block with its shared expert.
-func BuildFlintBatchedKernel(
-	b *gprogram.ProgramBuilder,
+// FlintStack is the Flint stack: per layer, attention (per-head Q/K RMSNorm, RoPE on the sliding-window layers only, learned attention
+// sink, sliding-window ring or full KV) followed by either a dense SwiGLU MLP (leading dense layers) or the routed-expert block with
+// its shared expert.
+func FlintStack(
 	mem gengine.ActivationMemoryPlan,
 	numLayers int,
 	cfg FlintConfig,
 	layouts []gkvcache.TransformerWeightsLayout,
 	residentLayers []backend.DevicePtr,
 	layerLogicalOffsets []uint64,
-) *gprogram.ProgramBuilder {
-	layerFn := flintLayerBuilder(mem, numLayers, cfg, layouts, residentLayers, layerLogicalOffsets)
-	for l := 0; l < layersToBuild(numLayers); l++ {
-		b = layerFn(b, l)
-	}
-	return b
-}
-
-func flintLayerBuilder(
-	mem gengine.ActivationMemoryPlan,
-	numLayers int,
-	cfg FlintConfig,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-) func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder {
+) Stack {
 	if cfg.RopeTheta <= 0 {
 		cfg.RopeTheta = 10000.0
 	}
 	windowFor := layoutsWindowFor(layouts)
 	kvl := LlamaBatchedKVLayout(cfg.KVSlots, 1, numLayers, cfg.NKVHeads, cfg.HeadDim, windowFor)
 
-	return func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
+	return Stack{NumLayers: numLayers, Layer: func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
 		var layout gkvcache.TransformerWeightsLayout
 		if l < len(layouts) {
 			layout = layouts[l]
@@ -140,12 +125,12 @@ func flintLayerBuilder(
 			return blocks.BuildMoEBlock(b, mem, layout, layerBase, l, blocks.MoEConfig{
 				HiddenDim: cfg.HiddenDim, NumExperts: cfg.NumExperts, TopK: cfg.TopK, ExpertInter: cfg.ExpertInter,
 				SharedInter: layout.IntermediateDim, Sigmoid: cfg.Sigmoid, Renorm: cfg.Renorm, Scale: cfg.RouterScale,
-				ExpertMatBytes: cfg.ExpertMatBytes, ExpertQuant: cfg.ExpertQuant,
+				Experts:    cfg.Experts[l],
 				RMSNormEPS: eps, NormType: uint32(layout.NormType), FallbackQuant: cfg.FallbackQuant, BatchSize: cfg.BatchSize,
 			})
 		}
 		b = blocks.BuildMLPBlock(b, mem, layout, layerBase, cfg.HiddenDim, layout.IntermediateDim, eps, uint32(layout.NormType),
-			cfg.FallbackQuant, true, cfg.BatchSize, nil, false)
+			cfg.FallbackQuant, true, cfg.BatchSize, pinnedSplit(cfg.PinnedByLayer, l), false)
 		return b.ResidualAdd(mem.HiddenIn, mem.FFNDownOut, mem.HiddenIn, rows*cfg.HiddenDim, 1.0)
-	}
+	}}
 }

@@ -54,11 +54,8 @@ func TestCodeQuestions(t *testing.T) {
 			}
 		}
 		assert.Equal(t, map[string]int{"define": 5, "callers": 2, "callees": 3, "imports": 1}, kinds)
-		again := CodeQuestions(c, 10, 1)
-		require.Len(t, again, len(qs))
-		for i := range qs {
-			assert.Equal(t, qs[i].Text, again[i].Text, "the questions are seeded")
-			assert.ElementsMatch(t, qs[i].Targets, again[i].Targets)
+		for range 50 { // an order taken from a map shows up only now and then
+			require.Equal(t, qs, CodeQuestions(c, 10, 1), "the questions are seeded")
 		}
 	})
 	t.Run("capped per kind", func(t *testing.T) {

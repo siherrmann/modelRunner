@@ -10,22 +10,26 @@ import (
 // sigmoid/softmax top-k mixture of experts with SwiGLU experts and an optional always-on shared expert).
 // Every behaviour is an explicit flag: nothing here is assumed by the dense path.
 type MoEConfig struct {
-	HiddenDim   int
-	NumExperts  int
-	TopK        int
-	ExpertInter int  // intermediate width of one routed expert
-	SharedInter int  // intermediate width of the shared expert, 0 = none
-	Sigmoid     bool // router scores are sigmoid(logit) (else softmax over experts)
-	Renorm      bool // renormalise the selected scores to sum to 1 (norm_topk_prob)
-	Scale       float32
-	// ExpertMatBytes is the byte size of one expert matrix (gate, up and down are equal); the expert unit is
-	// 3*ExpertMatBytes in the order gate|up|down.
-	ExpertMatBytes uint32
-	ExpertQuant    gprogram.VMQuantType
-	RMSNormEPS     float32
-	NormType       uint32
-	FallbackQuant  gprogram.VMQuantType
-	BatchSize      int
+	HiddenDim     int
+	NumExperts    int
+	TopK          int
+	ExpertInter   int  // intermediate width of one routed expert
+	SharedInter   int  // intermediate width of the shared expert, 0 = none
+	Sigmoid       bool // router scores are sigmoid(logit) (else softmax over experts)
+	Renorm        bool // renormalise the selected scores to sum to 1 (norm_topk_prob)
+	Scale         float32
+	Experts       ExpertFormat
+	RMSNormEPS    float32
+	NormType      uint32
+	FallbackQuant gprogram.VMQuantType
+	BatchSize     int
+}
+
+// ExpertFormat describes the weights of one layer's routed experts. An expert unit is gate|up|down back to back; gate and up share
+// format and size, down may have its own.
+type ExpertFormat struct {
+	MatBytes     uint32 // bytes of the gate or the up matrix of one expert
+	GateUp, Down gprogram.VMQuantType
 }
 
 // BuildMoEBlock emits the feed-forward half of a routed-expert layer:
@@ -69,8 +73,8 @@ func BuildMoEBlock(
 		scale = 1
 	}
 	b = b.MoERouteFromHidden(mem.FFNIn, getOff(layout.RouterOffset), mem.MoELogits, mem.MoEScratch, rows, cfg.NumExperts, H, cfg.TopK, flags, scale, layerIdx)
-	b = b.MoEGateUp(mem.FFNIn, mem.MoEAct, mem.MoEScratch, rows, H, cfg.ExpertInter, cfg.TopK, cfg.ExpertMatBytes, layerIdx, cfg.NumExperts, cfg.ExpertQuant)
-	b = b.MoEDown(mem.MoEAct, mem.MoEY, mem.MoEScratch, rows, cfg.ExpertInter, H, cfg.TopK, cfg.ExpertMatBytes, layerIdx, cfg.NumExperts, cfg.ExpertQuant)
+	b = b.MoEGateUp(mem.FFNIn, mem.MoEAct, mem.MoEScratch, rows, H, cfg.ExpertInter, cfg.TopK, cfg.Experts.MatBytes, layerIdx, cfg.NumExperts, cfg.Experts.GateUp)
+	b = b.MoEDown(mem.MoEAct, mem.MoEY, mem.MoEScratch, rows, cfg.ExpertInter, H, cfg.TopK, cfg.Experts.MatBytes, layerIdx, cfg.NumExperts, cfg.Experts.Down)
 
 	hasShared := cfg.SharedInter > 0
 	if hasShared {
@@ -86,12 +90,15 @@ func BuildMoEBlock(
 				QuantizedGEMV(mem.FFNIn, getOff(layout.WgateOffset), mem.FFNGate, H, cfg.SharedInter, qg).
 				QuantizedGEMV(mem.FFNIn, getOff(layout.WupOffset), mem.FFNUp, H, cfg.SharedInter, qu)
 		}
+		b = AddLoRA(b, mem, layout, "ffn_gate_shexp", mem.FFNIn, mem.FFNGate, rows)
+		b = AddLoRA(b, mem, layout, "ffn_up_shexp", mem.FFNIn, mem.FFNUp, rows)
 		b = b.SwiGLU(mem.FFNGate, mem.FFNUp, mem.FFNActOut, rows*cfg.SharedInter)
 		if rows > 1 {
 			b = b.QuantizedGEMM(mem.FFNActOut, getOff(layout.WdownOffset), mem.FFNDownOut, rows, cfg.SharedInter, H, qd)
 		} else {
 			b = b.QuantizedGEMV(mem.FFNActOut, getOff(layout.WdownOffset), mem.FFNDownOut, cfg.SharedInter, H, qd)
 		}
+		b = AddLoRA(b, mem, layout, "ffn_down_shexp", mem.FFNActOut, mem.FFNDownOut, rows)
 	}
 	return b.MoECombine(mem.MoEY, mem.FFNDownOut, mem.HiddenIn, mem.HiddenIn, mem.MoEScratch, rows, H, cfg.TopK, hasShared)
 }

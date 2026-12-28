@@ -250,7 +250,7 @@ func (mr *ModelRunner) EvictLayer(ctx context.Context) error {
 		// Reset to the same zero value every cold layer that was NEVER
 		// promoted carries (engineLoad.go's dynamic-residency branch only
 		// ever sets an offset for the initially-resident layers; every
-		// other index keeps make()'s zero value). LayerBase/BuildLlamaLayered
+		// other index keeps make()'s zero value). LayerBase
 		// reads this for EVERY layer unconditionally, resident or streamed
 		// -- for a streamed layer it's not really "a logical address" at
 		// all, it's always effectively "offset 0 within whatever staging
@@ -527,12 +527,11 @@ func (mr *ModelRunner) ReleaseKV() {
 	if mr.Gpuer == nil || mr.Gpuer.Driver == nil {
 		return
 	}
-	drv := mr.Gpuer.Driver
 	mr.prefixKV.clear()
-	mr.kvPool.release(drv)
-	mr.kvChunkPool.release(drv)
-	mr.deltaStatePool.release(drv)
-	mr.deltaHistPool.release(drv)
+	mr.kvPool.release()
+	mr.kvChunkPool.release()
+	mr.deltaStatePool.release()
+	mr.deltaHistPool.release()
 	if mr.vmRunner != nil {
 		mr.vmRunner.ClearGraphCache()
 	}

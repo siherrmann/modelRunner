@@ -14,6 +14,8 @@ import (
 	"github.com/siherrmann/gpuer/backend"
 	"github.com/siherrmann/modelrunner/core"
 	"github.com/siherrmann/modelrunner/core/formats"
+	mediaaudio "github.com/siherrmann/modelrunner/core/media/audio"
+	mediaimage "github.com/siherrmann/modelrunner/core/media/image"
 	"github.com/siherrmann/modelrunner/core/media/text"
 	"github.com/siherrmann/modelrunner/core/templates"
 )
@@ -24,9 +26,9 @@ func Test_resolveSpeculative(t *testing.T) {
 		list []string
 		want specResolution
 	}{
-		{"empty means auto: plain decoding, no drafter is switched on silently", nil, specResolution{}},
-		{"auto decodes plainly", []string{"auto"}, specResolution{}},
-		{"the empty string is auto too", []string{""}, specResolution{}},
+		{"empty means auto: the draft head that came with the model", nil, specResolution{head: true}},
+		{"auto", []string{"auto"}, specResolution{head: true}},
+		{"the empty string is auto too", []string{""}, specResolution{head: true}},
 		{"brain", []string{"brain"}, specResolution{brain: true}},
 		{"memory is an alias of brain", []string{"memory"}, specResolution{brain: true}},
 		{"jacobi on its own", []string{"jacobi"}, specResolution{jacobi: true}},
@@ -38,8 +40,8 @@ func Test_resolveSpeculative(t *testing.T) {
 		{"autonomous is off", []string{"autonomous"}, specResolution{}},
 		{"auto does not override an explicit jacobi", []string{"auto", "jacobi"}, specResolution{jacobi: true}},
 		{"auto does not override an explicit brain", []string{"auto", "brain"}, specResolution{brain: true}},
-		{"the removed drafters (lookup, index, statgraph) are unknown names now", []string{"lookup", "index", "statgraph", "ngram"}, specResolution{}},
-		{"unknown names are ignored", []string{"bogus"}, specResolution{}},
+		{"the removed drafters (lookup, index, statgraph) are unknown names now", []string{"lookup", "index", "statgraph", "ngram"}, specResolution{head: true}},
+		{"unknown names are ignored", []string{"bogus"}, specResolution{head: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, resolveSpeculative(tc.list))
@@ -52,15 +54,15 @@ func TestModelRunner_UseSpeculative(t *testing.T) {
 		name                  string
 		list                  []string
 		draft, window         int
-		jacobi, brain         bool
+		jacobi, brain, head   bool
 		wantDraft, wantWindow int
 	}{
-		{"jacobi takes its window", []string{"jacobi"}, 0, 6, true, false, 0, 6},
-		{"a jacobi window below 2 takes 4", []string{"jacobi"}, 0, 1, true, false, 0, 4},
-		{"brain takes its draft", []string{"brain"}, 5, 0, false, true, 5, 0},
-		{"a brain draft below 2 takes 8", []string{"brain"}, 0, 0, false, true, 8, 0},
-		{"off wins over every strategy", []string{"jacobi", "off"}, 0, 6, false, false, 0, 0},
-		{"auto switches an earlier strategy off", []string{"auto"}, 0, 0, false, false, 0, 0},
+		{"jacobi takes its window", []string{"jacobi"}, 0, 6, true, false, false, 0, 6},
+		{"a jacobi window below 2 takes 4", []string{"jacobi"}, 0, 1, true, false, false, 0, 4},
+		{"brain takes its draft", []string{"brain"}, 5, 0, false, true, false, 5, 0},
+		{"a brain draft below 2 takes 8", []string{"brain"}, 0, 0, false, true, false, 8, 0},
+		{"off wins over every strategy", []string{"jacobi", "off"}, 0, 6, false, false, false, 0, 0},
+		{"auto leaves only the draft head", []string{"auto"}, 0, 0, false, false, true, 0, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -68,6 +70,7 @@ func TestModelRunner_UseSpeculative(t *testing.T) {
 			mr.UseSpeculative(c.list, c.draft, c.window)
 			assert.Equal(t, c.jacobi, mr.EnableJacobi)
 			assert.Equal(t, c.brain, mr.SpeculativeBrain)
+			assert.Equal(t, c.head, mr.DraftHead)
 			assert.Equal(t, c.wantDraft, mr.DraftTokens)
 			assert.Equal(t, c.wantWindow, mr.JacobiWindow)
 		})
@@ -111,7 +114,7 @@ func TestModelRunner_encodeRow(t *testing.T) {
 		require.NoError(t, err)
 		want, err := mr.Tokenizer.Encode(tmpl.Format("hello"), true, true)
 		require.NoError(t, err)
-		assert.Equal(t, want, got)
+		assert.Equal(t, want, got.tokens)
 	})
 	t.Run("messages are formatted as the conversation before the prompt", func(t *testing.T) {
 		msgs := []templates.ChatMessage{{Role: "system", Content: "be brief"}, {Role: "user", Content: "hello"}, {Role: "model", Content: "world"}}
@@ -119,10 +122,10 @@ func TestModelRunner_encodeRow(t *testing.T) {
 		require.NoError(t, err)
 		want, err := mr.Tokenizer.Encode(templates.FormatChat(tmpl, append(msgs, templates.ChatMessage{Role: "user", Content: "hello again"})), true, true)
 		require.NoError(t, err)
-		assert.Equal(t, want, got)
+		assert.Equal(t, want, got.tokens)
 		alone, err := mr.encodeRow(Row{Prompt: "hello again"})
 		require.NoError(t, err)
-		assert.Greater(t, len(got), len(alone))
+		assert.Greater(t, len(got.tokens), len(alone.tokens))
 	})
 	t.Run("the messages of the caller are not changed", func(t *testing.T) {
 		msgs := make([]templates.ChatMessage, 1, 4)
@@ -131,6 +134,25 @@ func TestModelRunner_encodeRow(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, msgs, 1)
 		assert.Empty(t, msgs[:2][1].Content)
+	})
+	t.Run("media without a prompt are asked about as their tower wants it", func(t *testing.T) {
+		mr, _, _ := newSensingRunner(t, 1)
+		image, clip := Row{Images: []*mediaimage.File{testImage(1, 1)}}, Row{Audio: []*mediaaudio.Clip{testClip(1, 16000)}}
+		for _, tc := range []struct {
+			row  Row
+			want string
+		}{{image, "describe"}, {clip, "transcribe"}, {Row{Images: image.Images, Audio: clip.Audio}, "describe"}} {
+			got, err := mr.encodeRow(tc.row)
+			require.NoError(t, err)
+			tc.row.Prompt = tc.want
+			want, err := mr.encodeRow(tc.row)
+			require.NoError(t, err)
+			assert.Equal(t, want.tokens, got.tokens)
+			tc.row.Prompt = "hello world"
+			other, err := mr.encodeRow(tc.row)
+			require.NoError(t, err)
+			assert.NotEqual(t, other.tokens, got.tokens)
+		}
 	})
 }
 

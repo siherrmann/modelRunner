@@ -64,17 +64,10 @@ func q35Config(B int) Qwen35Config {
 	}
 }
 
-func TestQwen35DeltaNetLayout(t *testing.T) {
-	const (
-		layers     = 12
-		batch      = 2
-		numVHeads  = 4
-		headDim    = 32
-		convDim    = 96
-		convKernel = 4
-	)
+func TestDeltaNetLayout(t *testing.T) {
+	const layers, batch, statePerSeq, histPerSeq = 12, 2, 4 * 32 * 32, 96 * 3
 	isLinear := hybridLayers(layers)
-	stateOff, histOff, totalState, totalHist := Qwen35DeltaNetLayout(batch, isLinear, numVHeads, headDim, convDim, convKernel)
+	stateOff, histOff, totalState, totalHist := DeltaNetLayout(batch, isLinear, statePerSeq, histPerSeq)
 
 	t.Run("only linear-attention layers get a region", func(t *testing.T) {
 		for l, lin := range isLinear {
@@ -86,8 +79,8 @@ func TestQwen35DeltaNetLayout(t *testing.T) {
 	})
 
 	t.Run("offsets are compact and strictly increasing", func(t *testing.T) {
-		perState := uint64(batch * numVHeads * headDim * headDim)
-		perHist := uint64(batch * convDim * (convKernel - 1))
+		perState := uint64(batch * statePerSeq)
+		perHist := uint64(batch * histPerSeq)
 		idx := uint64(0)
 		for l, lin := range isLinear {
 			if !lin {
@@ -102,21 +95,21 @@ func TestQwen35DeltaNetLayout(t *testing.T) {
 	})
 
 	t.Run("batch multiplies the pool", func(t *testing.T) {
-		_, _, s1, h1 := Qwen35DeltaNetLayout(1, isLinear, numVHeads, headDim, convDim, convKernel)
+		_, _, s1, h1 := DeltaNetLayout(1, isLinear, statePerSeq, histPerSeq)
 		assert.Equal(t, 2*s1, totalState)
 		assert.Equal(t, 2*h1, totalHist)
 	})
 
 	t.Run("a batch below one is treated as one", func(t *testing.T) {
-		_, _, s0, h0 := Qwen35DeltaNetLayout(0, isLinear, numVHeads, headDim, convDim, convKernel)
-		_, _, s1, h1 := Qwen35DeltaNetLayout(1, isLinear, numVHeads, headDim, convDim, convKernel)
+		_, _, s0, h0 := DeltaNetLayout(0, isLinear, statePerSeq, histPerSeq)
+		_, _, s1, h1 := DeltaNetLayout(1, isLinear, statePerSeq, histPerSeq)
 		assert.Equal(t, s1, s0)
 		assert.Equal(t, h1, h0)
 	})
 
 	t.Run("an all-attention stack needs no DeltaNet pool", func(t *testing.T) {
 		none := make([]bool, layers)
-		so, ho, ts, th := Qwen35DeltaNetLayout(batch, none, numVHeads, headDim, convDim, convKernel)
+		so, ho, ts, th := DeltaNetLayout(batch, none, statePerSeq, histPerSeq)
 		assert.Empty(t, so)
 		assert.Empty(t, ho)
 		assert.Zero(t, ts)
@@ -124,7 +117,7 @@ func TestQwen35DeltaNetLayout(t *testing.T) {
 	})
 
 	t.Run("an empty layer list yields empty maps and zero totals", func(t *testing.T) {
-		so, ho, ts, th := Qwen35DeltaNetLayout(1, nil, numVHeads, headDim, convDim, convKernel)
+		so, ho, ts, th := DeltaNetLayout(1, nil, statePerSeq, histPerSeq)
 		assert.NotNil(t, so)
 		assert.NotNil(t, ho)
 		assert.Zero(t, ts)
@@ -275,13 +268,13 @@ func Test_buildQwen35DeltaNetBlock(t *testing.T) {
 	})
 }
 
-func TestBuildQwen35BatchedKernel(t *testing.T) {
+func TestQwen35Stack(t *testing.T) {
 	isLinear := hybridLayers(8)
 	layouts := q35Layouts(isLinear)
 	kvOff, totalK, _, _ := Qwen35FullAttnKVLayout(DEFAULT_KV_SLOTS, 1, isLinear, q35AttnKVHeads, q35AttnHeadDim)
-	stOff, hiOff, _, _ := Qwen35DeltaNetLayout(1, isLinear, q35VHeads, q35DeltaHD, q35ConvDim, q35ConvKernel)
+	stOff, hiOff, _, _ := DeltaNetLayout(1, isLinear, q35VHeads*q35DeltaHD*q35DeltaHD, q35ConvDim*(q35ConvKernel-1))
 	build := func(cfg Qwen35Config, n int) int {
-		b := BuildQwen35BatchedKernel(gprogram.NewProgramBuilder(), cfg, n, layouts, nil, nil, kvOff, totalK, stOff, hiOff)
+		b := emitStack(t, Qwen35Stack(cfg, n, layouts, nil, nil, kvOff, totalK, stOff, hiOff))
 		require.NotNil(t, b)
 		prog, err := b.Build()
 		require.NoError(t, err)
@@ -302,30 +295,19 @@ func TestBuildQwen35BatchedKernel(t *testing.T) {
 		assert.Greater(t, build(q35Config(1), 4), build(q35Config(1), 1))
 	})
 
-}
-
-func TestBuildQwen35Layered(t *testing.T) {
 	const numLayers = 8
-	isLinear := hybridLayers(numLayers)
-	layouts := q35Layouts(isLinear)
-	fullAttnKVOff, fullAttnTotalK, _, _ := Qwen35FullAttnKVLayout(DEFAULT_KV_SLOTS, 1, isLinear, q35AttnKVHeads, q35AttnHeadDim)
-	deltaStateOff, deltaHistOff, _, _ := Qwen35DeltaNetLayout(1, isLinear, q35VHeads, q35DeltaHD, q35ConvDim, q35ConvKernel)
 
 	t.Run("layered split sums to the fused program", func(t *testing.T) {
 		for _, B := range []int{1, 2} {
 			cfg := q35Config(B)
 
-			fused := BuildQwen35BatchedKernel(
-				gprogram.NewProgramBuilder(), cfg, numLayers, layouts, nil, nil,
-				fullAttnKVOff, fullAttnTotalK, deltaStateOff, deltaHistOff,
-			)
+			fused := emitStack(t, Qwen35Stack(cfg, numLayers, layouts, nil, nil,
+				kvOff, totalK, stOff, hiOff))
 			fusedProg, ferr := fused.Build()
 			require.NoError(t, ferr, "B=%d", B)
 
-			layered, lerr := BuildQwen35Layered(
-				cfg, numLayers, layouts, nil, nil,
-				fullAttnKVOff, fullAttnTotalK, deltaStateOff, deltaHistOff,
-			)
+			layered, lerr := Qwen35Stack(cfg, numLayers, layouts, nil, nil,
+				kvOff, totalK, stOff, hiOff).Layered()
 			require.NoError(t, lerr, "B=%d", B)
 
 			assert.Nil(t, layered.Pre, "B=%d", B)
@@ -343,21 +325,15 @@ func TestBuildQwen35Layered(t *testing.T) {
 	})
 
 	t.Run("zero layers yield an empty non-nil Layers slice", func(t *testing.T) {
-		layered, err := BuildQwen35Layered(q35Config(1), 0, layouts, nil, nil,
-			fullAttnKVOff, fullAttnTotalK, deltaStateOff, deltaHistOff)
+		layered, err := Qwen35Stack(q35Config(1), 0, layouts, nil, nil,
+			kvOff, totalK, stOff, hiOff).Layered()
 		require.NoError(t, err)
 		assert.NotNil(t, layered.Layers)
 		assert.Empty(t, layered.Layers)
 	})
-}
 
-func Test_qwen35LayerBuilder(t *testing.T) {
-	isLinear := hybridLayers(8)
-	layouts := q35Layouts(isLinear)
-	kvOff, totalK, _, _ := Qwen35FullAttnKVLayout(DEFAULT_KV_SLOTS, 1, isLinear, q35AttnKVHeads, q35AttnHeadDim)
-	stOff, hiOff, _, _ := Qwen35DeltaNetLayout(1, isLinear, q35VHeads, q35DeltaHD, q35ConvDim, q35ConvKernel)
 	mk := func(cfg Qwen35Config, ls []gkvcache.TransformerWeightsLayout) func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder {
-		return qwen35LayerBuilder(cfg, ls, nil, nil, kvOff, totalK, stOff, hiOff)
+		return Qwen35Stack(cfg, 8, ls, nil, nil, kvOff, totalK, stOff, hiOff).Layer
 	}
 	buildLen := func(t *testing.T, fn func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder, l int) int {
 		t.Helper()
@@ -402,5 +378,27 @@ func Test_qwen35LayerBuilder(t *testing.T) {
 		ls[3].RotaryDim = 8
 		ls[3].RoPETheta = 500000
 		assert.Greater(t, buildLen(t, mk(q35Config(1), ls), 3), 0)
+	})
+}
+
+func TestQwen35Scratch_WithLoRA(t *testing.T) {
+	s := CreateQwen35Scratch(q35Hidden, q35Inter, q35AttnHeads, q35AttnKVHeads, q35AttnHeadDim, q35VHeads, q35KHeads, q35DeltaHD, q35ConvDim, 1, 2)
+	t.Run("the adapter rows follow everything else", func(t *testing.T) {
+		got := s.WithLoRA(2, 4, 64)
+		assert.Equal(t, s.TotalFloats, got.MLP.LoRATmp)
+		assert.Equal(t, s.TotalFloats+2*4, got.MLP.LoRADelta)
+		assert.Equal(t, s.TotalFloats+2*4+2*64, got.TotalFloats)
+	})
+	t.Run("no rank, no room", func(t *testing.T) { assert.Equal(t, s, s.WithLoRA(2, 0, 64)) })
+}
+
+func TestLeadingRoPE(t *testing.T) {
+	want := gprogram.RoPEConfig{Mode: gprogram.RO_PE_LEADING, RotaryDim: 16, ThetaBase: 1e6, BatchedDecode: true}
+	t.Run("one position per row", func(t *testing.T) { assert.Equal(t, want, leadingRoPE(16, 1e6, 3)) })
+	t.Run("three axes", func(t *testing.T) {
+		UseMRoPE, MRoPESections = true, [2]int{3, 3}
+		t.Cleanup(func() { UseMRoPE, MRoPESections = false, [2]int{} })
+		want.AxisPairs, want.AxisRows = [2]int{3, 3}, 3
+		assert.Equal(t, want, leadingRoPE(16, 1e6, 3))
 	})
 }

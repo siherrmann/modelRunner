@@ -390,6 +390,23 @@ func TestDequantizeQ5_0ToF32Bytes(t *testing.T) {
 	errorShapes(t, DequantizeQ5_0ToF32Bytes, 22, 32*4)
 }
 
+func TestDequantizeQ5_1ToF32Bytes(t *testing.T) {
+	t.Run("scale, minimum, nibbles and fifth bits", func(t *testing.T) {
+		src := make([]byte, 24)
+		copy(src, le16(0x3C00))     // d = 1
+		copy(src[2:], le16(0xC000)) // m = -2
+		binary.LittleEndian.PutUint32(src[4:], 1|1<<16)
+		src[8] = 0x21
+		dst := make([]byte, 32*4)
+		require.NoError(t, DequantizeQ5_1ToF32Bytes(src, dst))
+		got := bytesF32(dst)
+		assert.Equal(t, float32(1+16-2), got[0])
+		assert.Equal(t, float32(2+16-2), got[16])
+		assert.Equal(t, float32(-2), got[1])
+	})
+	errorShapes(t, DequantizeQ5_1ToF32Bytes, 24, 32*4)
+}
+
 func TestQuantizeF32ToQ8_0Bytes(t *testing.T) {
 	vals := make([]float32, 32)
 	for i := range vals {
@@ -581,6 +598,7 @@ func TestDequantizeTensor(t *testing.T) {
 		{"Q4_0", []uint32{2}, 18, 128, DequantizeQ4_0ToF32Bytes},
 		{"Q4_1", []uint32{3}, 20, 128, DequantizeQ4_1ToF32Bytes},
 		{"Q5_0", []uint32{6}, 22, 128, DequantizeQ5_0ToF32Bytes},
+		{"Q5_1", []uint32{7}, 24, 128, DequantizeQ5_1ToF32Bytes},
 		{"Q8_0", []uint32{8}, 34, 128, DequantizeQ8_0ToF32Bytes},
 		{"Q4_K", []uint32{12}, 144, 1024, DequantizeQ4_KToF32Bytes},
 		{"Q6_K", []uint32{14}, 210, 1024, DequantizeQ6_KToF32Bytes},

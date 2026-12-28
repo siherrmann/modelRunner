@@ -17,40 +17,6 @@ func isSafetensorsExtractor(extractor formats.LayerWeightExtractor) bool {
 }
 
 // TODO: add comment
-func q4KRequantPlan(quantType string, tInfo formats.TensorInfo, data []byte, isWeight bool) (int, bool) {
-	if !isWeight {
-		return 0, false
-	}
-	switch strings.ToLower(quantType) {
-	case "q4_k", "q4_k_m", "q4_k_s":
-	default:
-		return 0, false
-	}
-	var bytesPerElem int
-	switch tInfo.Type {
-	case 0:
-		bytesPerElem = 4
-	case 1, 30:
-		bytesPerElem = 2
-	default:
-		return 0, false
-	}
-	if len(data) == 0 || len(data)%bytesPerElem != 0 {
-		return 0, false
-	}
-	n := len(data) / bytesPerElem
-	if n == 0 || n%256 != 0 {
-		return 0, false
-	}
-	for _, d := range tInfo.Dims {
-		if d == 0 || d%256 != 0 {
-			return 0, false
-		}
-	}
-	return n, true
-}
-
-// TODO: add comment
 func ggufArchUsesNeoXRope(arch string) bool {
 	arch = strings.ToLower(arch)
 	if strings.HasPrefix(arch, "flint") {
@@ -62,18 +28,16 @@ func ggufArchUsesNeoXRope(arch string) bool {
 	return strings.HasPrefix(arch, "qwen2") || strings.HasPrefix(arch, "qwen3")
 }
 
-// keepQ4_1Native: routed-expert checkpoints (Recursive Flint) keep ggml Q4_1 weights as Q4_1 on the device. Every other
-// architecture still requantises Q4_1 tensors to Q8_0 at load, exactly as before.
-func keepQ4_1Native(cfg formats.ModelConfig) bool { return cfg.RoutedExperts > 0 }
-
-func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cfg formats.ModelConfig, quantType string) (gkvcache.TransformerWeightsLayout, error) {
+func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cfg formats.ModelConfig, quant weightQuant) (gkvcache.TransformerWeightsLayout, error) {
 	if cfg.Inkling != nil {
-		return computeInklingLayerLayout(extractor, blockIdx, cfg, quantType)
+		return computeInklingLayerLayout(extractor, blockIdx, cfg, quant)
 	}
 	if cfg.Qwen4 != nil {
-		return computeQwen4LayerLayout(extractor, blockIdx, cfg, quantType)
+		return computeQwen4LayerLayout(extractor, blockIdx, cfg, quant)
 	}
-	nativeQ41 := keepQ4_1Native(cfg)
+	if cfg.NemoChonk != nil {
+		return computeNemoChonkLayout(extractor, blockIdx, cfg, quant)
+	}
 	weights, err := extractor.ExtractLayerWeights(blockIdx)
 	if err != nil {
 		return gkvcache.TransformerWeightsLayout{}, err
@@ -169,17 +133,12 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 
 	getTensorSize := func(roles []string, defaultSize int64, isWeight bool) int64 {
 		if _, data, tInfo, ok := findMatchingTensor(roles); ok {
-			if n, requant := q4KRequantPlan(quantType, tInfo, data, isWeight); requant {
-				return formats.Q4_KBytesForElemCount(n)
+			if isWeight && len(data) > 0 {
+				_, _, kept := keptWeight(extractor, quant, tInfo, data, defaultSize)
+				return kept.bytes
 			}
 			if tInfo.Type == 0 && len(data) > 0 {
 				return int64(len(data))
-			} else if isWeight && (tInfo.Type == 1 || tInfo.Type == 2 || tInfo.Type == 8 || tInfo.Type == 12 || tInfo.Type == 13 || tInfo.Type == 14 || tInfo.Type == 30 || tInfo.Type == 142) && len(data) > 0 {
-				return int64(len(data))
-			} else if isWeight && tInfo.Type == 3 && nativeQ41 && len(data) > 0 {
-				return int64(len(data))
-			} else if isWeight && tInfo.Type == 3 && len(data) > 0 {
-				return formats.Q8_0BytesForElemCount(len(data) / 20 * 32)
 			}
 			return defaultSize
 		}
@@ -364,44 +323,8 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 
 	getTensorQuantType := func(roles []string) backend.QuantType {
 		if _, data, tInfo, ok := findMatchingTensor(roles); ok {
-			if _, requant := q4KRequantPlan(quantType, tInfo, data, true); requant {
-				return backend.QUANT_Q_4_K
-			}
-			switch tInfo.Type {
-			case 0:
-				return backend.QUANT_FP_32
-			case 3:
-				if nativeQ41 {
-					return backend.QUANT_Q_4_1
-				}
-				return backend.QUANT_Q_8_0
-			case 1, 4:
-				return backend.QUANT_FP_16
-			case 2:
-				return backend.QUANT_Q_4_0
-			case 8:
-				return backend.QUANT_Q_8_0
-			case 12:
-				return backend.QUANT_Q_4_K
-			case 13:
-				return backend.QUANT_Q_5_K
-			case 14:
-				return backend.QUANT_Q_6_K
-			case 30:
-				return backend.QUANT_BF_16
-			case 142:
-				return backend.QUANT_PQ_2_0
-			}
-		}
-		switch strings.ToLower(quantType) {
-		case "q4_0":
-			return backend.QUANT_Q_4_0
-		case "q4_k", "q4_k_m", "q4_k_s":
-			return backend.QUANT_Q_4_K
-		case "q6_k":
-			return backend.QUANT_Q_6_K
-		case "q8_0":
-			return backend.QUANT_Q_8_0
+			_, _, kept := keptWeight(extractor, quant, tInfo, data, 0)
+			return kept.quant
 		}
 		return backend.QUANT_FP_32
 	}
@@ -493,7 +416,7 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 		WgateQuant:            getTensorQuantType([]string{"ffn_gate.weight", "ffn_gate_shexp.weight", "gate_proj.weight"}),
 		WupQuant:              getTensorQuantType([]string{"ffn_up.weight", "ffn_up_shexp.weight", "up_proj.weight"}),
 		WdownQuant:            getTensorQuantType([]string{"ffn_down.weight", "ffn_down_shexp.weight", "down_proj.weight"}),
-		RouterQuant:           getTensorQuantType([]string{"ffn_gate_inp.weight"}),
+		RouterQuant:           backend.QUANT_FP_32,
 		InpGateQuant:          getTensorQuantType([]string{"inp_gate.weight", "per_layer_input_gate.weight"}),
 		ProjQuant:             getTensorQuantType([]string{"proj.weight", "per_layer_projection.weight"}),
 		LayerOutputScale:      layerOutputScale,
@@ -530,12 +453,15 @@ func computeLayerLayout(extractor formats.LayerWeightExtractor, blockIdx int, cf
 	return layout, nil
 }
 
-func packLayerData(extractor formats.LayerWeightExtractor, blockIdx int, layout gkvcache.TransformerWeightsLayout, quantType string) ([]byte, error) {
+func packLayerData(extractor formats.LayerWeightExtractor, blockIdx int, layout gkvcache.TransformerWeightsLayout, quant weightQuant) ([]byte, error) {
 	if _, ok := layout.Extra["attn_rel_bias"]; ok { // the Inkling 2 layout (computeInklingLayerLayout)
-		return packInklingLayerData(extractor, blockIdx, layout, quantType)
+		return packInklingLayerData(extractor, blockIdx, layout, quant)
 	}
 	if _, ok := layout.Extra["attn_hc_norm"]; ok { // the Qwen4 layout (computeQwen4LayerLayout)
-		return packQwen4LayerData(extractor, blockIdx, extractor.GetModelConfig(), layout, quantType)
+		return packQwen4LayerData(extractor, blockIdx, extractor.GetModelConfig(), layout, quant)
+	}
+	if _, ok := layout.Extra["attn_norm.weight"]; ok { // the NemoChonk layout (computeNemoChonkLayout)
+		return packNemoChonkLayerData(extractor, blockIdx, extractor.GetModelConfig(), layout, quant)
 	}
 	weights, err := extractor.ExtractLayerWeights(blockIdx)
 	if err != nil {
@@ -557,34 +483,20 @@ func packLayerData(extractor formats.LayerWeightExtractor, blockIdx int, layout 
 		targetSlice := buf[targetOffset : targetOffset+targetSize]
 
 		tryWriteTensor := func(tInfo formats.TensorInfo, data []byte) bool {
+			if isWeight {
+				info, cols, kept := keptWeight(extractor, quant, tInfo, data, targetSize)
+				dst := buf[targetOffset:]
+				if err := convertTensor(info, cols, kept.typ, dst[:min(kept.bytes, int64(len(dst)))]); err != nil {
+					packErr = fmt.Errorf("layer %d: %w", blockIdx, err)
+				}
+				return true
+			}
 			tInfo.Data = data
-			if n, requant := q4KRequantPlan(quantType, tInfo, data, isWeight); requant {
-				f32 := make([]byte, n*4)
-				if err := formats.DequantizeTensor(tInfo, f32); err != nil {
-					packErr = fmt.Errorf("layer %d: reading %d values for Q4_K quantization: %w", blockIdx, n, err)
-					return true
-				}
-				if err := formats.QuantizeF32ToQ4_KBytes(f32, targetSlice); err != nil {
-					packErr = fmt.Errorf("layer %d: quantizing %d values to Q4_K: %w", blockIdx, n, err)
-					return true
-				}
+			if tInfo.Type == 0 {
+				copy(buf[targetOffset:], data)
 				return true
 			}
-			switch {
-			case tInfo.Type == 0 && int64(len(data)) >= targetSize:
-				copy(targetSlice, data[:targetSize])
-				return true
-			case isWeight && (tInfo.Type == 1 || tInfo.Type == 2 || tInfo.Type == 8 || tInfo.Type == 12 || tInfo.Type == 13 || tInfo.Type == 14 || tInfo.Type == 30 || tInfo.Type == 142):
-				copy(buf[targetOffset:targetOffset+int64(len(data))], data)
-				return true
-			case isWeight && tInfo.Type == 3 && keepQ4_1Native(extractor.GetModelConfig()):
-				copy(buf[targetOffset:targetOffset+int64(len(data))], data)
-				return true
-			case isWeight && tInfo.Type == 3:
-				return formats.RequantizeQ4_1ToQ8_0Bytes(data, targetSlice) == nil
-			default:
-				return formats.DequantizeTensor(tInfo, targetSlice) == nil
-			}
+			return formats.DequantizeTensor(tInfo, targetSlice) == nil
 		}
 
 		for _, role := range roles {

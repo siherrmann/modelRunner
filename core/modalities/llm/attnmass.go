@@ -15,7 +15,7 @@ import (
 // accumulated on the device, layer / head mean and block-length normalisation included (backend/attnmass.go). The host uploads the segment table and reads back the reduced
 // vector (a few hundred floats; the detail tensor only when asked for, for analysis).
 //
-// One sequence per call (B = 1). A model that streams layers (RunnerOptions.GPULimitMB, the arena of the coder: part of the layers in host memory, staged into VRAM layer by layer) is measured by the same op: the per-layer programs of the streaming prefill carry the tap with the same slots, the same accumulator buffer and the same early stop as the one program of a resident model (batched.go, graphs.BuildLayered). The K cache is read in the pool format (fp32, q8_0, q4_1: dequantized in the kernel),
+// One sequence per call (B = 1). A model that streams layers (RunnerOptions.GPULimitMB, the arena of the coder: part of the layers in host memory, staged into VRAM layer by layer) is measured by the same op: the per-layer programs of the streaming prefill carry the tap with the same slots, the same accumulator buffer and the same early stop as the one program of a resident model (batched.go, graphs.Stack). The K cache is read in the pool format (fp32, q8_0, q4_1: dequantized in the kernel),
 // layers with a learned attention sink pass the sink logits to the op, hybrid models (qwen35: DeltaNet + softmax layers) tap their full-attention layers only; linear-attention layers have
 // no softmax attention and no slot (AttnMassRequest.Layers lists the tapped layers in build order).
 // The prefill covers positions [0, len(tokens)-1) -- the last token is the decode input -- so QEnd of the config must not exceed len(tokens)-1.
@@ -57,7 +57,6 @@ func attnMassBuildOn() {
 	blocks.AttnMassCurrentLayer = -1
 }
 
-// attnMassBuildOff turns it off and returns the run state (config completed with the layers the program carries).
 // takeAttnMassLayers turns the tap off and hands over the layers the program just built carries.
 func takeAttnMassLayers() []blocks.AttnMassLayer {
 	blocks.AttnMassBuild = false
@@ -66,8 +65,8 @@ func takeAttnMassLayers() []blocks.AttnMassLayer {
 	return layers
 }
 
-func attnMassBuildOff(req *AttnMassRequest) (*attnMassRun, error) {
-	layers := takeAttnMassLayers()
+// newAttnMassRun returns the run state of a program that carries the tap on these layers.
+func newAttnMassRun(req *AttnMassRequest, layers []blocks.AttnMassLayer) (*attnMassRun, error) {
 	if len(layers) == 0 {
 		return nil, fmt.Errorf("AttnMass: the program has no attention layer carrying the tap")
 	}
@@ -114,8 +113,7 @@ func attnMassBuildOff(req *AttnMassRequest) (*attnMassRun, error) {
 
 // cutTo returns the run for the program that was rebuilt with fewer layers: the weights chosen on the full list stay as they were (the callbacks of the request are not asked again,
 // so they never see a shorter list than the model has).
-func (a *attnMassRun) cutTo() (*attnMassRun, error) {
-	layers := takeAttnMassLayers()
+func (a *attnMassRun) cutTo(layers []blocks.AttnMassLayer) (*attnMassRun, error) {
 	if len(layers) == 0 || len(layers) > len(a.cfg.Weight) {
 		return nil, fmt.Errorf("AttnMass: the shortened program carries %d layers, the weights cover %d", len(layers), len(a.cfg.Weight))
 	}

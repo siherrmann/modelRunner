@@ -35,6 +35,17 @@ func Test_buildQuestions(t *testing.T) {
 		assert.Equal(t, 2, kinds["multihop"])
 		assert.GreaterOrEqual(t, kinds["aggregate"], 1)
 	})
+	t.Run("nothing about days the diary does not cover", func(t *testing.T) {
+		c := GenerateDiary(1, 3)
+		c.Entries = c.Entries[:200] // ends in summer 2022
+		kinds := map[string]int{}
+		for _, q := range buildQuestions(c) {
+			kinds[q.Kind]++
+		}
+		assert.Zero(t, kinds["trend"])
+		assert.Zero(t, kinds["multihop"])
+		assert.Equal(t, 2, kinds["count"], "one year of three")
+	})
 }
 
 func Test_ratingNear(t *testing.T) {

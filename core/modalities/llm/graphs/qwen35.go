@@ -46,15 +46,14 @@ import (
 // Persistent buffer layout: DeltaNet recurrent state + conv history.
 // ---------------------------------------------------------------------
 
-// TODO: add comment
-func Qwen35DeltaNetLayout(batch int, layerIsLinearAttn []bool, numVHeads, headDim, convDim, convKernel int) (stateOff, histOff map[int]uint64, totalStateFloats, totalHistFloats uint64) {
+// DeltaNetLayout places the recurrent state and the convolution history of every linear-attention layer in their pools, batch regions of
+// statePerSeq and histPerSeq floats back to back per layer.
+func DeltaNetLayout(batch int, layerIsLinearAttn []bool, statePerSeq, histPerSeq uint64) (stateOff, histOff map[int]uint64, totalStateFloats, totalHistFloats uint64) {
 	if batch < 1 {
 		batch = 1
 	}
-	perLayerStatePerSeq := uint64(numVHeads * headDim * headDim)
-	perLayerHistPerSeq := uint64(convDim * (convKernel - 1))
-	perLayerState := uint64(batch) * perLayerStatePerSeq
-	perLayerHist := uint64(batch) * perLayerHistPerSeq
+	perLayerState := uint64(batch) * statePerSeq
+	perLayerHist := uint64(batch) * histPerSeq
 
 	stateOff = make(map[int]uint64)
 	histOff = make(map[int]uint64)
@@ -83,7 +82,7 @@ func Qwen35FullAttnKVLayout(slots KVSlots, batch int, layerIsLinearAttn []bool, 
 // Scratch activation layout.
 // ---------------------------------------------------------------------
 
-// Qwen35Scratch holds the float offsets BuildQwen35BatchedKernel's two
+// Qwen35Scratch holds the float offsets Qwen35Stack's two
 // sublayer builders read/write, reused across every layer (the same way
 // gengine.ActivationMemoryPlan's fields are reused across every Gemma-4/
 // LLaMA layer) since layers run strictly sequentially within one dispatch.
@@ -234,9 +233,7 @@ func buildQwen35FullAttentionBlock(
 	b = blocks.AddLoRA(b, s.MLP, layout, "attn_v", s.NormIn, s.ActV, rows)
 
 	b = b.QKVNorm(s.ActQ, s.ActK, 0, wQNorm, wKNorm, rows*nHeads, rows*nKVHeads, headDim, rmsNormEPS, 0x100|1)
-	b = b.RoPEAdvanced(s.ActQ, s.ActK, nHeads, nKVHeads, headDim, gprogram.RoPEConfig{
-		Mode: gprogram.RO_PE_NEO_X, RotaryDim: rotaryDim, ThetaBase: thetaBase, BatchedDecode: true,
-	})
+	b = b.RoPEAdvanced(s.ActQ, s.ActK, nHeads, nKVHeads, headDim, leadingRoPE(rotaryDim, thetaBase, rows))
 	b = blocks.RotateForQuantizedKV(b, s.ActQ, rows, nHeads, headDim)
 	b = blocks.RotateForQuantizedKV(b, s.ActK, rows, nKVHeads, headDim)
 	b = blocks.RotateForQuantizedKV(b, s.ActV, rows, nKVHeads, headDim)
@@ -337,7 +334,7 @@ func buildQwen35DeltaNetBlock(
 // Top-level per-layer loop.
 // ---------------------------------------------------------------------
 
-// Qwen35Config bundles BuildQwen35BatchedKernel's per-call parameters.
+// Qwen35Config bundles Qwen35Stack's per-call parameters.
 type Qwen35Config struct {
 	HiddenDim, InterDim                               int
 	FullAttnNHeads, FullAttnNKVHeads, FullAttnHeadDim int
@@ -351,8 +348,7 @@ type Qwen35Config struct {
 	Rotation *blocks.ActivationRotation
 
 	// PinnedByLayer[l], when present, routes cold layer l's FFN decode GEMVs
-	// through blocks.QuantizedGEMVPinnedSplit instead of a plain GEMV -- see
-	// gemma4E.go's identical pinnedByLayer parameter for the shared mechanism.
+	// through blocks.QuantizedGEMVPinnedSplit instead of a plain GEMV.
 	// nil (the zero value) means every layer falls back to a plain GEMV,
 	// exactly like before this field existed.
 	PinnedByLayer map[int]blocks.FFNPinnedSplit
@@ -362,9 +358,9 @@ type Qwen35Config struct {
 	LoRARank, LoRAMaxOut int
 }
 
-// TODO: add comment
-func BuildQwen35BatchedKernel(
-	b *gprogram.ProgramBuilder,
+// Qwen35Stack is the hybrid Qwen 3.5 stack: gated DeltaNet layers with a full-attention layer in between, each followed by a gated
+// MLP. The offset maps come from Qwen35FullAttnKVLayout and DeltaNetLayout.
+func Qwen35Stack(
 	cfg Qwen35Config,
 	numLayers int,
 	layouts []gkvcache.TransformerWeightsLayout,
@@ -372,46 +368,14 @@ func BuildQwen35BatchedKernel(
 	layerLogicalOffsets []uint64,
 	fullAttnKVOffsets map[int]uint64, fullAttnTotalKFloats uint64,
 	deltaStateOffsets, deltaHistOffsets map[int]uint64,
-) *gprogram.ProgramBuilder {
-	layerFn := qwen35LayerBuilder(cfg, layouts, residentLayers, layerLogicalOffsets, fullAttnKVOffsets, fullAttnTotalKFloats, deltaStateOffsets, deltaHistOffsets)
-	for l := 0; l < layersToBuild(numLayers); l++ {
-		blocks.AttnMassCurrentLayer = l // the measurement tap (if on) records which layer its slot is in
-		b = layerFn(b, l)
-	}
-	blocks.AttnMassCurrentLayer = -1
-	return b
-}
-
-// TODO: add comment
-func BuildQwen35Layered(
-	cfg Qwen35Config,
-	numLayers int,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-	fullAttnKVOffsets map[int]uint64, fullAttnTotalKFloats uint64,
-	deltaStateOffsets, deltaHistOffsets map[int]uint64,
-) (gengine.LayeredPrograms, error) {
-	layerFn := qwen35LayerBuilder(cfg, layouts, residentLayers, layerLogicalOffsets, fullAttnKVOffsets, fullAttnTotalKFloats, deltaStateOffsets, deltaHistOffsets)
-	return BuildLayered(numLayers, nil, layerFn, nil)
-}
-
-// TODO: add comment
-func qwen35LayerBuilder(
-	cfg Qwen35Config,
-	layouts []gkvcache.TransformerWeightsLayout,
-	residentLayers []backend.DevicePtr,
-	layerLogicalOffsets []uint64,
-	fullAttnKVOffsets map[int]uint64, fullAttnTotalKFloats uint64,
-	deltaStateOffsets, deltaHistOffsets map[int]uint64,
-) func(*gprogram.ProgramBuilder, int) *gprogram.ProgramBuilder {
+) Stack {
 	rows := cfg.BatchB * cfg.RowsPerSeq
 	if rows < 1 {
 		rows = 1
 	}
 	scratch := CreateQwen35Scratch(cfg.HiddenDim, cfg.InterDim, cfg.FullAttnNHeads, cfg.FullAttnNKVHeads, cfg.FullAttnHeadDim, cfg.NumVHeads, cfg.NumKHeads, cfg.DeltaHeadDim, 2*cfg.NumKHeads*cfg.DeltaHeadDim+cfg.NumVHeads*cfg.DeltaHeadDim, cfg.BatchB, rows).WithLoRA(rows, cfg.LoRARank, cfg.LoRAMaxOut)
 
-	return func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
+	return Stack{NumLayers: numLayers, Layer: func(b *gprogram.ProgramBuilder, l int) *gprogram.ProgramBuilder {
 		var layout gkvcache.TransformerWeightsLayout
 		if l < len(layouts) {
 			layout = layouts[l]
@@ -456,11 +420,7 @@ func qwen35LayerBuilder(
 		}
 
 		{
-			var pinned *blocks.FFNPinnedSplit
-			if hs, ok := cfg.PinnedByLayer[l]; ok {
-				hsCopy := hs
-				pinned = &hsCopy
-			}
+			pinned := pinnedSplit(cfg.PinnedByLayer, l)
 			fuseMLPResidual := blocks.CanFuseMLPDownResidual(layout, pinned, rows, cfg.FallbackQuant)
 			b = blocks.BuildMLPBlock(b, scratch.MLP, layout, layerBase, cfg.HiddenDim, cfg.InterDim, eps, normType, cfg.FallbackQuant, true, rows, pinned, fuseMLPResidual, cfg.Rotation)
 			if !fuseMLPResidual {
@@ -469,7 +429,7 @@ func qwen35LayerBuilder(
 		}
 		b = blocks.BuildHighwayPLE(b, scratch.MLP, layout, layerBase, cfg.HiddenDim, 0, l, eps, normType, cfg.FallbackQuant, rows)
 		return b
-	}
+	}}
 }
 
 // WithLoRA reserves the low-rank adapter scratch (see gengine.ActivationMemoryPlan.WithLoRA) after
@@ -483,4 +443,14 @@ func (s Qwen35Scratch) WithLoRA(rows, rank, maxOut int) Qwen35Scratch {
 	s.MLP.LoRADelta = s.MLP.LoRATmp + uint64(rows*rank)
 	s.TotalFloats = s.MLP.LoRADelta + uint64(rows*maxOut)
 	return s
+}
+
+// leadingRoPE is the rotation of the Qwen 3.5 family for the build in progress: by the one position of each row, or by three-axis positions that take
+// turns over the frequencies while UseMRoPE is set. rows is the row count of the dispatch.
+func leadingRoPE(rotaryDim int, theta float32, rows int) gprogram.RoPEConfig {
+	cfg := gprogram.RoPEConfig{Mode: gprogram.RO_PE_LEADING, RotaryDim: rotaryDim, ThetaBase: theta, BatchedDecode: true}
+	if UseMRoPE {
+		cfg.AxisPairs, cfg.AxisRows = MRoPESections, rows
+	}
+	return cfg
 }
